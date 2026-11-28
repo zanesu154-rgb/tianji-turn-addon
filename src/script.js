@@ -4535,10 +4535,16 @@ const ${RT}_shopRoutes = new Map(${RT}_shopRows.map(([id, variants, itemKey, nat
     [id, { variants: new Map(variants), itemKey, native }]));
 const ${RT}_shopButton = (id, name, price) => {
     const route = ${RT}_shopRoutes.get(id);
-    const explicit = route?.variants.has(name);
-    const key = explicit ? route.variants.get(name) : route?.itemKey;
-    if (!key) return name + price;
-    const title = !explicit && route.native ? { translate: key } : { translate: key, with: [name] };
+    const authorKey = route?.variants.get(name);
+    const itemKey = route?.itemKey;
+    if (!authorKey && !itemKey) return name + price;
+    let title = itemKey
+        ? (route.native ? { translate: itemKey } : { translate: itemKey, with: [name] })
+        : { text: name };
+    if (authorKey) {
+        const fallback = itemKey ? { rawtext: [title] } : [name];
+        title = { translate: authorKey, with: fallback };
+    }
     return { rawtext: [title, { text: price }] };
 };\n` : '';
         const content = head + oreImport + chatImport + (prelude ? `// ---- i18n runtime (auto-generated) ----\n${prelude}// ---- end i18n runtime ----\n` : '') + oreAdapter + chatAdapter + shopAdapter + body;

@@ -53,7 +53,11 @@ export function openShop(player, kind) {
         return vm.runInContext('{' + body + '\n' + result + '}', sandbox, { timeout: 1000 });
     };
     evaluate(nameScript, 'globalThis.itemName = itemName;');
-    const routes = JSON.stringify([['fixture:known', [['Stock item', en], ['Artículo en venta', es]], null, false]]);
+    const itemKey = 'item.fixture:fallback.lfmc_shop_name';
+    const routes = JSON.stringify([
+        ['fixture:known', [['Stock item', en], ['Artículo en venta', es]], null, false],
+        ['fixture:fallback', [['First name', en], ['Null name', null], ['Empty name', '']], itemKey, false],
+    ]);
     const linked = shopScript.content.replace('/* LFMC shop routes */ []', () => routes);
     const { openShop, adapt } = evaluate({ content: linked }, '({ openShop, adapt: __i18n_shopButton });');
     const plain = value => JSON.parse(JSON.stringify(value));
@@ -62,7 +66,17 @@ export function openShop(player, kind) {
         assert.deepEqual(button, [{ rawtext: [{ translate: key, with: [value] }, { text: '  -  §a$80§r' }] }, 'textures/items/fixture']);
         assert.deepEqual(shared, [locale === 0 ? 'Shared item  -  §a$90§r' : 'Otro artículo  -  §a$90§r']);
     }
-    assert.equal(adapt('fixture:unknown', 'Stock item', '  -  §a$1§r'), 'Stock item  -  §a$1§r');
+    const suffix = '  -  §a$1§r';
+    const fallback = name => ({ translate: itemKey, with: [name] });
+    for (const name of ['Null name', 'Empty name']) {
+        assert.deepEqual(plain(adapt('fixture:fallback', name, suffix)), {
+            rawtext: [fallback(name), { text: suffix }],
+        });
+    }
+    assert.deepEqual(plain(adapt('fixture:fallback', 'First name', suffix)), {
+        rawtext: [{ translate: en, with: { rawtext: [fallback('First name')] } }, { text: suffix }],
+    });
+    assert.equal(adapt('fixture:unknown', 'Stock item', suffix), 'Stock item' + suffix);
 }
 
 module.exports = { checkBtaShopNames };

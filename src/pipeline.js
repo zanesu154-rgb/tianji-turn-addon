@@ -964,6 +964,10 @@
         };
         // Shop aliases are view-only keys. The original item/name entries remain the translation source.
         const shopAliasSuffix = '.lfmc_shop_name';
+        const shopAuto = '\t# LFMC shop auto=';
+        const shopManual = '\t# LFMC shop manual';
+        const shopFallback = '%1$s';
+        const usableShopName = value => value?.trim() && !/~LINEBREAK~|\\n/.test(value);
         const shopCatalogsByRp = new Map();
         for (const [file, catalog] of shopCatalogs) {
             const rp = pairOf.get(packOf(file)?.root);
@@ -979,7 +983,7 @@
             const locales = languages.map(lang => {
                 const input = pack.get(lang), file = input?.path ?? `${pk.root ? pk.root + '/' : ''}texts/${lang}.lang`;
                 const raw = pending.get(file) ?? input?.raw ?? '';
-                return { lang, input: input?.map, file, raw, final: parseLang(raw), added: new Map() };
+                return { lang, input: input?.map, notes: NS.langNotes(input?.raw, MARK), file, raw, final: parseLang(raw), added: new Map() };
             });
             const itemIds = new Set(info.defs.items.map(item => item.id));
             const generated = new Set(), prepared = new Map();
@@ -992,14 +996,26 @@
                 const source = new Set(item
                     ? locales.filter(({ lang }) => /^(en|es)_/.test(lang)).map(({ input }) => input?.get(key)?.trim()).filter(Boolean)
                     : [label]);
-                const values = locales.map(({ lang, input, final }) => {
+                const values = locales.map(({ lang, input, notes, final }) => {
                     const incoming = input?.get(key)?.trim(), value = final.get(key);
-                    if (!incoming || !value?.trim() || /~LINEBREAK~|\\n/.test(value)) return null;
-                    return (item && /^(en|es)_/.test(lang) || !source.has(incoming)) ? NS.pctArgs(value) : null;
+                    const auto = incoming && usableShopName(value) &&
+                        (item && /^(en|es)_/.test(lang) || !source.has(incoming)) ? NS.pctArgs(value) : null;
+                    const previous = input?.get(alias), tail = notes.get(alias)?.tail;
+                    // Compare against the last generated value. Legacy rows without provenance
+                    // are preserved when they differ from what we would generate today.
+                    const priorAuto = tail?.startsWith(shopAuto);
+                    const edited = usableShopName(previous) && previous !== shopFallback && (priorAuto
+                        ? tail !== shopAuto + encodeURIComponent(previous)
+                        : tail === shopManual || previous !== auto);
+                    return edited ? { value: previous, edited } : { value: auto, edited: false };
                 });
-                // Missing locales interpolate the author-selected name passed by the purchase button.
-                const usable = values.some(v => v != null);
-                if (usable) locales.forEach((locale, i) => locale.added.set(alias, values[i] ?? '%1$s'));
+                // A missing locale delegates to the same-ID item node or the author's original text.
+                const usable = values.some(({ value }) => value != null);
+                if (usable) locales.forEach((locale, i) => {
+                    const { value, edited } = values[i];
+                    const text = value ?? shopFallback;
+                    locale.added.set(alias, edited ? text + shopManual : text + shopAuto + encodeURIComponent(text));
+                });
                 prepared.set(key, usable ? alias : null);
                 return prepared.get(key);
             };

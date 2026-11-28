@@ -14,6 +14,8 @@ const targets = [
     ['arms_dealer','sando:ammo_assault_rifle',['item.sando:ammo_assault_rifle']],
     ['arms_dealer','sando:rifle_m4a1',['script.i18n.str_2118','script.i18n.str_2119','item.sando:rifle_m4a1']],
     ['supermarket','minecraft:bread',['item.bread','item.bread.name']],
+    ['cafe','sando:coffee',['item.sando:coffee']],
+    ['sports','sando:corner_flag',['item.sando:corner_flag','item.sando:corner_flag.name']],
 ];
 const opts = { sourceLang:'en_US', targetLangs:['en_US','zh_CN'], splitNewlines:false, processScripts:true,
     injectRuntime:true, fillMissing:true, includeHiddenItems:false, bakeZh:false, removeJunkLang:true, scriptLangFields:'' };
@@ -149,7 +151,7 @@ async function replay(files) {
                 locales:Object.fromEntries(langSet.map(loc=>[loc,{button:display(button.text,loc),solo:display(solo,loc),formatted:display(combined,loc)}]))});
         }
         const keys = new Set([...declarations,...cases.flatMap(c=>Object.values(c.locales).flatMap(v=>[...v.button.keys,...v.solo.keys,...v.formatted.keys]))]);
-        out.push({shop,id,index:selection,listed:catalog[selection],names:clone(sandbox.NAMES[id]??null),snackEs:sandbox.SNACK_ES[id.split(':')[1]],
+        out.push({shop,id,index:selection,listed:clone(catalog[selection]),names:clone(sandbox.NAMES[id]??null),snackEs:sandbox.SNACK_ES[id.split(':')[1]],
             cases,values:Object.fromEntries([...keys].map(k=>[k,Object.fromEntries(langSet.map(loc=>[loc,packLangs.get(loc).get(k) ?? vanilla[loc][k] ?? null]))]))});
     }
     const shop = trees.get(scripts + 'bta/shops.js').source;
@@ -157,6 +159,7 @@ async function replay(files) {
 }
 
 const aliasSuffix = '.lfmc_shop_name';
+const manualAmmo = '§b用户定制的突击步枪弹药§r';
 const historyModes = ['bilingual', 'zh-only', 'bilingual export', 'zh export', 'bilingual round 2', 'zh round 2'];
 function signatures(files) {
     const language = [], shopAliases = [], nonTarget = [];
@@ -189,7 +192,7 @@ function signatures(files) {
 function verify(label, result, orig) {
     assert.equal(result.modules, orig.modules);
     assert.deepEqual(result.errors, []);
-    const [ammo, rifle, bread] = result.targets;
+    const [ammo, rifle, bread, coffee, flag] = result.targets;
     assert.equal(ammo.names, null);
     assert.deepEqual(rifle.names, ['M4A1 rifle', 'Rifle M4A1']);
     for (let i = 0; i < 3; i++) {
@@ -198,30 +201,51 @@ function verify(label, result, orig) {
         const en = author === 'en';
         const priceA = i === 2 ? '$68' : '$80';
         const priceR = i === 2 ? '$3,825' : '$4,500';
-        for (const [index, sample, price] of [[0, a, priceA], [1, r, priceR], [2, b, '$4']]) {
-            const before = orig.targets[index].cases[i];
-            assert.equal(sample.price, price);
+        for (const [index, target] of result.targets.entries()) {
+            const sample = target.cases[i], before = orig.targets[index].cases[i];
+            assert.equal(target.index, orig.targets[index].index);
+            assert.deepEqual(target.listed, orig.targets[index].listed);
+            assert.equal(sample.price, before.price);
             assert.equal(sample.itemName, before.itemName);
             assert.equal(sample.button.icon, before.button.icon);
             assert.deepEqual(sample.purchase, before.purchase);
             assert.deepEqual(sample.events, before.events);
+            const price = before.price;
             if (typeof sample.button.text !== 'string') {
                 assert.deepEqual(sample.button.text.rawtext[1], { text: '  -  ' + price });
             }
         }
-        const historical = historyModes.includes(label) || /^repeat (?:bilingual|zh) output$/.test(label);
+        const manual = label.startsWith('manual alias');
+        const historical = historyModes.includes(label) || /^repeat (?:bilingual|zh) output$/.test(label) ||
+            manual || label === 'missing author translation';
         const ammoKey = 'item.sando:ammo_assault_rifle' + aliasSuffix;
         const rifleKey = 'script.i18n.str_' + (en ? '2118' : '2119');
         assert.deepEqual(a.locales.zh_CN.button, {
-            keys: [ammoKey], text: (historical ? '§a突击步枪弹药§r' : a.itemName) + '  -  ' + priceA,
+            keys: [ammoKey], text: (manual ? manualAmmo : historical ? '§a突击步枪弹药§r' : a.itemName) + '  -  ' + priceA,
         });
         assert.deepEqual(a.locales.es_ES.button, { keys: [ammoKey], text: '§aMunición de Rifle de Asalto§r  -  ' + priceA });
-        if (historical) assert.equal(rifle.values[rifleKey].zh_CN, 'M4A1 步枪');
-        assert.deepEqual(r.locales.zh_CN.button, {
-            keys: historical ? [rifleKey + aliasSuffix] : [],
-            text: (historical ? 'M4A1 步枪' : r.itemName) + '  -  ' + priceR,
-        });
-        assert.equal(r.locales.en_US.button.text, r.itemName + '  -  ' + priceR);
+        const itemRifleKey = 'item.sando:rifle_m4a1';
+        const missingAuthor = label === 'missing author translation' && !en;
+        if (historical && !missingAuthor) assert.equal(rifle.values[rifleKey].zh_CN, 'M4A1 步枪');
+        const rifleZH = result.targets[1].cases[i].locales.zh_CN.button;
+        if (historical && !missingAuthor) {
+            assert.deepEqual(rifleZH, { keys: [rifleKey + aliasSuffix], text: 'M4A1 步枪  -  ' + priceR });
+        } else if (missingAuthor) {
+            assert.equal(rifle.values[rifleKey].zh_CN, '');
+            assert.equal(rifleZH.text, rifle.values[itemRifleKey].zh_CN + '  -  ' + priceR);
+            assert.equal(rifleZH.keys.at(-1), itemRifleKey + aliasSuffix);
+        } else {
+            assert.equal(rifleZH.text, r.itemName + '  -  ' + priceR);
+        }
+        assert.equal(r.locales.en_US.button.text, rifle.values[itemRifleKey].en_US + '  -  ' + priceR);
+        const cup = coffee.cases[i], flagCase = flag.cases[i];
+        const coffeePrice = i === 2 ? '$7' : '$8';
+        assert.equal(cup.price, coffeePrice);
+        assert.equal(cup.itemName, en ? 'Coffee' : 'Café');
+        assert.equal(cup.locales.zh_CN.button.text, (historical ? '咖啡' : cup.itemName) + '  -  ' + coffeePrice);
+        if (historical) assert.equal(cup.locales.zh_CN.button.keys.at(-1), 'item.sando:coffee' + aliasSuffix);
+        assert.equal(flagCase.locales.zh_CN.button.text, flagCase.formatted);
+        assert.deepEqual(flagCase.locales.zh_CN.button.keys, []);
         assert.deepEqual(b.locales.zh_CN.button, { keys: ['item.bread.name'], text: '面包  -  $4' });
         assert.equal(b.locales.es_ES.button.text, 'Pan  -  $4');
     }
@@ -241,6 +265,7 @@ async function main() {
     const output = { original: raw.sha, bilingual: duo.sha, chinese: single.sha, opts, groups: {} };
     const orig = await replay(raw.files);
     assert.deepEqual(orig.errors, []);
+    const failures = [];
     const convert = async (label, files, locales = [], previous = null) => {
         const mem = new MemFS(files);
         for (const locale of locales) for (const root of [bp + 'texts/', rp]) {
@@ -252,7 +277,10 @@ async function main() {
         }
         await NS.runWorldPipeline(mem, opts);
         const result = await replay(mem.files);
-        if (!baseline) verify(label, result, orig);
+        if (!baseline) {
+            try { verify(label, result, orig); }
+            catch (error) { failures.push(label); console.error(label, error); }
+        }
         output.groups[label] = { ...result, ...signatures(mem.files) };
         console.error(`${label}: ${result.modules - result.errors.length}/${result.modules} JavaScript modules parsed`);
         return mem.files;
@@ -275,6 +303,31 @@ async function main() {
         convert('repeat bilingual output', history),
         convert('repeat zh output', only),
     ]);
+    // Modify a copy of the exported lang only. The fixtures and original scripts remain read-only.
+    const zhPath = rp + 'zh_CN.lang';
+    const withLangValue = (files, key, value) => {
+        const edited = new Map(files), source = String(files.get(zhPath));
+        let found = false;
+        const text = source.split('\n').map(line => {
+            if (!line.startsWith(key + '=')) return line;
+            assert.equal(found, false, key);
+            found = true;
+            const comment = line.indexOf('\t#');
+            return key + '=' + value + (comment < 0 ? '' : line.slice(comment));
+        }).join('\n');
+        assert.equal(found, true, key);
+        edited.set(zhPath, Buffer.from(text));
+        return edited;
+    };
+    if (!baseline) {
+        const ammoAlias = 'item.sando:ammo_assault_rifle' + aliasSuffix;
+        const edited = await convert('manual alias', raw.files, both, withLangValue(history, ammoAlias, manualAmmo));
+        const editAgain = await convert('manual alias round 2', raw.files, both, edited);
+        assert.equal(NS.parseLang(String(editAgain.get(zhPath))).get(ammoAlias), manualAmmo);
+        assert.deepEqual(signatures(edited).language, output.groups['bilingual export'].language);
+        assert.deepEqual(signatures(editAgain).language, output.groups['bilingual round 2'].language);
+        await convert('missing author translation', raw.files, both, withLangValue(history, 'script.i18n.str_2119', ''));
+    }
     if (!baseline) {
         const purchased = group => group.targets.map(target => target.cases.map(test =>
             [test.button, test.locales.zh_CN.button, test.purchase]));
@@ -293,6 +346,7 @@ async function main() {
         assert.equal(hash(fs.readFileSync(file)), sample.sha);
     }
     console.log(JSON.stringify(output, null, 2));
+    assert.deepEqual(failures, [], 'purchase replay assertions');
 }
 
 main().catch(error => { console.error(error); process.exitCode = 1; });
