@@ -83,7 +83,7 @@ function render(v, lang, keys) {
     return s == null ? '['+v.translate+']' : s.replace(/%(?:(\d+)\$)?s|%%/g,(_,n)=>_==='%%'?'%':render(args[n?Number(n)-1:i++],lang,keys));
 }
 const clone = v => JSON.parse(JSON.stringify(v));
-async function replay(files) {
+async function replay(files, includeAx50 = false) {
     const {trees,order,errors,modules} = syntaxAndOrder(files);
     const packLangs = new Map(langSet.map(locale => [locale, NS.parseLang(String(files.get(rp + locale + '.lang') || ''))]));
     const vanilla = { en_US: NS.VANILLA.en, es_ES: NS.VANILLA.intl.es_ES, zh_CN: NS.VANILLA.zh };
@@ -126,7 +126,10 @@ async function replay(files) {
     ].join('\n'),sandbox,{timeout:3000});
     assert.ok(subscriber);
     const out=[];
-    for(const [shop,id,declarations] of targets) {
+    const casesToReplay = includeAx50 ? [...targets,
+        ['arms_dealer', 'sando:ax50', ['script.i18n.str_2122', 'script.i18n.str_2123', 'item.sando:ax50']]
+    ] : targets;
+    for(const [shop,id,declarations] of casesToReplay) {
         const catalog=sandbox.SHOPS[shop].items;
         selection=catalog.findIndex(row=>row[0]===id);
         assert.ok(selection>=0);
@@ -192,7 +195,7 @@ function signatures(files) {
 function verify(label, result, orig) {
     assert.equal(result.modules, orig.modules);
     assert.deepEqual(result.errors, []);
-    const [ammo, rifle, bread, coffee, flag] = result.targets;
+    const [ammo, rifle, bread, coffee, flag, ax50] = result.targets;
     assert.equal(ammo.names, null);
     assert.deepEqual(rifle.names, ['M4A1 rifle', 'Rifle M4A1']);
     for (let i = 0; i < 3; i++) {
@@ -225,17 +228,23 @@ function verify(label, result, orig) {
         });
         assert.deepEqual(a.locales.es_ES.button, { keys: [ammoKey], text: '§aMunición de Rifle de Asalto§r  -  ' + priceA });
         const itemRifleKey = 'item.sando:rifle_m4a1';
-        const missingAuthor = label === 'missing author translation' && !en;
-        if (historical && !missingAuthor) assert.equal(rifle.values[rifleKey].zh_CN, 'M4A1 步枪');
-        const rifleZH = result.targets[1].cases[i].locales.zh_CN.button;
-        if (historical && !missingAuthor) {
+        if (historical) assert.equal(rifle.values[rifleKey].zh_CN, 'M4A1 步枪');
+        const rifleZH = r.locales.zh_CN.button;
+        if (historical) {
             assert.deepEqual(rifleZH, { keys: [rifleKey + aliasSuffix], text: 'M4A1 步枪  -  ' + priceR });
-        } else if (missingAuthor) {
-            assert.equal(rifle.values[rifleKey].zh_CN, '');
-            assert.equal(rifleZH.text, rifle.values[itemRifleKey].zh_CN + '  -  ' + priceR);
-            assert.equal(rifleZH.keys.at(-1), itemRifleKey + aliasSuffix);
         } else {
             assert.equal(rifleZH.text, r.itemName + '  -  ' + priceR);
+        }
+        if (ax50) {
+            const sample = ax50.cases[i];
+            const authorKey = en ? 'script.i18n.str_2122' : 'script.i18n.str_2123';
+            const itemKey = 'item.sando:ax50';
+            assert.equal(ax50.values[authorKey].zh_CN, en ? 'AX-50 狙击枪' : '');
+            assert.equal(ax50.values[itemKey].zh_CN, 'AX-50 重型狙击步枪');
+            assert.deepEqual(sample.locales.zh_CN.button, {
+                keys: [(en ? authorKey : itemKey) + aliasSuffix],
+                text: (en ? 'AX-50 狙击枪' : 'AX-50 重型狙击步枪') + '  -  ' + sample.price,
+            });
         }
         assert.equal(r.locales.en_US.button.text, rifle.values[itemRifleKey].en_US + '  -  ' + priceR);
         const cup = coffee.cases[i], flagCase = flag.cases[i];
@@ -263,7 +272,7 @@ async function main() {
         for (const sample of [duo, single]) assert.deepEqual(sample.files.get(file), bytes, file);
     }
     const output = { original: raw.sha, bilingual: duo.sha, chinese: single.sha, opts, groups: {} };
-    const orig = await replay(raw.files);
+    const orig = await replay(raw.files, !baseline);
     assert.deepEqual(orig.errors, []);
     const failures = [];
     const convert = async (label, files, locales = [], previous = null) => {
@@ -276,7 +285,7 @@ async function main() {
             assert.deepEqual(mem.files.get(file), bytes);
         }
         await NS.runWorldPipeline(mem, opts);
-        const result = await replay(mem.files);
+        const result = await replay(mem.files, label === 'missing author translation');
         if (!baseline) {
             try { verify(label, result, orig); }
             catch (error) { failures.push(label); console.error(label, error); }
@@ -321,12 +330,14 @@ async function main() {
     };
     if (!baseline) {
         const ammoAlias = 'item.sando:ammo_assault_rifle' + aliasSuffix;
-        const edited = await convert('manual alias', raw.files, both, withLangValue(history, ammoAlias, manualAmmo));
+        const [edited] = await Promise.all([
+            convert('manual alias', raw.files, both, withLangValue(history, ammoAlias, manualAmmo)),
+            convert('missing author translation', raw.files, both, withLangValue(history, 'script.i18n.str_2123', '')),
+        ]);
         const editAgain = await convert('manual alias round 2', raw.files, both, edited);
         assert.equal(NS.parseLang(String(editAgain.get(zhPath))).get(ammoAlias), manualAmmo);
         assert.deepEqual(signatures(edited).language, output.groups['bilingual export'].language);
         assert.deepEqual(signatures(editAgain).language, output.groups['bilingual round 2'].language);
-        await convert('missing author translation', raw.files, both, withLangValue(history, 'script.i18n.str_2119', ''));
     }
     if (!baseline) {
         const purchased = group => group.targets.map(target => target.cases.map(test =>
