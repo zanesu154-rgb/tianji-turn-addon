@@ -3255,6 +3255,13 @@ export function show(player, item) {
     } catch (error) {
         check(soldierForm, false, error.stack);
     }
+    const btaShop = '#200 BTA6 商品身份、作者名称及价格在购买按钮中保持独立';
+    try {
+        require('./bta-shop-regressions.js').checkBtaShopNames();
+        check(btaShop, true);
+    } catch (error) {
+        check(btaShop, false, error.stack);
+    }
     const review = require('./review-regressions.js');
     const reviewResults = await review.runReviewRegressions();
     for (const result of reviewResults) {

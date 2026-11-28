@@ -133,6 +133,7 @@
             await new Promise(resolve => setTimeout(resolve, 0));
         };
         const soldierFormScripts = new Map();
+        const shopCatalogs = new Map(), shopNameTables = new Map();
         const pending = new Map();                 // 路径 → 新内容
         const jsonCache = new Map();
         const readJson = async (p) => {
@@ -481,6 +482,8 @@
                 if (r.changed) {
                     pending.set(p, r.content);
                     if (r.soldierForms) soldierFormScripts.set(p, r.rtName);
+                    if (r.shopIds?.length) shopCatalogs.set(p, { ids: r.shopIds, runtime: r.rtName });
+                    if (r.shopNames?.length) shopNameTables.set(p, r.shopNames);
                     if (r.deferredTopics && r.deferredTopics.length) deferredScriptTopics.push({ file: p, topics: r.deferredTopics, rtName: r.rtName, keyBaseWord: r.keyBaseWord });
                     processed++;
                     log(`[脚本] ${p}（静态改写 ${r.stats.overrides} 处，运行时登记 ${r.stats.exact + r.stats.patterns} 条${r.stats.tables ? `，合并自带多语言 ${r.stats.tables} 条` : ''}）`);
@@ -959,6 +962,71 @@
                 pending.set(file, rows.length ? kept.replace(/\s*$/, '\n') + `\n${heading}\n${rows.join('\n')}\n` : kept);
             }
         };
+        // Shop aliases are view-only keys. The original item/name entries remain the translation source.
+        const shopAliasSuffix = '.lfmc_shop_name';
+        const shopCatalogsByRp = new Map();
+        for (const [file, catalog] of shopCatalogs) {
+            const rp = pairOf.get(packOf(file)?.root);
+            const names = shopNameTables.get(file.replace(/shops\.js$/, 'i18n.js'));
+            if (!rp || !names) continue;
+            if (!shopCatalogsByRp.has(rp)) shopCatalogsByRp.set(rp, []);
+            shopCatalogsByRp.get(rp).push([file, catalog, names]);
+        }
+        const writeShopNames = (pk, languages) => {
+            const catalogs = shopCatalogsByRp.get(pk) || [];
+            if (!catalogs.length) return;
+            const pack = packLangs.get(pk.root) || new Map();
+            const locales = languages.map(lang => {
+                const input = pack.get(lang), file = input?.path ?? `${pk.root ? pk.root + '/' : ''}texts/${lang}.lang`;
+                const raw = pending.get(file) ?? input?.raw ?? '';
+                return { lang, input: input?.map, file, raw, final: parseLang(raw), added: new Map() };
+            });
+            const itemIds = new Set(info.defs.items.map(item => item.id));
+            const generated = new Set(), prepared = new Map();
+            const nameAlias = (key, label, item) => {
+                if (!key) return null;
+                if (prepared.has(key)) return prepared.get(key);
+                const alias = key + shopAliasSuffix;
+                if (authorKeys.has(alias)) return null;
+                generated.add(alias);
+                const source = new Set(item
+                    ? locales.filter(({ lang }) => /^(en|es)_/.test(lang)).map(({ input }) => input?.get(key)?.trim()).filter(Boolean)
+                    : [label]);
+                const values = locales.map(({ lang, input, final }) => {
+                    const incoming = input?.get(key)?.trim(), value = final.get(key);
+                    if (!incoming || !value?.trim() || /~LINEBREAK~|\\n/.test(value)) return null;
+                    return (item && /^(en|es)_/.test(lang) || !source.has(incoming)) ? NS.pctArgs(value) : null;
+                });
+                // Missing locales interpolate the author-selected name passed by the purchase button.
+                const usable = values.some(v => v != null);
+                if (usable) locales.forEach((locale, i) => locale.added.set(alias, values[i] ?? '%1$s'));
+                prepared.set(key, usable ? alias : null);
+                return prepared.get(key);
+            };
+            for (const [file, { ids, runtime }, names] of catalogs) {
+                const rows = ids.map(id => {
+                    const variants = new Map();
+                    for (const { label, key } of names.filter(n => n.id === id)) {
+                        if (key || !variants.has(label)) variants.set(label, nameAlias(key, label, false));
+                    }
+                    const native = id.startsWith('minecraft:') && NS.VANILLA?.ids?.[id];
+                    const key = itemIds.has(id) && [`item.${id}.name`, `item.${id}`].find(k => locales.some(l => l.final.has(k)));
+                    return [id, [...variants], native || nameAlias(key, null, true), !!native];
+                }).filter(([, variants, key]) => variants.length || key);
+                const marker = `const ${runtime}_shopRows = /* LFMC shop routes */ [];`;
+                pending.set(file, pending.get(file).replace(marker, () => `const ${runtime}_shopRows = ${JSON.stringify(rows)};`));
+            }
+            const heading = `${MARK} BTA shop display names`;
+            for (const { file, raw, final, added } of locales) {
+                if (!added.size && ![...generated].some(key => final.has(key))) continue;
+                const kept = raw.split('\n').filter(line => {
+                    const eq = line.indexOf('=');
+                    return line.trim() !== heading && !(eq > 0 && generated.has(line.slice(0, eq).trim()));
+                }).join('\n');
+                const rows = [...added].map(([key, value]) => `${key}=${value}`);
+                pending.set(file, rows.length ? kept + (kept.endsWith('\n') ? '' : '\n') + `${heading}\n${rows.join('\n')}\n` : kept);
+            }
+        };
         const existingUntranslated = new Map();   // 键 → { value, file, langs }
         const writeLangs = (pk, entries, isRP) => {
             const numberedKeys = numberedByRp.get(pk.root);
@@ -1039,6 +1107,7 @@
                 if (opt.fillMissing && isRP) {
                     for (const k of allExistingKeys) {
                         if (map.has(k) || entries.has(k) || ctx.hiddenKeys.has(k) || junk.has(k) || aliasOf(k)) continue;
+                        if (shopCatalogsByRp.has(pk) && k.endsWith(shopAliasSuffix) && !authorKeys.has(k)) continue;
                         const soldierBase = /^(.*)\.lfmc_form_(?:en|es)$/.exec(k)?.[1];
                         if (soldierKeys?.has(soldierBase) && !authorKeys.has(k)) continue;
                         // Reused soldier-form keys still have author-localized values for missing locales.
@@ -1178,7 +1247,10 @@
                 if (dropped) ctx.warn(`${pk.manifestPath}: manifest 里直接写了${k === 'pack.name' ? '包名' : '简介'}「${v}」，lang 里另有 ${k}，以 manifest 为准，已删掉 ${dropped} 个语言里原来的 ${k}`);
             }
             const written = writeLangs(pk, entries, pk.type === 'RP');
-            if (pk.type === 'RP') writeSoldierFallbacks(pk, written);
+            if (pk.type === 'RP') {
+                writeSoldierFallbacks(pk, written);
+                writeShopNames(pk, written);
+            }
             if (written.length) await writeLanguagesJson(pk, written);
         }
 

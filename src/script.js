@@ -1127,6 +1127,74 @@
         return delegates.length === 1 && forms.length ? { parameter: proxy.params[1], delegate: delegates[0], forms } : null;
     }
 
+    function btaShopNameNodes(ast, file) {
+        const names = new Map();
+        if (!/(?:^|\/)scripts\/bta\/i18n\.js$/.test(file)) return names;
+        for (const n of ast.body) for (const d of n.declarations || []) {
+            const kind = d.id.name;
+            if (!['NAMES', 'SNACK_ES'].includes(kind) || d.init?.type !== 'ObjectExpression') continue;
+            for (const p of d.init.properties) {
+                const prop = propKey(p);
+                if (!prop) continue;
+                const id = kind === 'SNACK_ES' ? 'sando:' + prop : prop;
+                const values = kind === 'NAMES' && p.value.type === 'ArrayExpression' ? p.value.elements : [p.value];
+                for (const node of values) if (isStr(node)) names.set(node, { id, label: node.value, key: null });
+            }
+        }
+        return names;
+    }
+
+    function btaShopButtonSites(ast, file) {
+        if (!/(?:^|\/)scripts\/bta\/shops\.js$/.test(file)) return null;
+        const menu = ast.body.map(n => n.declaration ?? n).find(n => n.type === 'FunctionDeclaration' && n.id?.name === 'openShop');
+        const catalog = ast.body.flatMap(n => (n.declaration ?? n).declarations || [])
+            .find(d => d.id.name === 'SHOPS' && d.init?.type === 'ObjectExpression');
+        if (!menu || !catalog || !ast.body.some(n => n.type === 'ImportDeclaration' && n.source.value === './i18n.js' &&
+            n.specifiers.some(spec => spec.imported?.name === 'itemName' && spec.local.name === 'itemName'))) return null;
+        const bindings = menu.body.body.flatMap(n => n.declarations || []);
+        const items = bindings.find(d => d.id.name === 'items')?.init;
+        let form = bindings.find(d => d.id.name === 'f')?.init;
+        while (form?.type === 'CallExpression' && form.callee.type === 'MemberExpression') form = form.callee.object;
+        if (items?.type !== 'MemberExpression' || propName(items) !== 'items' ||
+            form?.type !== 'NewExpression' || form.callee.name !== 'ActionFormData') return null;
+        const sites = [];
+        for (const loop of menu.body.body) {
+            if (loop.type !== 'ForOfStatement' || loop.right.name !== 'items' || loop.body.type !== 'BlockStatement') continue;
+            const [item] = loop.left.declarations || [];
+            const id = item?.id.elements?.[0]?.name;
+            if (!id) continue;
+            const label = loop.body.body.flatMap(n => n.declarations || []).find(d => {
+                const v = d.init;
+                return d.id.name === 'txt' && v?.type === 'TemplateLiteral' &&
+                    v.quasis.length === 3 && v.quasis.map(q => q.value.cooked).join('|') === '|  -  |';
+            })?.init;
+            const [name, price] = label?.expressions || [];
+            if (name?.type !== 'CallExpression' || name.callee.name !== 'itemName' ||
+                name.arguments.length !== 2 || name.arguments[1].name !== id ||
+                price.type !== 'CallExpression' || price.callee.name !== 'fmt') continue;
+            const uses = [];
+            let references = 0;
+            walk(loop.body, n => {
+                if (n.type === 'Identifier' && n.name === 'txt') references++;
+                if (n.type === 'CallExpression' && n.callee.type === 'MemberExpression' &&
+                    n.callee.object.name === 'f' && propName(n.callee) === 'button' && n.arguments[0]?.name === 'txt') {
+                    uses.push(n.arguments[0]);
+                }
+            });
+            if (uses.length === 2 && references === 3) sites.push({ label, id, name, price, uses });
+        }
+        if (sites.length !== 1) return null;
+        const ids = new Set();
+        for (const p of catalog.init.properties) {
+            const items = p.value?.properties?.find(x => propKey(x) === 'items')?.value;
+            for (const row of items?.elements || []) {
+                const id = row?.elements?.[0];
+                if (isStr(id)) ids.add(id.value);
+            }
+        }
+        return { ...sites[0], ids: [...ids] };
+    }
+
     function buildRuntime(rtName, globalKey) {
         return `const ${rtName} = (() => {
   const g = globalThis, K = ${JSON.stringify(globalKey)};
@@ -2581,6 +2649,12 @@
         const fb = fileBaseOf(file);
         const injectRuntime = opts.injectRuntime !== false;
         const btaHudTitle = btaHudTitleArgument(ast, file);
+        const shopNames = injectRuntime ? btaShopNameNodes(ast, file) : new Map();
+        const shopOwners = new Map();
+        for (const { id, label } of shopNames.values()) {
+            if (!shopOwners.has(label)) shopOwners.set(label, new Set());
+            shopOwners.get(label).add(id);
+        }
         const btaTemplates = injectRuntime ? collectBtaDisplayTemplates(ast, file) : [];
         const btaTemplateNodes = new Set(btaTemplates.map(rule => rule.node));
         const btaRoleNodes = new Map(btaTemplates.flatMap(rule => (rule.jobs || [])
@@ -3615,9 +3689,14 @@
                 const multi = lines.length > 1 || fromSplit || line.indexOf('\n') >= 0;
                 const t = (lines.length > 1 || fromSplit || !multi) ? line.trim() : line;
                 const numbered = btaTemplateNodes.has(sourceNode);
+                const shopName = shopNames.get(sourceNode);
+                const shopOwner = shopName && shopOwners.get(shopName.label).size === 1 && !ctx.dedupe.has('script\u0000' + t);
                 const role = !ctx.dedupe.has('script\u0000' + t) && btaRoleNodes.get(sourceNode);
                 const k = ctx.alloc(keyBase('str'), t, numbered ? { ...meta('str'), numbered } : meta('str'));
                 if (numbered) btaKeys.set(sourceNode, k);
+                // Record provenance when the literal itself owns this existing allocation.
+                if (shopOwner && t === shopName.label && (k === keyBase('str') || k.startsWith(keyBase('str') + '_')) &&
+                    ctx.keyFiles.get(k)?.size === 1) shopName.key = k;
                 if (role && (k === keyBase('str') || k.startsWith(keyBase('str') + '_')) && ctx.keyFiles.get(k)?.size === 1) {
                     // A translation-only positional claim is insufficient without a verified historical key.
                     const langs = ctx.keyLangs.get(k);
@@ -4364,6 +4443,14 @@
             btaKeys.get(node), head, tail, jobs?.map(({ id, node }) => [id, node.value, btaKeys.get(node)]) ?? null, clock,
         ]);
         for (const [key] of numbered) ctx.numberedScriptKeys.set(key, true);
+        const shopSite = injectRuntime && btaShopButtonSites(ast, file);
+        const shop = shopSite && shopSite.uses.every(arg => overrides.has(arg)) ? shopSite : null;
+        if (shop) {
+            usesRuntime = true;
+            overrides.set(shop.label, () =>
+                `${RT}_shopButton(${shop.id}, ${renderOrig(shop.name)}, \`  -  \${${renderOrig(shop.price)}}\`)`);
+            for (const arg of shop.uses) overrides.delete(arg);
+        }
         const soldierForms = injectRuntime && sandoSoldierFormSites(ast, file);
         if (soldierForms) {
             const resolver = `${RT}_formText`;
@@ -4443,8 +4530,19 @@
     }
     return ${RT}.M(message);
 };\n` : '';
-        const content = head + oreImport + chatImport + (prelude ? `// ---- i18n runtime (auto-generated) ----\n${prelude}// ---- end i18n runtime ----\n` : '') + oreAdapter + chatAdapter + body;
-        return { content, changed: true, stats: { overrides: overrides.size, exact: exact.length, patterns: patterns.length, tables: tableEntries }, deferredTopics, soldierForms: !!soldierForms, rtName: RT, keyBaseWord: keyBase('word') };
+        const shopAdapter = shop ? `const ${RT}_shopRows = /* LFMC shop routes */ [];
+const ${RT}_shopRoutes = new Map(${RT}_shopRows.map(([id, variants, itemKey, native]) =>
+    [id, { variants: new Map(variants), itemKey, native }]));
+const ${RT}_shopButton = (id, name, price) => {
+    const route = ${RT}_shopRoutes.get(id);
+    const explicit = route?.variants.has(name);
+    const key = explicit ? route.variants.get(name) : route?.itemKey;
+    if (!key) return name + price;
+    const title = !explicit && route.native ? { translate: key } : { translate: key, with: [name] };
+    return { rawtext: [title, { text: price }] };
+};\n` : '';
+        const content = head + oreImport + chatImport + (prelude ? `// ---- i18n runtime (auto-generated) ----\n${prelude}// ---- end i18n runtime ----\n` : '') + oreAdapter + chatAdapter + shopAdapter + body;
+        return { content, changed: true, stats: { overrides: overrides.size, exact: exact.length, patterns: patterns.length, tables: tableEntries }, deferredTopics, soldierForms: !!soldierForms, shopIds: shop?.ids, shopNames: [...shopNames.values()], rtName: RT, keyBaseWord: keyBase('word') };
     }
 
     /**
