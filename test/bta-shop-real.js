@@ -16,6 +16,8 @@ const targets = [
     ['supermarket','minecraft:bread',['item.bread','item.bread.name']],
     ['cafe','sando:coffee',['item.sando:coffee']],
     ['sports','sando:corner_flag',['item.sando:corner_flag','item.sando:corner_flag.name']],
+    ['furniture', 'bta:restaurant_chair', ['tile.bta:restaurant_chair.name']],
+    ['furniture', 'bta:vending_machine', ['tile.bta:vending_machine.name']],
 ];
 const opts = { sourceLang:'en_US', targetLangs:['en_US','zh_CN'], splitNewlines:false, processScripts:true,
     injectRuntime:true, fillMissing:true, includeHiddenItems:false, bakeZh:false, removeJunkLang:true, scriptLangFields:'' };
@@ -195,7 +197,7 @@ function signatures(files) {
 function verify(label, result, orig) {
     assert.equal(result.modules, orig.modules);
     assert.deepEqual(result.errors, []);
-    const [ammo, rifle, bread, coffee, flag, ax50] = result.targets;
+    const [ammo, rifle, bread, coffee, flag, chair, vending, ax50] = result.targets;
     assert.equal(ammo.names, null);
     assert.deepEqual(rifle.names, ['M4A1 rifle', 'Rifle M4A1']);
     for (let i = 0; i < 3; i++) {
@@ -253,6 +255,16 @@ function verify(label, result, orig) {
         assert.equal(cup.itemName, en ? 'Coffee' : 'Café');
         assert.equal(cup.locales.zh_CN.button.text, (historical ? '咖啡' : cup.itemName) + '  -  ' + coffeePrice);
         if (historical) assert.equal(cup.locales.zh_CN.button.keys.at(-1), 'item.sando:coffee' + aliasSuffix);
+        for (const [product, translation, basePrice] of [[chair, '餐厅椅', '$40'], [vending, '自动售货机', '$1,200']]) {
+            const sample = product.cases[i], button = sample.locales.zh_CN.button;
+            const key = `tile.${product.id}.name`;
+            if (i < 2) assert.equal(sample.price, basePrice);
+            assert.equal(button.text, (historical ? translation : sample.itemName) + '  -  ' + sample.price);
+            if (historical) assert.equal(product.values[key].zh_CN, translation);
+            if (!en && historical && (product === vending || !['zh-only', 'zh export', 'zh round 2', 'repeat zh output'].includes(label))) {
+                assert.equal(button.keys.at(-1), key + aliasSuffix);
+            }
+        }
         assert.equal(flagCase.locales.zh_CN.button.text, flagCase.formatted);
         assert.deepEqual(flagCase.locales.zh_CN.button.keys, []);
         assert.deepEqual(b.locales.zh_CN.button, { keys: ['item.bread.name'], text: '面包  -  $4' });
@@ -270,6 +282,11 @@ async function main() {
     for (const [file, bytes] of raw.files) {
         if (!/\.m?js$/.test(file)) continue;
         for (const sample of [duo, single]) assert.deepEqual(sample.files.get(file), bytes, file);
+    }
+    for (const name of ['restaurant_chair', 'vending_machine']) {
+        const block = NS.parseJsonLenient(String(raw.files.get(bp + `blocks/bta/${name}.json`)))['minecraft:block'];
+        assert.equal(block.description.identifier, `bta:${name}`);
+        assert.equal(block.components['minecraft:display_name'], `tile.bta:${name}.name`);
     }
     const output = { original: raw.sha, bilingual: duo.sha, chinese: single.sha, opts, groups: {} };
     const orig = await replay(raw.files, !baseline);

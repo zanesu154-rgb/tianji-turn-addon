@@ -180,6 +180,7 @@
         const meta = { file, kind: 'block' };
         let changed = false;
         const base = `tile.${id}.name`;
+        const displayKey = keyOfField(block.components, 'minecraft:display_name');
 
         const hidden = isHiddenFromCreative(block.description);
         // 有可见物品代替它出现在创造栏（同 ID，或 block_placer + replace_block_item）：名称照常处理
@@ -201,7 +202,7 @@
         if (scanCommandFields(block.events, `tile.${id}.message`, ctx, file)) changed = true;
 
         const hasName = !!(block.components && block.components['minecraft:display_name']);
-        info.defs.blocks.push({ id, file, hasName, hidden });
+        info.defs.blocks.push({ id, file, hasName, hidden, displayKey });
         return changed;
     }
 

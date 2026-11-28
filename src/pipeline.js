@@ -1020,6 +1020,14 @@
                 return prepared.get(key);
             };
             for (const [file, { ids, runtime }, names] of catalogs) {
+                const bp = packOf(file);
+                const blockNames = new Map();
+                for (const block of info.defs.blocks) {
+                    if (packOf(block.file) === bp && block.displayKey === `tile.${block.id}.name` &&
+                        locales.some(locale => locale.input?.has(block.displayKey) && locale.final.has(block.displayKey))) {
+                        blockNames.set(block.id, block.displayKey);
+                    }
+                }
                 const rows = ids.map(id => {
                     const variants = new Map();
                     for (const { label, key } of names.filter(n => n.id === id)) {
@@ -1027,7 +1035,7 @@
                     }
                     const native = id.startsWith('minecraft:') && NS.VANILLA?.ids?.[id];
                     const key = itemIds.has(id) && [`item.${id}.name`, `item.${id}`].find(k => locales.some(l => l.final.has(k)));
-                    return [id, [...variants], native || nameAlias(key, null, true), !!native];
+                    return [id, [...variants], native || nameAlias(key || blockNames.get(id), null, true), !!native];
                 }).filter(([, variants, key]) => variants.length || key);
                 const marker = `const ${runtime}_shopRows = /* LFMC shop routes */ [];`;
                 pending.set(file, pending.get(file).replace(marker, () => `const ${runtime}_shopRows = ${JSON.stringify(rows)};`));
