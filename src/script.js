@@ -1010,9 +1010,32 @@
     //  运行时（注入到脚本顶部）
     // ---------------------------------------------------------------
 
+    function btaDailySite(ast, file) {
+        if (!/(?:^|\/)scripts\/bta\/achievements\.js$/.test(file)) return null;
+        const imported = (from, name) => ast.body.some(n => n.type === 'ImportDeclaration' &&
+            n.source.value === from && n.specifiers.some(sp => sp.imported?.name === name && sp.local.name === name));
+        if (!imported('./core.js', 'send') || !imported('./core.js', 'fmt') || !imported('./i18n.js', 't')) return null;
+        const entry = ast.body.find(n => n.type === 'ExportNamedDeclaration' && n.declaration?.type === 'FunctionDeclaration' &&
+            n.declaration.id.name === 'dailyReward' && n.declaration.params[0]?.name === 'p');
+        if (!entry) return null;
+        const calls = [];
+        walk(entry.declaration.body, n => {
+            if (n.type !== 'CallExpression' || n.callee.name !== 'send' || n.arguments.length !== 2 ||
+                n.arguments[0].name !== 'p') return;
+            const text = n.arguments[1];
+            if (text.type !== 'CallExpression' || text.callee.name !== 't' || text.arguments.length !== 4 ||
+                text.arguments[0].name !== 'p' || text.arguments[1].value !== 'daily.got') return;
+            const [, , amount, streak] = text.arguments;
+            if (amount.type === 'CallExpression' && amount.callee.name === 'fmt' &&
+                amount.arguments.length === 1 && amount.arguments[0].name === 'amount' && streak.name === 'streak' &&
+                n.parent?.type === 'ExpressionStatement') calls.push(n);
+        });
+        return calls.length === 1 ? calls[0] : null;
+    }
+
     // BTA6 fills these numbered strings in t() before the display API sees them.
     // Use the existing dictionary keys and restrict the captures to the observed values.
-    function collectBtaDisplayTemplates(ast, file) {
+    function collectBtaDisplayTemplates(ast, file, daily) {
         if (!/(?:^|\/)scripts\/bta\/i18n\.js$/.test(file)) return [];
         const tables = new Map();
         for (const statement of ast.body) {
@@ -1055,6 +1078,14 @@
                 const [head, tail] = text.split('{0}');
                 if (head.trim().length < 3) continue;
                 rules.push({ node, head, tail, jobs: id === 'job.current' ? jobs : null, clock: id === 'hud.day' });
+            }
+        }
+        if (daily) {
+            const templates = [...tables].map(([language, table]) => [language.toLowerCase(), table.get('daily.got')]);
+            if (templates.every(([, node]) => node && occurrences.get(node.value).length === 1 &&
+                node.value.split('{0}').length === 2 && node.value.split('{1}').length === 2 &&
+                !/[{}\r\n]/.test(node.value.replace(/\{[01]\}/g, '')))) {
+                for (const [dailyLocale, node] of templates) rules.push({ node, dailyLocale });
             }
         }
         return rules;
@@ -2655,8 +2686,8 @@
             if (!shopOwners.has(label)) shopOwners.set(label, new Set());
             shopOwners.get(label).add(id);
         }
-        const btaTemplates = injectRuntime ? collectBtaDisplayTemplates(ast, file) : [];
-        const btaTemplateNodes = new Set(btaTemplates.map(rule => rule.node));
+        const btaTemplates = injectRuntime ? collectBtaDisplayTemplates(ast, file, opts.btaDailyDictionary) : [];
+        const btaTemplateNodes = new Map(btaTemplates.map(rule => [rule.node, rule.dailyLocale ? 'bta-daily' : true]));
         const btaRoleNodes = new Map(btaTemplates.flatMap(rule => (rule.jobs || [])
             .filter(role => role.canOwnKey).map(role => [role.node, role])));
         const btaKeys = new Map();
@@ -3688,12 +3719,16 @@
                 // 拆行时每行去掉代码缩进；原样和去空白后的写法都登记
                 const multi = lines.length > 1 || fromSplit || line.indexOf('\n') >= 0;
                 const t = (lines.length > 1 || fromSplit || !multi) ? line.trim() : line;
-                const numbered = btaTemplateNodes.has(sourceNode);
+                const numbered = btaTemplateNodes.get(sourceNode);
                 const shopName = shopNames.get(sourceNode);
                 const shopOwner = shopName && shopOwners.get(shopName.label).size === 1 && !ctx.dedupe.has('script\u0000' + t);
                 const role = !ctx.dedupe.has('script\u0000' + t) && btaRoleNodes.get(sourceNode);
                 const k = ctx.alloc(keyBase('str'), t, numbered ? { ...meta('str'), numbered } : meta('str'));
-                if (numbered) btaKeys.set(sourceNode, k);
+                if (numbered === true) btaKeys.set(sourceNode, k);
+                if (numbered === 'bta-daily' && (k === keyBase('str') || k.startsWith(keyBase('str') + '_')) &&
+                    ctx.keyFiles.get(k)?.size === 1 &&
+                    (ctx.entries.get(k)?.value === t || ctx.existingValues.get(k)?.has(t) ||
+                        ctx.existingValues.get(k)?.has(NS.numberedValue(t, numbered)))) btaKeys.set(sourceNode, k);
                 // Record provenance when the literal itself owns this existing allocation.
                 if (shopOwner && t === shopName.label && (k === keyBase('str') || k.startsWith(keyBase('str') + '_')) &&
                     ctx.keyFiles.get(k)?.size === 1) shopName.key = k;
@@ -4439,10 +4474,18 @@
         }
 
         // ---- 生成输出 ----
-        const numbered = btaTemplates.filter(rule => btaKeys.has(rule.node)).map(({ node, head, tail, jobs, clock }) => [
+        const dailyKeys = btaTemplates.filter(rule => rule.dailyLocale && btaKeys.has(rule.node))
+            .map(rule => [rule.dailyLocale, btaKeys.get(rule.node)]);
+        const numbered = btaTemplates.filter(rule => !rule.dailyLocale && btaKeys.has(rule.node)).map(({ node, head, tail, jobs, clock }) => [
             btaKeys.get(node), head, tail, jobs?.map(({ id, node }) => [id, node.value, btaKeys.get(node)]) ?? null, clock,
         ]);
         for (const [key] of numbered) ctx.numberedScriptKeys.set(key, true);
+        const dailySite = injectRuntime && opts.btaDailySite;
+        if (dailySite) {
+            usesRuntime = true;
+            const args = dailySite.arguments[1].arguments.slice(2);
+            overrides.set(dailySite, () => `${RT}_dailyReward(p, ${args.map(renderOrig).join(', ')})`);
+        }
         const shopSite = injectRuntime && btaShopButtonSites(ast, file);
         const shop = shopSite && shopSite.uses.every(arg => overrides.has(arg)) ? shopSite : null;
         if (shop) {
@@ -4520,7 +4563,7 @@
             body = body.slice(nl + 1);
         }
         const playerAlias = `${RT}_ChatPlayer`;
-        const chatImport = usesChatHelper ? `import { Player as ${playerAlias} } from "@minecraft/server";\n` : '';
+        const chatImport = (usesChatHelper || dailySite) ? `import { Player as ${playerAlias} } from "@minecraft/server";\n` : '';
         const chatAdapter = usesChatHelper ? `const ${chatHelper} = (player, message, prefix) => {
     if (typeof message !== "string" || !(player instanceof ${playerAlias})) return message;
     if (prefix && message.startsWith(prefix)) {
@@ -4547,8 +4590,22 @@ const ${RT}_shopButton = (id, name, price) => {
     }
     return { rawtext: [title, { text: price }] };
 };\n` : '';
-        const content = head + oreImport + chatImport + (prelude ? `// ---- i18n runtime (auto-generated) ----\n${prelude}// ---- end i18n runtime ----\n` : '') + oreAdapter + chatAdapter + shopAdapter + body;
-        return { content, changed: true, stats: { overrides: overrides.size, exact: exact.length, patterns: patterns.length, tables: tableEntries }, deferredTopics, soldierForms: !!soldierForms, shopIds: shop?.ids, shopNames: [...shopNames.values()], rtName: RT, keyBaseWord: keyBase('word') };
+        const dailyImport = dailySite ? `import { PREFIX as ${RT}_dailyPrefix, valid as ${RT}_dailyValid } from "./core.js";
+import { getLang as ${RT}_dailyLang } from "./i18n.js";\n` : '';
+        const dailyAdapter = dailySite ? `const ${RT}_dailyKeys = new Map(/* LFMC daily reward keys */ []);
+const ${RT}_dailyReward = (p, amount, streak) => {
+    const key = ${RT}_dailyKeys.get(${RT}_dailyLang(p));
+    if (!(p instanceof ${playerAlias}) || !key || typeof amount !== "string" || !/^\\$[0-9]+(?:,[0-9]{3})*$/.test(amount) ||
+        !Number.isInteger(streak) || streak < 1 || streak > 7) return send(p, t(p, "daily.got", amount, streak));
+    try {
+        if (${RT}_dailyValid(p)) p.sendMessage({ rawtext: [
+            { text: ${RT}_dailyPrefix },
+            { translate: key, with: { rawtext: [{ text: amount }, { text: String(streak) }] } },
+        ] });
+    } catch { }
+};\n` : '';
+        const content = head + oreImport + chatImport + dailyImport + (prelude ? `// ---- i18n runtime (auto-generated) ----\n${prelude}// ---- end i18n runtime ----\n` : '') + oreAdapter + chatAdapter + shopAdapter + dailyAdapter + body;
+        return { content, changed: true, stats: { overrides: overrides.size, exact: exact.length, patterns: patterns.length, tables: tableEntries }, deferredTopics, soldierForms: !!soldierForms, dailyKeys, shopIds: shop?.ids, shopNames: [...shopNames.values()], rtName: RT, keyBaseWord: keyBase('word') };
     }
 
     /**
@@ -4579,6 +4636,7 @@ const ${RT}_shopButton = (id, name, price) => {
     }
     NS.upgradeRuntime = upgradeRuntime;
     NS.collectScriptInfo = collectScriptInfo;
+    NS.btaDailySite = btaDailySite;
     NS.collectAchvTitles = collectAchvTitles;
     NS.guessLang = guessLang;
     NS.regexPhrases = regexPhrases;

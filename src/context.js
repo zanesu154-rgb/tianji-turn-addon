@@ -27,9 +27,11 @@
     NS.dedentCode = dedentCode;
 
     // Compare the author and exported slot forms only for explicitly tagged allocations.
-    const numberedValue = (s, style) => style === 'sando'
-        ? s.replace(/%%|%([1-9][0-9]*)(?![0-9$])/g, (match, index) => index ? `%${index}$s` : match)
-        : s.replaceAll('{0}', '%1$s');
+    const numberedValue = (s, style) => {
+        if (style === 'sando') return s.replace(/%%|%([1-9][0-9]*)(?![0-9$])/g, (match, index) => index ? `%${index}$s` : match);
+        if (style === 'bta-daily') return s.replace(/\{([01])\}/g, (_, index) => `%${Number(index) + 1}$s`);
+        return s.replaceAll('{0}', '%1$s');
+    };
     NS.numberedValue = numberedValue;
     const existingList = v => v instanceof Set ? [...v] : v != null ? [v] : [];
 

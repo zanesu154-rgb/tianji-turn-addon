@@ -3241,6 +3241,13 @@ export function show(player, item) {
     } catch (error) {
         check(btaTemplateCheck, false, error.stack);
     }
+    const btaDaily = '#199 BTA6 每日奖励复用英西双参数旧键并保留结算';
+    try {
+        await require('./bta-daily-reward-regressions.js').checkBtaDailyReward();
+        check(btaDaily, true);
+    } catch (error) {
+        check(btaDaily, false, error.stack);
+    }
     const btaHudLines = '#208 保留 BTA6 HUD 字段行、债务行及独立副标题';
     try {
         require('./bta-hud-lines-regressions.js').checkBtaHudLines();
