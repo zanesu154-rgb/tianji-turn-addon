@@ -702,6 +702,17 @@
             for (const [, key] of keys) ctx.numberedScriptKeys.set(key, true);
         }
 
+        if (opt.injectRuntime) for (const pack of packs) {
+            const version = pack.manifest?.header?.version;
+            if (pack.type !== 'BP' || !Array.isArray(version) || version.join('.') !== '2.7.0') continue;
+            const folder = (pack.root ? pack.root + '/' : '') + 'scripts/bta/';
+            const files = { dictionary: folder + 'i18n.js', phone: folder + 'phone.js',
+                hud: folder + 'hud.js', missions: folder + 'missions.js' };
+            const scripts = Object.fromEntries(Object.entries(files).map(([role, path]) => [role, pending.get(path)]));
+            const patched = NS.patchBtaPlaces(scripts, key => ctx.keyFiles.get(key)?.has(files.dictionary));
+            if (patched) for (const [role, content] of Object.entries(patched)) pending.set(files[role], content);
+        }
+
         // ---------------- 5. 缺失的默认名称 ----------------
         const placeholders = [];
         if (opt.placeholderNames) {

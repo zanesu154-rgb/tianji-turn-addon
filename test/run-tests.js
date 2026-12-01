@@ -3283,6 +3283,13 @@ export function show(player, item) {
     } catch (error) {
         check(btaWantedUp, false, error.stack);
     }
+    const btaPlaceNames = '#201 BTA6 按地点身份翻译地图与路标';
+    try {
+        require('./bta-place-name-regressions.js').checkBtaPlaceNames();
+        check(btaPlaceNames, true);
+    } catch (error) {
+        check(btaPlaceNames, false, error.stack);
+    }
     const btaHudLines = '#208 保留 BTA6 HUD 字段行、债务行及独立副标题';
     try {
         require('./bta-hud-lines-regressions.js').checkBtaHudLines();

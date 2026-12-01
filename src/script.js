@@ -5094,6 +5094,114 @@ const ${RT}_wantedUp = (p, level, reason) => {
     NS.btaDutyProvider = btaDutyProvider;
     NS.btaDutyHud = btaDutyHud;
     NS.btaWantedSite = btaWantedSite;
+    // These BTA6 2.7.0 place nodes share historical keys with other dictionary
+    // fields. Reuse the checked registrations only after the runtime verifies
+    // a typed place record and its backing block.
+    const btaPlaceNames = [
+        ['bank', 'destination', [['Bank', 'script.i18n.str_393'], ['Banco', 'script.i18n.str_1319']]],
+        ['police', 'police', [['Police Station', 'script.i18n.str_989'], ['Comisaría', 'script.i18n.str_1663']]],
+    ];
+
+    function patchBtaPlaces(scripts, ownKey) {
+        const { dictionary, phone, hud, missions } = scripts;
+        if (![dictionary, phone, hud, missions].every(text => typeof text === 'string') ||
+            [dictionary, phone, hud, missions].some(text => text.includes('__lfmcPlace'))) return null;
+        const routes = btaPlaceNames.map(([id, type, names]) => [id, [type,
+            names.map(([name, key]) => [name, ownKey(key) && dictionary.includes(JSON.stringify([name, key])) ? key : null])]]);
+        // Bank and police are the only place IDs covered by this adapter.
+        if (!btaPlaceNames.every(([id, , names]) => names.every(([name]) =>
+            dictionary.includes(JSON.stringify('place.' + id) + ': ' + JSON.stringify(name))))) return null;
+
+        const replace = (text, before, after) => {
+            const at = text.indexOf(before);
+            if (at < 0 || text.indexOf(before, at + before.length) >= 0) return null;
+            return text.slice(0, at) + after + text.slice(at + before.length);
+        };
+        const rewrite = (text, changes) => {
+            for (const [before, after] of changes) {
+                text = replace(text, before, after);
+                if (text == null) return null;
+            }
+            return text;
+        };
+        const rtFor = (text, next) => {
+            const name = /const (\w+) = \(\(\) => \{/.exec(text)?.[1];
+            return name ? next(name) : null;
+        };
+
+        const newPhone = rtFor(phone, rt => rewrite(phone, [
+            ['list.map((z) => ({ name: z.name, x: z.x, y: z.y, z: z.z, label:',
+                'list.map((z) => ({ name: z.name, x: z.x, y: z.y, z: z.z, [__lfmcPlaceSource]: z, label:'],
+            [`${rt}.T(z.name),${rt}.T(z.label),${rt}.T(Math.round(hdist(p.location, z)))`,
+                `(__lfmcPlaceSource in z ? __lfmcPlaceLabel(p, z) : ${rt}.T(z.name)),${rt}.T(z.label),${rt}.T(Math.round(hdist(p.location, z)))`],
+        ]));
+        const newHud = rtFor(hud, rt => {
+            const check = 'const wp = gps.get(p.id); if (!wp || !valid(p)) return undefined;';
+            if (!hud.includes(check)) return null;
+            const field = `r[${rt}_dutyLine]`;
+            const record = `if (${rt}_barCapture && ${field}) ${rt}_barCapture.push([lines.length, ${field}]);`;
+            return rewrite(hud, [
+                [record, `const __lfmcPlaceDisplay = ${field} ?? r[__lfmcPlaceLine];
+    if (${rt}_barCapture && __lfmcPlaceDisplay) ${rt}_barCapture.push([lines.length, __lfmcPlaceDisplay]);`],
+                ['return { text: t(p, "hud.arrived", wp.name), prio: 2 };',
+                    'return __lfmcPlaceRow(p, t(p, "hud.arrived", wp.name), 2, wp, t(p, "hud.arrived"));'],
+                ['return { text: `§b${arrowFor(p, wp)} §f${wp.name} §7${d}m`, prio: 2 };',
+                    'const lead = `§b${arrowFor(p, wp)} §f`, tail = ` §7${d}m`;\n  return __lfmcPlaceRow(p, lead + wp.name + tail, 2, wp, lead + "{0}" + tail);'],
+            ]);
+        });
+        const escort = 'obj: (p, m) => t(p, "mis.escort", m.data.dest.name)';
+        const newMissions = !missions.includes(escort) ? null : rewrite(missions, [
+            ['if (g) return { ...g, name: z.name };', 'if (g) return { ...g, name: z.name, [__lfmcPlaceSource]: z };'],
+            ['return { x: z.x, y: z.y, z: z.z, name: z.name };',
+                'return { x: z.x, y: z.y, z: z.z, name: z.name, [__lfmcPlaceSource]: z };'],
+            ['let s = "§6► §f" + m.def.obj(p, m);', 'let s = "§6► §f" + m.def.obj(p, m);\n  const __lfmcPlaceHeading = s;'],
+            ['return { text: s, prio: 3 };',
+                'if (m.def === MISSIONS.escort && m.data.dest && __lfmcPlaceSource in m.data.dest) {\n' +
+                '    const template = "§6► §f" + t(p, "mis.escort") + s.slice(__lfmcPlaceHeading.length);\n' +
+                '    return __lfmcPlaceRow(p, s, 3, m.data.dest, template);\n' +
+                '  }\n  return { text: s, prio: 3 };'],
+        ]);
+        if (!newPhone || !newHud || !newMissions) return null;
+
+        const source = `
+export const __lfmcPlaceSource = Symbol("LFMC source place");
+export const __lfmcPlaceLine = Symbol("LFMC place display line");
+const __lfmcPlaceRoutes = new Map(${JSON.stringify(routes)});
+function __lfmcPlaceMatch(p, z) {
+    const route = __lfmcPlaceRoutes.get(z.place), dimension = p.dimension;
+    if (!route || z.type !== route[0] || z.d !== dimension?.id) return null;
+    const key = route[1].find(([name]) => name === z.name)?.[1];
+    if (!key || ![z.x, z.y, z.z].every(Number.isFinite)) return null;
+    const x = Math.floor(z.x), y = Math.floor(z.y), atZ = Math.floor(z.z);
+    if (z.block !== dimension.id + "|" + x + "|" + y + "|" + atZ) return null;
+    try {
+        return dimension.getBlock({ x, y, z: atZ })?.typeId === "bta:place_" + z.place ? key : null;
+    } catch { return null; }
+}
+export function __lfmcPlaceLabel(p, z) {
+    const source = z[__lfmcPlaceSource];
+    const key = source && source.name === z.name ? __lfmcPlaceMatch(p, source) : null;
+    return key ? { translate: key } : { text: String(z.name) };
+}
+export function __lfmcPlaceRow(p, text, prio, z, template) {
+    const row = { text, prio };
+    if (!(__lfmcPlaceSource in z)) return row;
+    const parts = template.split("{0}");
+    if (parts.length === 2 && parts[0] + z.name + parts[1] === text) {
+        row[__lfmcPlaceLine] = [{ text: parts[0] }, __lfmcPlaceLabel(p, z), { text: parts[1] }];
+    }
+    return row;
+}
+`;
+        return {
+            dictionary: dictionary + source,
+            phone: 'import { __lfmcPlaceSource, __lfmcPlaceLabel } from "./i18n.js";\n' + newPhone,
+            hud: 'import { __lfmcPlaceLine, __lfmcPlaceRow } from "./i18n.js";\n' + newHud,
+            missions: 'import { __lfmcPlaceSource, __lfmcPlaceRow } from "./i18n.js";\n' + newMissions,
+        };
+    }
+
+    NS.patchBtaPlaces = patchBtaPlaces;
     NS.btaWantedHud = btaWantedHud;
     NS.btaReputationSite = btaReputationSite;
     NS.collectAchvTitles = collectAchvTitles;
