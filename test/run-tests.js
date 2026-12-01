@@ -3269,6 +3269,13 @@ export function show(player, item) {
     } catch (error) {
         check(btaWallet, false, error.stack);
     }
+    const btaOnDuty = '#199 BTA6 值班动作栏复用职业键并保留 HUD 选择';
+    try {
+        await require('./bta-on-duty-regressions.js').checkBtaOnDuty();
+        check(btaOnDuty, true);
+    } catch (error) {
+        check(btaOnDuty, false, error.stack);
+    }
     const btaHudLines = '#208 保留 BTA6 HUD 字段行、债务行及独立副标题';
     try {
         require('./bta-hud-lines-regressions.js').checkBtaHudLines();
