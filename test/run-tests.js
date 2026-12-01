@@ -3262,6 +3262,13 @@ export function show(player, item) {
     } catch (error) {
         check(btaHired, false, error.stack);
     }
+    const btaWallet = '#199 BTA6 钱包拆钞按物品 ID 复用旧译文';
+    try {
+        await require('./bta-wallet-regressions.js').checkBtaWallet();
+        check(btaWallet, true);
+    } catch (error) {
+        check(btaWallet, false, error.stack);
+    }
     const btaHudLines = '#208 保留 BTA6 HUD 字段行、债务行及独立副标题';
     try {
         require('./bta-hud-lines-regressions.js').checkBtaHudLines();
