@@ -4,6 +4,16 @@ Grouped by date; each day shows the last version of that day (the current versio
 
 [简体中文](CHANGELOG.md)
 
+## 2026.12.01-103 (2026-12-01)
+
+### Fixed
+
+- BTA6 2.7.0 team buttons no longer generate invalid JavaScript after conversion. Fallback titles, chat, and the five-line HUD panel retain their original display behavior and layout.
+- BTA6 reuses existing translations for salaries, current jobs, HUD dates, daily rewards, reputation, hiring notices, bill splitting, on-duty text, and wanted-level increases. Wanted reasons use verified keys where available and retain the add-on’s wording otherwise.
+- BTA6 soldier forms retain translation parameters and the add-on’s language fallback. Shop buttons can reuse existing translations for item and furniture-block names alongside their prices.
+- Vehicle Workshop Ore UI text confirmed to be read-only can be localized. Editable fields and logic values retain their behavior.
+- Compound V achievement routing markers stay outside translated titles, and objective phrases before semicolons can reuse their translations.
+
 ## 2026.11.23-102 (2026-11-23)
 
 ### Fixed

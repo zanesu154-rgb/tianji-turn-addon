@@ -3276,6 +3276,13 @@ export function show(player, item) {
     } catch (error) {
         check(btaOnDuty, false, error.stack);
     }
+    const btaWantedUp = '#199 BTA6 升星通知复用旧键并保留 HUD 生命周期';
+    try {
+        await require('./bta-wanted-up-regressions.js').checkBtaWantedUp();
+        check(btaWantedUp, true);
+    } catch (error) {
+        check(btaWantedUp, false, error.stack);
+    }
     const btaHudLines = '#208 保留 BTA6 HUD 字段行、债务行及独立副标题';
     try {
         require('./bta-hud-lines-regressions.js').checkBtaHudLines();
