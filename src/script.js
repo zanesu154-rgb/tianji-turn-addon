@@ -162,6 +162,22 @@
         return options.properties.some(p => (p.key.name || p.key.value) === 'subtitle') ? call.arguments[1] : null;
     }
 
+    function btaInstalledTitleOptions(call, file) {
+        if (!/(?:^|\/)scripts\/bta\/hud\.js$/.test(file)) return null;
+        const [title, options] = call.arguments;
+        if (call.arguments.length !== 2 || title.type !== 'Identifier' || options.type !== 'Identifier') return null;
+        const screen = call.callee.object;
+        if (propName(screen) !== 'onScreenDisplay' || screen.object.type !== 'Identifier') return null;
+        let fn = call.parent;
+        while (fn?.type === 'ExpressionStatement' || fn?.type === 'BlockStatement' || fn?.type === 'TryStatement') fn = fn.parent;
+        const assign = fn?.parent;
+        if (fn?.type !== 'ArrowFunctionExpression' || fn.params.length !== 3 ||
+            ![screen.object, title, options].every((arg, i) => fn.params[i].type === 'Identifier' && fn.params[i].name === arg.name) ||
+            assign?.type !== 'AssignmentExpression' || assign.operator !== '=' || assign.right !== fn ||
+            propName(assign.left) !== '__btaTitle' || assign.left.object.name !== 'globalThis') return null;
+        return options;
+    }
+
     /**
      * 把模板字符串 / 字符串拼接拆成 [{lit} | {expr}] 片段。
      * 拼接链左侧连续的非字符串操作数（可能是数值加法）作为一个整体表达式。
@@ -3615,6 +3631,12 @@
                         });
                     }
                     if (name === 'setTitle' && injectRuntime) {
+                        const installed = btaInstalledTitleOptions(n, file);
+                        if (installed) {
+                            const opt = installed.name;
+                            overrides.set(installed, () => `${opt}?.subtitle == null ? ${opt} : { ...${opt}, subtitle: ${RT}.M(${opt}.subtitle) }`);
+                            usesRuntime = true;
+                        }
                         const forwarded = forwardedTitleOptions(n);
                         if (forwarded) {
                             const opt = forwarded.name;
@@ -5094,6 +5116,72 @@ const ${RT}_wantedUp = (p, level, reason) => {
     NS.btaDutyProvider = btaDutyProvider;
     NS.btaDutyHud = btaDutyHud;
     NS.btaWantedSite = btaWantedSite;
+    // Keep the original external action-bar string and expiration. Compose only
+    // the two observed combat messages at the BTA HUD's final display boundary.
+    const btaCombatLabels = [
+        ['script.lang.str_76', 'Ammo: %1', 'Munición: %1'],
+        ['script.lang.str_74', '§c✖ HEADSHOT', '§c✖ TIRO A LA CABEZA'],
+        ['script.lang.str_75', '§6☠ Kill confirmed', '§6☠ Baja confirmada'],
+    ];
+    const btaCombatMarker = 'const __lfmcBtaCombatKeys = /* LFMC combat labels */ null;';
+
+    function patchBtaCombatHud(hud, authorDictionary) {
+        if (typeof hud !== 'string' || typeof authorDictionary !== 'string' ||
+            !authorDictionary.includes('"feed.headshot": "§c✖ HEADSHOT"') ||
+            !authorDictionary.includes('"feed.kill": "§6☠ Kill confirmed"') ||
+            !authorDictionary.includes('"ammo": "Ammo: %1"') ||
+            !authorDictionary.includes('"ammo": "Munición: %1"') ||
+            !btaCombatLabels.every(([key, ...originals]) => originals.every(value =>
+                authorDictionary.includes(JSON.stringify([value, key]))))) return null;
+        const bar = /function barText\(p, (\w+_barCapture)\) \{/.exec(hud);
+        const anchor = 'if (ex && ex.until > now() && ex.text.trim()) lines.push(ex.text);';
+        if (!bar || hud.indexOf(anchor) < 0 || hud.indexOf(anchor) !== hud.lastIndexOf(anchor) ||
+            hud.includes('__lfmcBtaCombatLine')) return null;
+        const [, capture] = bar, rt = capture.slice(0, -'_barCapture'.length);
+        const append = `if (ex && ex.until > now() && ex.text.trim()) {
+    if (${capture}) {
+      const combat = __lfmcBtaCombatLine(ex.text);
+      if (combat) ${capture}.push([lines.length, combat]);
+    }
+    lines.push(ex.text);
+  }`;
+        const helper = `
+${btaCombatMarker}
+function __lfmcBtaCombatLine(text) {
+    if (!__lfmcBtaCombatKeys) return null;
+    const match = /^(Ammo:|Munición:) (\\d+ \\/ \\d+)( {3})(.+)$/u.exec(text);
+    if (!match) return null;
+    const [, prefix, ratio, gap, feed] = match;
+    const parts = feed.split(/ (?=§[c6])/u);
+    const known = ${JSON.stringify(btaCombatLabels.slice(1).map(([, ...originals]) => originals))};
+    const labels = parts.map(part => {
+        const group = known.findIndex(values => values.includes(part));
+        return group < 0 ? null : __lfmcBtaCombatKeys[group + 1][known[group].indexOf(part)];
+    });
+    if (labels.some(key => !key)) return null;
+    const ammo = __lfmcBtaCombatKeys[0][prefix === "Ammo:" ? 0 : 1];
+    return [{ translate: ammo, with: [ratio] }, { text: gap },
+        ...labels.flatMap((key, index) => [...(index ? [{ text: " " }] : []), { translate: key }])];
+}
+`;
+        return hud.replace(anchor, () => append) + helper;
+    }
+
+    function patchBtaLockedLabel(missions, dictionary, alloc) {
+        if (typeof missions !== 'string' || typeof dictionary !== 'string' ||
+            !dictionary.includes('"mis.locked": "locked"') || !dictionary.includes('"mis.locked": "bloqueada"')) return null;
+        const match = /\b(\w+)\.T\(av === true \? "" : "  §4\(" \+ t\(p, "mis\.locked"\) \+ "\)"\)/g;
+        if ([...missions.matchAll(match)].length !== 1) return null;
+        const keys = JSON.stringify({ en: alloc('en', 'locked'), es: alloc('es', 'bloqueada') });
+        return 'import { getLang as __lfmcBtaMissionLang } from "./i18n.js";\n' + missions.replace(match, () =>
+            '(av === true ? { text: "" } : { rawtext: [{ text: "  §4(" }, ' +
+            `{ translate: ${keys}[__lfmcBtaMissionLang(p)] }, { text: ")" }] })`);
+    }
+
+    NS.patchBtaLockedLabel = patchBtaLockedLabel;
+    NS.patchBtaCombatHud = patchBtaCombatHud;
+    NS.btaCombatLabels = btaCombatLabels;
+    NS.btaCombatMarker = btaCombatMarker;
     NS.btaWantedHud = btaWantedHud;
     NS.btaReputationSite = btaReputationSite;
     NS.collectAchvTitles = collectAchvTitles;
