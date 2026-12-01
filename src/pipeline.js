@@ -697,9 +697,29 @@
             const script = pending.get(file);
             if (!script?.includes(marker)) continue;
             const data = keys.map(([locale, key, labels]) => [locale, [key,
-                labels.map(([id, name, nameKey]) => [id, name, owns(nameKey) ? nameKey : null])]]);
+                labels.map(([id, name, nameKey]) => {
+                    if (owns(nameKey)) return [id, name, nameKey];
+                    const isMurder = adapter === 'wanted' && id === 'murder' &&
+                        (locale === 'en' ? name === 'murder' : name === 'asesinato');
+                    const displayKey = isMurder
+                        ? ctx.alloc(`script.i18n.crime_murder_${locale}`, name, { file: dictionary, kind: 'str' }) : null;
+                    return [id, name, displayKey];
+                })]]);
             pending.set(file, script.replace(marker, () => `const ${rt}_${adapter}Routes = new Map(${JSON.stringify(data)});`));
             for (const [, key] of keys) ctx.numberedScriptKeys.set(key, true);
+        }
+
+        if (opt.injectRuntime) for (const pack of packs) {
+            const version = pack.manifest?.header?.version;
+            if (pack.type !== 'BP' || !Array.isArray(version) || version.join('.') !== '2.7.0') continue;
+            const folder = (pack.root ? pack.root + '/' : '') + 'scripts/';
+            const hud = folder + 'bta/hud.js';
+            const combatHud = NS.patchBtaCombatHud(pending.get(hud), pending.get(folder + 'bod/sando/lang.js'));
+            if (combatHud) pending.set(hud, combatHud);
+            const dictionary = folder + 'bta/i18n.js', missions = folder + 'bta/missions.js';
+            const withLockedLabel = NS.patchBtaLockedLabel(pending.get(missions), pending.get(dictionary), (locale, name) =>
+                ctx.alloc(`script.i18n.mis_locked_${locale}`, name, { file: dictionary, kind: 'str' }));
+            if (withLockedLabel) pending.set(missions, withLockedLabel);
         }
 
         // ---------------- 5. 缺失的默认名称 ----------------
@@ -988,6 +1008,13 @@
             if (total) log(`[lang] 发现 ${total} 条模板残留的无效条目（别的包的刷怪蛋 / 实体名等），将从各语言文件中删除`, 'warn');
         }
 
+        const combatByRp = new Map();
+        const combatAlias = (key, index) => `${key}.lfmc_combat_${index === 0 ? 'en' : 'es'}`;
+        const combatAliases = new Set(NS.btaCombatLabels.flatMap(([key]) => [combatAlias(key, 0), combatAlias(key, 1)]));
+        for (const [bp, resource] of pairOf) {
+            const hud = (bp ? bp + '/' : '') + 'scripts/bta/hud.js';
+            if (pending.get(hud)?.includes(NS.btaCombatMarker)) combatByRp.set(resource.root, hud);
+        }
         const walletByRp = new Map(), walletAliasesByRp = new Map();
         const walletAuto = '\t# LFMC wallet name';
         for (const [dictionary, file] of walletDictionaries) {
@@ -1261,6 +1288,37 @@
                 if (kept !== raw || block) pending.set(file, kept + block);
             }
         };
+        const writeCombatNames = (pk, languages) => {
+            const hud = combatByRp.get(pk.root);
+            if (!hud || [...combatAliases].some(key => authorKeys.has(key) || ctx.entries.has(key))) return;
+            const pack = packLangs.get(pk.root);
+            let hasTranslation = false;
+            const entries = languages.map(lang => {
+                const existing = pack?.get(lang), path = existing?.path ?? (pk.root ? pk.root + '/' : '') + `texts/${lang}.lang`;
+                const raw = pending.get(path) ?? existing?.raw ?? '';
+                const final = parseLang(raw);
+                const rows = NS.btaCombatLabels.flatMap(([key, ...originals], group) => {
+                    const normalize = text => group === 0 ? NS.numberedValue(text, 'sando') : text;
+                    const value = existing?.map.get(key), rendered = final.get(key);
+                    const candidate = value && rendered && normalize(rendered);
+                    const valid = candidate && !originals.map(normalize).includes(normalize(value)) &&
+                        !/[\r\n]|\\n|~LINEBREAK~/.test(candidate) &&
+                        (group !== 0 || candidate.split('%1$s').length === 2);
+                    if (valid) hasTranslation = true;
+                    return originals.map((text, index) => `${combatAlias(key, index)}=${valid ? candidate : normalize(text)}`);
+                });
+                return { path, raw, rows };
+            });
+            if (!hasTranslation) return;
+            const heading = `${MARK} BTA combat HUD`;
+            for (const { path, raw, rows } of entries) {
+                const kept = raw.split('\n').filter(line =>
+                    line.trim() !== heading && !combatAliases.has(line.split('=')[0].trim())).join('\n');
+                pending.set(path, kept.replace(/\s*$/, '\n') + `\n${heading}\n${rows.join('\n')}\n`);
+            }
+            const keys = NS.btaCombatLabels.map(([key]) => [combatAlias(key, 0), combatAlias(key, 1)]);
+            pending.set(hud, pending.get(hud).replace(NS.btaCombatMarker, () => `const __lfmcBtaCombatKeys = ${JSON.stringify(keys)};`));
+        };
         const existingUntranslated = new Map();   // 键 → { value, file, langs }
         const writeLangs = (pk, entries, isRP) => {
             const numberedKeys = numberedByRp.get(pk.root);
@@ -1344,6 +1402,7 @@
                         if (map.has(k) || entries.has(k) || ctx.hiddenKeys.has(k) || junk.has(k) || aliasOf(k)) continue;
                         if (shopCatalogsByRp.has(pk) && k.endsWith(shopAliasSuffix) && !authorKeys.has(k)) continue;
                         if (walletAliases?.has(k)) continue;
+                        if (combatByRp.has(pk.root) && combatAliases.has(k) && !authorKeys.has(k)) continue;
                         const soldierBase = /^(.*)\.lfmc_form_(?:en|es)$/.exec(k)?.[1];
                         if (soldierKeys?.has(soldierBase) && !authorKeys.has(k)) continue;
                         // Reused soldier-form keys still have author-localized values for missing locales.
@@ -1487,6 +1546,7 @@
                 writeSoldierFallbacks(pk, written);
                 writeShopNames(pk, written);
                 writeWalletNames(pk, written);
+                writeCombatNames(pk, written);
             }
             if (written.length) await writeLanguagesJson(pk, written);
         }

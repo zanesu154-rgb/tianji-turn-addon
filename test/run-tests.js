@@ -3283,6 +3283,13 @@ export function show(player, item) {
     } catch (error) {
         check(btaWantedUp, false, error.stack);
     }
+    const btaFieldHud = 'BTA6 实机复验：作者副标题、弹药与战斗提示、锁定标签';
+    try {
+        require('./bta-field-hud-regressions.js').checkBtaFieldHud();
+        check(btaFieldHud, true);
+    } catch (error) {
+        check(btaFieldHud, false, error.stack);
+    }
     const btaHudLines = '#208 保留 BTA6 HUD 字段行、债务行及独立副标题';
     try {
         require('./bta-hud-lines-regressions.js').checkBtaHudLines();
