@@ -1085,6 +1085,75 @@
         return matches.length === 1 ? matches[0] : null;
     }
 
+    function btaWantedSite(ast, file) {
+        if (!/(?:^|\/)scripts\/bta\/wanted\.js$/.test(file)) return null;
+        const imported = (from, name) => ast.body.some(n => n.type === 'ImportDeclaration' &&
+            n.source.value === from && n.specifiers.some(sp => sp.imported?.name === name && sp.local.name === name));
+        if (!imported('./hud.js', 'notify') || !imported('./i18n.js', 't')) return null;
+        const entry = ast.body.find(n => n.type === 'ExportNamedDeclaration' && n.declaration?.type === 'FunctionDeclaration' &&
+            n.declaration.id.name === 'setWanted' && ['p', 'lvl', 'reason'].every((name, i) => n.declaration.params[i]?.name === name));
+        if (!entry) return null;
+        const raise = entry.declaration.body.body.find(n => n.type === 'IfStatement' &&
+            n.test.type === 'BinaryExpression' && n.test.operator === '>' &&
+            n.test.left.name === 'lvl' && n.test.right.name === 'before');
+        if (raise?.consequent.type !== 'BlockStatement') return null;
+        const localize = (n, count) => n?.type === 'CallExpression' && n.callee.name === 't' &&
+            n.arguments.length === count && n.arguments[0].name === 'p';
+        const matches = raise.consequent.body.flatMap(({ expression: call }) => {
+            if (call?.type !== 'CallExpression' || call.callee.name !== 'notify' || call.arguments.length !== 4 ||
+                call.arguments[0].name !== 'p' || call.arguments[2].value !== 4 || call.arguments[3].value !== 9) return [];
+            const text = call.arguments[1];
+            if (text.type !== 'BinaryExpression' || text.operator !== '+' || !localize(text.left, 3) ||
+                text.left.arguments[1].value !== 'wanted.up') return [];
+            const stars = text.left.arguments[2], tail = text.right;
+            if (stars.type !== 'CallExpression' || propName(stars.callee) !== 'repeat' ||
+                stars.callee.object.value !== '★' || stars.arguments.length !== 1 || stars.arguments[0].name !== 'lvl' ||
+                tail.type !== 'ConditionalExpression' || tail.test.name !== 'reason' || tail.alternate.value !== '') return [];
+            const suffix = tail.consequent;
+            if (suffix.type !== 'BinaryExpression' || suffix.operator !== '+' || suffix.right.value !== ')' ||
+                suffix.left.type !== 'BinaryExpression' || suffix.left.operator !== '+' ||
+                suffix.left.left.value !== ' §7(' || !localize(suffix.left.right, 2)) return [];
+            const reason = suffix.left.right.arguments[1];
+            return reason.type === 'BinaryExpression' && reason.operator === '+' &&
+                reason.left.value === 'crime.' && reason.right.name === 'reason' ? [call] : [];
+        });
+        return matches.length === 1 ? matches[0] : null;
+    }
+
+    function btaWantedHud(ast, file) {
+        const bar = btaDutyHud(ast, file);
+        if (!bar) return null;
+        const notify = ast.body.find(n => n.type === 'ExportNamedDeclaration' && n.declaration?.type === 'FunctionDeclaration' &&
+            n.declaration.id.name === 'notify')?.declaration;
+        if (notify?.params.length !== 4 || notify.params[0].name !== 'p' || notify.params[1].name !== 'text' ||
+            notify.params[2].left?.name !== 'seconds' || notify.params[3].left?.name !== 'prio') return null;
+        const writes = notify.body.body.filter(n => n.expression?.type === 'CallExpression' &&
+            propName(n.expression.callee) === 'set' && n.expression.callee.object.name === 'notes' &&
+            n.expression.arguments[0]?.object?.name === 'p' && propName(n.expression.arguments[0]) === 'id' &&
+            n.expression.arguments[1]?.type === 'ObjectExpression');
+        const first = bar.parameter.parent.body.body.find(n => n.type === 'IfStatement' &&
+            n.test.type === 'LogicalExpression' && n.test.operator === '&&' && n.test.left.name === 'n' &&
+            n.consequent.expression?.type === 'CallExpression' && propName(n.consequent.expression.callee) === 'push' &&
+            n.consequent.expression.callee.object.name === 'lines' && n.consequent.expression.arguments[0]?.object?.name === 'n' &&
+            propName(n.consequent.expression.arguments[0]) === 'text');
+        if (writes.length !== 1 || !first) return null;
+        return { ...bar, notePush: first.consequent, noteParam: notify.params[3], note: writes[0].expression.arguments[1] };
+    }
+
+    // BTA6 2.7.0 source nodes and their independently verified translation-only history.
+    const btaCrimeHistory = {
+        en: {
+            robbery: ['armed robbery', 'script.i18n.str_350'],
+            car_theft: ['car theft', 'script.i18n.str_349'],
+            cop_kill: ['killing an officer', 'script.i18n.str_346'],
+        },
+        es: {
+            robbery: ['robo a mano armada', 'script.i18n.str_1275'],
+            car_theft: ['robo de vehículo', 'script.i18n.str_1274'],
+            cop_kill: ['matar a un agente', 'script.i18n.str_1271'],
+        },
+    };
+
     function btaDutyHud(ast, file) {
         if (!/(?:^|\/)scripts\/bta\/hud\.js$/.test(file)) return null;
         const fn = name => ast.body.find(n => n.type === 'FunctionDeclaration' && n.id.name === name &&
@@ -1200,7 +1269,7 @@
 
     // BTA6 fills these numbered strings in t() before the display API sees them.
     // Use the existing dictionary keys and restrict the captures to the observed values.
-    function collectBtaDisplayTemplates(ast, file, daily, reputation, factionNodes, hired, wallet, duty) {
+    function collectBtaDisplayTemplates(ast, file, daily, reputation, factionNodes, hired, wallet, duty, wanted) {
         if (!/(?:^|\/)scripts\/bta\/i18n\.js$/.test(file)) return [];
         const tables = new Map();
         for (const statement of ast.body) {
@@ -1251,6 +1320,19 @@
                     rules.push({ node, jobs, [field]: language.toLowerCase() });
                 }
             }
+        }
+        if (wanted) for (const [language, table] of tables) {
+            const node = table.get('wanted.up');
+            if (!node || occurrences.get(node.value).length !== 1 ||
+                node.value.split('{0}').length !== 2 || /[{}\r\n]/.test(node.value.replace('{0}', ''))) continue;
+            const wantedLocale = language.toLowerCase();
+            const reasons = [...table].filter(([id, value]) => /^crime\.[a-z_]+$/.test(id) &&
+                occurrences.get(value.value).length === 1).map(([id, value]) => {
+                const reason = id.slice('crime.'.length);
+                const proof = Object.hasOwn(btaCrimeHistory[wantedLocale], reason) && btaCrimeHistory[wantedLocale][reason];
+                return { id: reason, node: value, historicalKey: proof?.[0] === value.value ? proof[1] : null };
+            });
+            rules.push({ node, wantedLocale, reasons });
         }
         if (wallet) {
             const templates = [...tables].map(([language, table]) => [language.toLowerCase(), table.get('wallet.break')]);
@@ -2886,12 +2968,12 @@
         const factionNodes = new Map();
         const gangNodes = injectRuntime && opts.btaReputationBod ? btaGangNameNodes(ast) : new Map();
         const factionKeys = [], gangKeys = [];
-        const btaTemplates = injectRuntime ? collectBtaDisplayTemplates(ast, file, opts.btaDailyDictionary, opts.btaReputationDictionary, factionNodes, opts.btaHiredDictionary, opts.btaWalletDictionary, opts.btaDutyDictionary) : [];
+        const btaTemplates = injectRuntime ? collectBtaDisplayTemplates(ast, file, opts.btaDailyDictionary, opts.btaReputationDictionary, factionNodes, opts.btaHiredDictionary, opts.btaWalletDictionary, opts.btaDutyDictionary, opts.btaWantedDictionary) : [];
         const btaTemplateNodes = new Map(btaTemplates.map(rule => [
-            rule.node, rule.dailyLocale || rule.reputationId ? 'bta-daily' : rule.hiredLocale || rule.walletLocale || rule.dutyLocale ? 'bta-hired' : true,
+            rule.node, rule.dailyLocale || rule.reputationId ? 'bta-daily' : rule.hiredLocale || rule.walletLocale || rule.dutyLocale || rule.wantedLocale ? 'bta-hired' : true,
         ]));
         const btaRoleNodes = new Map(btaTemplates.flatMap(rule => (rule.jobs || [])
-            .filter(role => role.canOwnKey).map(role => [role.node, role])));
+            .filter(role => role.canOwnKey).concat(rule.reasons || []).map(role => [role.node, role])));
         const btaKeys = new Map();
         const btaJobLocalizer = /(?:^|\/)scripts\/bta\/jobs\.js$/.test(file) && ast.body
             .find(n => n.type === 'ImportDeclaration' && n.source.value === './i18n.js')
@@ -3944,9 +4026,9 @@
                 if (role && (k === keyBase('str') || k.startsWith(keyBase('str') + '_')) && ctx.keyFiles.get(k)?.size === 1) {
                     // A translation-only positional claim is insufficient without a verified historical key.
                     const langs = ctx.keyLangs.get(k);
-                    const taxiHistory = k === role.historicalKey && ctx.prevKeys.has(k) &&
+                    const verifiedHistory = k === role.historicalKey && ctx.prevKeys.has(k) &&
                         langs?.size === 1 && langs.has('zh_CN');
-                    if (!ctx.knownKeys.has(k) || ctx.existingValues.get(k)?.has?.(t) || taxiHistory) {
+                    if (!ctx.knownKeys.has(k) || ctx.existingValues.get(k)?.has?.(t) || verifiedHistory) {
                         btaKeys.set(sourceNode, k);
                     }
                 }
@@ -4693,7 +4775,9 @@
             .map(rule => [rule.dutyLocale, btaKeys.get(rule.node), rule.jobs.map(({ id, node }) => [id, node.value, btaKeys.get(node)])]);
         const walletKeys = btaTemplates.filter(rule => rule.walletLocale && btaKeys.has(rule.node))
             .map(rule => [rule.walletLocale, btaKeys.get(rule.node), rule.node.value]);
-        const numbered = btaTemplates.filter(rule => !rule.dailyLocale && !rule.reputationId && !rule.hiredLocale && !rule.walletLocale && !rule.dutyLocale && btaKeys.has(rule.node)).map(({ node, head, tail, jobs, clock }) => [
+        const wantedKeys = btaTemplates.filter(rule => rule.wantedLocale && btaKeys.has(rule.node))
+            .map(rule => [rule.wantedLocale, btaKeys.get(rule.node), rule.reasons.map(({ id, node }) => [id, node.value, btaKeys.get(node)])]);
+        const numbered = btaTemplates.filter(rule => !rule.dailyLocale && !rule.reputationId && !rule.hiredLocale && !rule.walletLocale && !rule.dutyLocale && !rule.wantedLocale && btaKeys.has(rule.node)).map(({ node, head, tail, jobs, clock }) => [
             btaKeys.get(node), head, tail, jobs?.map(({ id, node }) => [id, node.value, btaKeys.get(node)]) ?? null, clock,
         ]);
         for (const [key] of numbered) ctx.numberedScriptKeys.set(key, true);
@@ -4719,22 +4803,31 @@
             usesRuntime = true;
             overrides.set(dutyProvider, () => `${RT}_dutyProvider(p, j)`);
         }
-        const dutyHud = injectRuntime && opts.btaDutyHud;
+        const wantedSite = injectRuntime && opts.btaWantedSite;
+        if (wantedSite) {
+            usesRuntime = true;
+            overrides.set(wantedSite, () => `${RT}_wantedUp(p, lvl, reason)`);
+        }
+        const wantedHud = injectRuntime && opts.btaWantedHud;
+        const dutyHud = injectRuntime && (wantedHud || opts.btaDutyHud);
         if (dutyHud) {
             usesRuntime = true;
-            const capture = `${RT}_dutyCapture`, field = `${RT}_dutyLine`;
-            // Keep barText's string result for tick/clear bookkeeping. At the display
-            // sink, capture only a duty line that has survived sorting and deduping.
+            const capture = `${RT}_barCapture`;
+            // Tick bookkeeping and deduplication keep using the original strings.
             overrides.set(dutyHud.parameter, () => `p, ${capture}`);
-            overrides.set(dutyHud.push, () => `{
-    if (${capture} && r[${field}]) {
-      ${capture}.index = lines.length;
-      ${capture}.label = r[${field}];
-    }
-    lines.push(r.text);
+            const push = (node, row, tag) => overrides.set(node, () => `{
+    if (${capture} && ${row}[${tag}]) ${capture}.push([lines.length, ${row}[${tag}]]);
+    lines.push(${row}.text);
   }`);
+            push(dutyHud.push, 'r', `${RT}_dutyLine`);
+            if (wantedHud) {
+                const param = `${RT}_wantedPayload`, tag = `${RT}_wantedLine`;
+                push(wantedHud.notePush, 'n', tag);
+                overrides.set(wantedHud.noteParam, () => `${renderOrig(wantedHud.noteParam)}, ${param}`);
+                overrides.set(wantedHud.note, () => renderOrig(wantedHud.note).replace(/}$/, `, [${tag}]: ${param} }`));
+            }
             overrides.set(dutyHud.join, () => `${capture} ? ${RT}_dutyBar(lines, ${capture}) : lines.join("\\n")`);
-            overrides.set(dutyHud.arg, () => `barText(p, {})`);
+            overrides.set(dutyHud.arg, () => 'barText(p, [])');
         }
         const walletArg = injectRuntime && opts.btaWalletSite;
         const walletSite = walletArg && overrides.has(walletArg);
@@ -4922,28 +5015,49 @@ const ${RT}_dutyProvider = (p, id) => {
     }
     return row;
 };\n` : '';
-        const dutyHudCode = dutyHud ? `const ${RT}_dutyBar = (lines, duty) => {
-    const { index, label } = duty;
-    if (!label) return ${RT}.M(lines.join("\\n"));
+        const wantedSymbol = wantedHud ? `const ${RT}_wantedLine = Symbol.for("lfmc.bta.wanted.up");\n` : '';
+        const wantedImport = wantedSite ? `import { getLang as ${RT}_wantedLang } from "./i18n.js";\n` : '';
+        const wantedCode = wantedSite ? `const ${RT}_wantedRoutes = new Map(/* LFMC wanted routes */ []);
+const ${RT}_wantedUp = (p, level, reason) => {
+    const stars = "★".repeat(level);
+    const name = reason ? t(p, "crime." + reason) : "";
+    const text = t(p, "wanted.up", stars) + (reason ? " §7(" + name + ")" : "");
+    const route = ${RT}_wantedRoutes.get(${RT}_wantedLang(p));
+    if (!route) return notify(p, text, 4, 9);
+    const raw = [{ translate: route[0], with: { rawtext: [{ text: stars }] } }];
+    if (reason) {
+        const row = route[1].find(([id]) => id === reason);
+        const label = row?.[1] === name && row[2] ? { translate: row[2] } : { text: name };
+        raw.push({ text: " §7(" }, label, { text: ")" });
+    }
+    return notify(p, text, 4, 9, raw);
+};\n` : '';
+        const dutyHudCode = dutyHud ? `const ${RT}_dutyBar = (lines, captured) => {
+    if (!captured.length) return ${RT}.M(lines.join("\\n"));
     const rawtext = [];
     const append = group => {
         const mapped = ${RT}.M(group.join("\\n"));
         if (typeof mapped === "string") rawtext.push({ text: mapped });
         else rawtext.push(...mapped.rawtext);
     };
-    if (index > 0) {
-        append(lines.slice(0, index));
-        rawtext.push({ text: "\\n" });
+    let start = 0;
+    for (const [index, label] of captured) {
+        if (index > start) {
+            if (start > 0) rawtext.push({ text: "\\n" });
+            append(lines.slice(start, index));
+        }
+        if (index > 0) rawtext.push({ text: "\\n" });
+        rawtext.push(...label);
+        start = index + 1;
     }
-    rawtext.push(...label);
-    if (index + 1 < lines.length) {
+    if (start < lines.length) {
         rawtext.push({ text: "\\n" });
-        append(lines.slice(index + 1));
+        append(lines.slice(start));
     }
     return { rawtext };
 };\n` : '';
-        const content = head + oreImport + chatImport + dailyImport + reputationImport + hiredImport + dutyImport + (prelude ? `// ---- i18n runtime (auto-generated) ----\n${prelude}// ---- end i18n runtime ----\n` : '') + oreAdapter + chatAdapter + shopAdapter + dailyAdapter + reputationAdapter + hiredAdapter + walletAdapter + dutySymbol + dutyProviderCode + dutyHudCode + body;
-        return { content, changed: true, stats: { overrides: overrides.size, exact: exact.length, patterns: patterns.length, tables: tableEntries }, deferredTopics, soldierForms: !!soldierForms, dailyKeys, reputationKeys, factionKeys, gangKeys, hiredKeys, walletKeys, dutyKeys, shopIds: shop?.ids, shopNames: [...shopNames.values()], rtName: RT, keyBaseWord: keyBase('word') };
+        const content = head + oreImport + chatImport + dailyImport + reputationImport + hiredImport + dutyImport + wantedImport + (prelude ? `// ---- i18n runtime (auto-generated) ----\n${prelude}// ---- end i18n runtime ----\n` : '') + oreAdapter + chatAdapter + shopAdapter + dailyAdapter + reputationAdapter + hiredAdapter + walletAdapter + dutySymbol + dutyProviderCode + wantedSymbol + wantedCode + dutyHudCode + body;
+        return { content, changed: true, stats: { overrides: overrides.size, exact: exact.length, patterns: patterns.length, tables: tableEntries }, deferredTopics, soldierForms: !!soldierForms, dailyKeys, reputationKeys, factionKeys, gangKeys, hiredKeys, walletKeys, dutyKeys, wantedKeys, shopIds: shop?.ids, shopNames: [...shopNames.values()], rtName: RT, keyBaseWord: keyBase('word') };
     }
 
     /**
@@ -4979,6 +5093,8 @@ const ${RT}_dutyProvider = (p, id) => {
     NS.btaWalletSite = btaWalletSite;
     NS.btaDutyProvider = btaDutyProvider;
     NS.btaDutyHud = btaDutyHud;
+    NS.btaWantedSite = btaWantedSite;
+    NS.btaWantedHud = btaWantedHud;
     NS.btaReputationSite = btaReputationSite;
     NS.collectAchvTitles = collectAchvTitles;
     NS.guessLang = guessLang;

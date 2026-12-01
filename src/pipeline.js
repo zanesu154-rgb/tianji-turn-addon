@@ -322,6 +322,8 @@
         const reputationSites = new Map(), reputationDictionaries = new Map(), reputationBod = new Set();
         const dutyProviders = new Map(), dutyHudSites = new Map(), dutyDictionaries = new Map();
         const dutyKeys = new Map(), dutyRuntimes = new Map();
+        const wantedSites = new Map(), wantedHudSites = new Map(), wantedDictionaries = new Map();
+        const wantedKeys = new Map(), wantedRuntimes = new Map();
         const hiredSites = new Map(), hiredDictionaries = new Map(), hiredKeys = new Map(), hiredRuntimes = new Map();
         if (opt.injectRuntime) for (const [file, script] of scriptInfos) {
             if (!script.ast) continue;
@@ -330,12 +332,24 @@
             const hired = NS.btaHiredSite(script.ast, file);
             const wallet = NS.btaWalletSite(script.ast, file);
             const duty = NS.btaDutyProvider(script.ast, file);
-            if (!daily && !reputation && !hired && !wallet && !duty) continue;
+            const wanted = NS.btaWantedSite(script.ast, file);
+            if (!daily && !reputation && !hired && !wallet && !duty && !wanted) continue;
             const dictionary = file.replace(/[^/]+$/, 'i18n.js');
             const core = file.replace(/[^/]+$/, 'core.js');
             const exports = path => scriptInfos.get(path)?.ast?.body
                 .filter(node => node.type === 'ExportNamedDeclaration').map(node => node.declaration) ?? [];
             if (!exports(dictionary).some(node => node?.type === 'FunctionDeclaration' && node.id.name === 'getLang')) continue;
+            if (wanted) {
+                const hud = file.replace(/[^/]+$/, 'hud.js');
+                const hudAst = scriptInfos.get(hud)?.ast;
+                const site = hudAst && NS.btaWantedHud(hudAst, hud);
+                if (site) {
+                    wantedSites.set(file, wanted);
+                    wantedHudSites.set(hud, site);
+                    wantedDictionaries.set(dictionary, file);
+                }
+                continue;
+            }
             if (duty) {
                 const hud = file.replace(/[^/]+$/, 'hud.js');
                 const hudAst = scriptInfos.get(hud)?.ast;
@@ -532,6 +546,8 @@
                     btaDailySite: dailySites.get(p), btaDailyDictionary: dailyDictionaries.has(p),
                     btaHiredSite: hiredSites.get(p), btaHiredDictionary: hiredDictionaries.has(p),
                     btaDutyProvider: dutyProviders.get(p), btaDutyHud: dutyHudSites.get(p),
+                    btaWantedSite: wantedSites.get(p), btaWantedHud: wantedHudSites.get(p),
+                    btaWantedDictionary: wantedDictionaries.has(p),
                     btaDutyDictionary: dutyDictionaries.has(p),
                     btaWalletSite: walletSites.get(p), btaWalletDictionary: walletDictionaries.has(p),
                     btaReputationSite: reputationSites.get(p), btaReputationDictionary: reputationDictionaries.has(p), btaReputationBod: reputationBod.has(p),
@@ -548,6 +564,8 @@
                     if (r.dutyKeys?.length === 2) dutyKeys.set(p, r.dutyKeys);
                     if (walletSites.has(p)) walletRuntimes.set(p, r.rtName);
                     if (r.walletKeys?.length === 2) walletKeys.set(p, r.walletKeys);
+                    if (wantedSites.has(p)) wantedRuntimes.set(p, r.rtName);
+                    if (r.wantedKeys?.length === 2) wantedKeys.set(p, r.wantedKeys);
                     if (reputationSites.has(p)) reputationRuntimes.set(p, r.rtName);
                     if (r.reputationKeys?.length === 4) reputationKeys.set(p, r.reputationKeys);
                     if (r.factionKeys?.length) factionKeys.set(p, r.factionKeys);
@@ -670,6 +688,7 @@
         for (const [dictionaries, runtimes, templateKeys, adapter] of [
             [hiredDictionaries, hiredRuntimes, hiredKeys, 'hired'],
             [dutyDictionaries, dutyRuntimes, dutyKeys, 'duty'],
+            [wantedDictionaries, wantedRuntimes, wantedKeys, 'wanted'],
         ]) for (const [dictionary, file] of dictionaries) {
             const rt = runtimes.get(file), keys = templateKeys.get(dictionary);
             const owns = key => ctx.keyFiles.get(key)?.size === 1 && ctx.keyFiles.get(key).has(dictionary);
@@ -677,8 +696,8 @@
             const marker = `const ${rt}_${adapter}Routes = new Map(/* LFMC ${adapter} routes */ []);`;
             const script = pending.get(file);
             if (!script?.includes(marker)) continue;
-            const data = keys.map(([locale, key, jobs]) => [locale, [key,
-                jobs.map(([id, name, nameKey]) => [id, name, owns(nameKey) ? nameKey : null])]]);
+            const data = keys.map(([locale, key, labels]) => [locale, [key,
+                labels.map(([id, name, nameKey]) => [id, name, owns(nameKey) ? nameKey : null])]]);
             pending.set(file, script.replace(marker, () => `const ${rt}_${adapter}Routes = new Map(${JSON.stringify(data)});`));
             for (const [, key] of keys) ctx.numberedScriptKeys.set(key, true);
         }
