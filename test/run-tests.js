@@ -3255,6 +3255,13 @@ export function show(player, item) {
     } catch (error) {
         check(btaReputation, false, error.stack);
     }
+    const btaHired = '#199 BTA6 录用聊天按职业 ID 复用旧译文';
+    try {
+        await require('./bta-job-hired-regressions.js').checkBtaJobHired();
+        check(btaHired, true);
+    } catch (error) {
+        check(btaHired, false, error.stack);
+    }
     const btaHudLines = '#208 保留 BTA6 HUD 字段行、债务行及独立副标题';
     try {
         require('./bta-hud-lines-regressions.js').checkBtaHudLines();

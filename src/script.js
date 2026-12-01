@@ -1033,6 +1033,32 @@
         return calls.length === 1 ? calls[0] : null;
     }
 
+    function btaHiredSite(ast, file) {
+        if (!/(?:^|\/)scripts\/bta\/jobs\.js$/.test(file)) return null;
+        const imported = (from, name) => ast.body.some(n => n.type === 'ImportDeclaration' &&
+            n.source.value === from && n.specifiers.some(sp => sp.imported?.name === name && sp.local.name === name));
+        if (!['send', 'pset', 'valid'].every(name => imported('./core.js', name)) ||
+            !imported('./i18n.js', 't')) return null;
+        const fn = ast.body.find(n => n.type === 'ExportNamedDeclaration' && n.declaration?.type === 'FunctionDeclaration' &&
+            n.declaration.id.name === 'jobsMenu' && n.declaration.params[0]?.name === 'p')?.declaration;
+        if (!fn) return null;
+        const body = fn.body.body;
+        const selected = body.flatMap(n => n.declarations || []).find(d => d.id.name === 'a')?.init;
+        if (selected?.type !== 'MemberExpression' || !selected.computed || selected.object.name !== 'acts' ||
+            selected.property.type !== 'MemberExpression' || selected.property.object.name !== 'r' ||
+            propName(selected.property) !== 'selection') return null;
+        const calls = body.flatMap((n, i) => {
+            const send = n.expression, write = body[i - 1]?.expression;
+            if (send?.type !== 'CallExpression' || send.callee.name !== 'send' || send.arguments.length !== 2 ||
+                send.arguments[0].name !== 'p' || write?.type !== 'CallExpression' || write.callee.name !== 'pset' ||
+                write.arguments.length !== 3 || write.arguments[0].name !== 'p' || write.arguments[1].value !== 'job' ||
+                write.arguments[2].name !== 'a') return [];
+            const text = send.arguments[1];
+            return btaCurrentJobArgument(text, 't', 'job.hired') === 'a' && text.arguments[0].name === 'p' ? [send] : [];
+        });
+        return calls.length === 1 ? calls[0] : null;
+    }
+
     const btaFactions = ['police', 'military', 'civilians', 'merchants', 'crime', 'vipers', 'reyes', 'azules'];
 
     function btaReputationSite(ast, file) {
@@ -1078,7 +1104,7 @@
 
     // BTA6 fills these numbered strings in t() before the display API sees them.
     // Use the existing dictionary keys and restrict the captures to the observed values.
-    function collectBtaDisplayTemplates(ast, file, daily, reputation, factionNodes) {
+    function collectBtaDisplayTemplates(ast, file, daily, reputation, factionNodes, hired) {
         if (!/(?:^|\/)scripts\/bta\/i18n\.js$/.test(file)) return [];
         const tables = new Map();
         for (const statement of ast.body) {
@@ -1122,6 +1148,11 @@
                 if (head.trim().length < 3) continue;
                 rules.push({ node, head, tail, jobs: id === 'job.current' ? jobs : null, clock: id === 'hud.day' });
             }
+            const node = hired && table.get('job.hired');
+            if (node && occurrences.get(node.value).length === 1 &&
+                node.value.split('{0}').length === 2 && !/\{(?!0\})|[\r\n]/.test(node.value)) {
+                rules.push({ node, jobs, hiredLocale: language.toLowerCase() });
+            }
         }
         if (daily) {
             const templates = [...tables].map(([language, table]) => [language.toLowerCase(), table.get('daily.got')]);
@@ -1147,10 +1178,10 @@
         return rules;
     }
 
-    function btaCurrentJobArgument(node, localizer) {
+    function btaCurrentJobArgument(node, localizer, template = 'job.current') {
         const call = (n, count) => n?.type === 'CallExpression' && n.callee.type === 'Identifier' &&
             n.callee.name === localizer && n.arguments.length === count;
-        if (!localizer || !call(node, 3) || node.arguments[1]?.value !== 'job.current') return null;
+        if (!localizer || !call(node, 3) || node.arguments[1]?.value !== template) return null;
         const [player, , role] = node.arguments;
         if (!call(role, 2) || player.type !== 'Identifier' || role.arguments[0].type !== 'Identifier' ||
             player.name !== role.arguments[0].name) return null;
@@ -2745,8 +2776,10 @@
         const factionNodes = new Map();
         const gangNodes = injectRuntime && opts.btaReputationBod ? btaGangNameNodes(ast) : new Map();
         const factionKeys = [], gangKeys = [];
-        const btaTemplates = injectRuntime ? collectBtaDisplayTemplates(ast, file, opts.btaDailyDictionary, opts.btaReputationDictionary, factionNodes) : [];
-        const btaTemplateNodes = new Map(btaTemplates.map(rule => [rule.node, rule.dailyLocale || rule.reputationId ? 'bta-daily' : true]));
+        const btaTemplates = injectRuntime ? collectBtaDisplayTemplates(ast, file, opts.btaDailyDictionary, opts.btaReputationDictionary, factionNodes, opts.btaHiredDictionary) : [];
+        const btaTemplateNodes = new Map(btaTemplates.map(rule => [
+            rule.node, rule.dailyLocale || rule.reputationId ? 'bta-daily' : rule.hiredLocale ? 'bta-hired' : true,
+        ]));
         const btaRoleNodes = new Map(btaTemplates.flatMap(rule => (rule.jobs || [])
             .filter(role => role.canOwnKey).map(role => [role.node, role])));
         const btaKeys = new Map();
@@ -3785,7 +3818,7 @@
                 const ownName = !ctx.dedupe.has('script\u0000' + t) && (factionNodes.has(sourceNode) || gangNodes.has(sourceNode));
                 const k = ctx.alloc(keyBase('str'), t, numbered ? { ...meta('str'), numbered } : meta('str'));
                 if (numbered === true) btaKeys.set(sourceNode, k);
-                if (numbered === 'bta-daily' && (k === keyBase('str') || k.startsWith(keyBase('str') + '_')) &&
+                if (typeof numbered === 'string' && (k === keyBase('str') || k.startsWith(keyBase('str') + '_')) &&
                     ctx.keyFiles.get(k)?.size === 1 &&
                     (ctx.entries.get(k)?.value === t || ctx.existingValues.get(k)?.has(t) ||
                         ctx.existingValues.get(k)?.has(NS.numberedValue(t, numbered)))) btaKeys.set(sourceNode, k);
@@ -4544,7 +4577,9 @@
             .map(rule => [rule.dailyLocale, btaKeys.get(rule.node)]);
         const reputationKeys = btaTemplates.filter(rule => rule.reputationId && btaKeys.has(rule.node))
             .map(rule => [rule.reputationId, btaKeys.get(rule.node)]);
-        const numbered = btaTemplates.filter(rule => !rule.dailyLocale && !rule.reputationId && btaKeys.has(rule.node)).map(({ node, head, tail, jobs, clock }) => [
+        const hiredKeys = btaTemplates.filter(rule => rule.hiredLocale && btaKeys.has(rule.node))
+            .map(rule => [rule.hiredLocale, btaKeys.get(rule.node), rule.jobs.map(({ id, node }) => [id, node.value, btaKeys.get(node)])]);
+        const numbered = btaTemplates.filter(rule => !rule.dailyLocale && !rule.reputationId && !rule.hiredLocale && btaKeys.has(rule.node)).map(({ node, head, tail, jobs, clock }) => [
             btaKeys.get(node), head, tail, jobs?.map(({ id, node }) => [id, node.value, btaKeys.get(node)]) ?? null, clock,
         ]);
         for (const [key] of numbered) ctx.numberedScriptKeys.set(key, true);
@@ -4559,6 +4594,11 @@
             usesRuntime = true;
             const [, which, , delta] = reputationSite.arguments[1].arguments;
             overrides.set(reputationSite, () => `${RT}_reputation(p, f, ${renderOrig(which)}, ${renderOrig(delta)})`);
+        }
+        const hiredSite = injectRuntime && opts.btaHiredSite;
+        if (hiredSite) {
+            usesRuntime = true;
+            overrides.set(hiredSite, () => `${RT}_jobHired(p, a)`);
         }
         const shopSite = injectRuntime && btaShopButtonSites(ast, file);
         const shop = shopSite && shopSite.uses.every(arg => overrides.has(arg)) ? shopSite : null;
@@ -4637,7 +4677,7 @@
             body = body.slice(nl + 1);
         }
         const playerAlias = `${RT}_ChatPlayer`;
-        const chatImport = (usesChatHelper || dailySite || reputationSite) ? `import { Player as ${playerAlias} } from "@minecraft/server";\n` : '';
+        const chatImport = (usesChatHelper || dailySite || reputationSite || hiredSite) ? `import { Player as ${playerAlias} } from "@minecraft/server";\n` : '';
         const chatAdapter = usesChatHelper ? `const ${chatHelper} = (player, message, prefix) => {
     if (typeof message !== "string" || !(player instanceof ${playerAlias})) return message;
     if (prefix && message.startsWith(prefix)) {
@@ -4697,8 +4737,24 @@ const ${RT}_reputation = (p, f, which, delta) => {
         ] });
     } catch { }
 };\n` : '';
-        const content = head + oreImport + chatImport + dailyImport + reputationImport + (prelude ? `// ---- i18n runtime (auto-generated) ----\n${prelude}// ---- end i18n runtime ----\n` : '') + oreAdapter + chatAdapter + shopAdapter + dailyAdapter + reputationAdapter + body;
-        return { content, changed: true, stats: { overrides: overrides.size, exact: exact.length, patterns: patterns.length, tables: tableEntries }, deferredTopics, soldierForms: !!soldierForms, dailyKeys, reputationKeys, factionKeys, gangKeys, shopIds: shop?.ids, shopNames: [...shopNames.values()], rtName: RT, keyBaseWord: keyBase('word') };
+        const hiredImport = hiredSite ? `import { PREFIX as ${RT}_hiredPrefix } from "./core.js";
+import { getLang as ${RT}_hiredLang } from "./i18n.js";\n` : '';
+        const hiredAdapter = hiredSite ? `const ${RT}_hiredRoutes = new Map(/* LFMC hired routes */ []);
+const ${RT}_jobHired = (p, id) => {
+    const name = t(p, "job." + id);
+    const route = ${RT}_hiredRoutes.get(${RT}_hiredLang(p));
+    const role = route?.[1].find(([job]) => job === id);
+    if (!(p instanceof ${playerAlias}) || !role || typeof name !== "string") return send(p, t(p, "job.hired", name));
+    const label = role[1] === name && role[2] ? { translate: role[2] } : { text: name };
+    try {
+        if (valid(p)) p.sendMessage({ rawtext: [
+            { text: ${RT}_hiredPrefix },
+            { translate: route[0], with: { rawtext: [label] } },
+        ] });
+    } catch { }
+};\n` : '';
+        const content = head + oreImport + chatImport + dailyImport + reputationImport + hiredImport + (prelude ? `// ---- i18n runtime (auto-generated) ----\n${prelude}// ---- end i18n runtime ----\n` : '') + oreAdapter + chatAdapter + shopAdapter + dailyAdapter + reputationAdapter + hiredAdapter + body;
+        return { content, changed: true, stats: { overrides: overrides.size, exact: exact.length, patterns: patterns.length, tables: tableEntries }, deferredTopics, soldierForms: !!soldierForms, dailyKeys, reputationKeys, factionKeys, gangKeys, hiredKeys, shopIds: shop?.ids, shopNames: [...shopNames.values()], rtName: RT, keyBaseWord: keyBase('word') };
     }
 
     /**
@@ -4730,6 +4786,7 @@ const ${RT}_reputation = (p, f, which, delta) => {
     NS.upgradeRuntime = upgradeRuntime;
     NS.collectScriptInfo = collectScriptInfo;
     NS.btaDailySite = btaDailySite;
+    NS.btaHiredSite = btaHiredSite;
     NS.btaReputationSite = btaReputationSite;
     NS.collectAchvTitles = collectAchvTitles;
     NS.guessLang = guessLang;

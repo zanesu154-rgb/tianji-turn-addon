@@ -319,11 +319,13 @@
         }
         const dailySites = new Map(), dailyDictionaries = new Map();
         const reputationSites = new Map(), reputationDictionaries = new Map(), reputationBod = new Set();
+        const hiredSites = new Map(), hiredDictionaries = new Map(), hiredKeys = new Map(), hiredRuntimes = new Map();
         if (opt.injectRuntime) for (const [file, script] of scriptInfos) {
             if (!script.ast) continue;
             const daily = NS.btaDailySite(script.ast, file);
             const reputation = NS.btaReputationSite(script.ast, file);
-            if (!daily && !reputation) continue;
+            const hired = NS.btaHiredSite(script.ast, file);
+            if (!daily && !reputation && !hired) continue;
             const dictionary = file.replace(/[^/]+$/, 'i18n.js');
             const core = file.replace(/[^/]+$/, 'core.js');
             const exports = path => scriptInfos.get(path)?.ast?.body
@@ -336,10 +338,13 @@
             if (daily) {
                 dailySites.set(file, daily);
                 dailyDictionaries.set(dictionary, file);
-            } else {
+            } else if (reputation) {
                 reputationSites.set(file, reputation);
                 reputationDictionaries.set(dictionary, file);
                 reputationBod.add(file.replace(/[^/]+$/, 'bod.js'));
+            } else {
+                hiredSites.set(file, hired);
+                hiredDictionaries.set(dictionary, file);
             }
         }
         const dailyKeys = new Map(), dailyRuntimes = new Map();
@@ -505,6 +510,7 @@
                 const r = NS.processScript(content, p, ctx, {
                     info: scriptInfos.get(p), formSinksEnabled: usesServerUi, collidingMethods,
                     btaDailySite: dailySites.get(p), btaDailyDictionary: dailyDictionaries.has(p),
+                    btaHiredSite: hiredSites.get(p), btaHiredDictionary: hiredDictionaries.has(p),
                     btaReputationSite: reputationSites.get(p), btaReputationDictionary: reputationDictionaries.has(p), btaReputationBod: reputationBod.has(p),
                     runtimeKey, injectRuntime: opt.injectRuntime, langFields, paramTexts: paramTexts.get(p), crossDict: crossDicts.get(p), asciiTexts, refSyntax: !!crossDicts.refSyntax, idKeys, rawLore, uiCompared: ctx.uiCompared, uiPrefixes: ctx.uiPrefixes, uiMarkers: ctx.uiMarkers, achvTitles: ctx.achvTitles, uiDataChannels: ctx.uiDataChannels, colonPrefix, deferTopics: true, bakeOf, localizers, localeBakeOf,
                 });
@@ -513,6 +519,8 @@
                     if (r.soldierForms) soldierFormScripts.set(p, r.rtName);
                     if (dailySites.has(p)) dailyRuntimes.set(p, r.rtName);
                     if (r.dailyKeys?.length === 2) dailyKeys.set(p, r.dailyKeys);
+                    if (hiredSites.has(p)) hiredRuntimes.set(p, r.rtName);
+                    if (r.hiredKeys?.length === 2) hiredKeys.set(p, r.hiredKeys);
                     if (reputationSites.has(p)) reputationRuntimes.set(p, r.rtName);
                     if (r.reputationKeys?.length === 4) reputationKeys.set(p, r.reputationKeys);
                     if (r.factionKeys?.length) factionKeys.set(p, r.factionKeys);
@@ -630,6 +638,19 @@
             const data = [keys, owned(factionKeys, dictionary), owned(gangKeys, bod)];
             pending.set(file, script.replace(marker, () => `const ${rt}_repRoutes = ${JSON.stringify(data)};`));
             for (const [, key] of keys) ctx.numberedScriptKeys.set(key, 'bta-daily');
+        }
+
+        for (const [dictionary, file] of hiredDictionaries) {
+            const rt = hiredRuntimes.get(file), keys = hiredKeys.get(dictionary);
+            const owns = key => ctx.keyFiles.get(key)?.size === 1 && ctx.keyFiles.get(key).has(dictionary);
+            if (!rt || !keys || keys[0][1] === keys[1][1] || keys.some(([, key]) => !owns(key))) continue;
+            const marker = `const ${rt}_hiredRoutes = new Map(/* LFMC hired routes */ []);`;
+            const script = pending.get(file);
+            if (!script?.includes(marker)) continue;
+            const data = keys.map(([locale, key, jobs]) => [locale, [key,
+                jobs.map(([id, name, nameKey]) => [id, name, owns(nameKey) ? nameKey : null])]]);
+            pending.set(file, script.replace(marker, () => `const ${rt}_hiredRoutes = new Map(${JSON.stringify(data)});`));
+            for (const [, key] of keys) ctx.numberedScriptKeys.set(key, true);
         }
 
         // ---------------- 5. 缺失的默认名称 ----------------
