@@ -318,6 +318,7 @@
             ctx.warn(msg);
         }
         const dailySites = new Map(), dailyDictionaries = new Map();
+        const walletSites = new Map(), walletDictionaries = new Map(), walletKeys = new Map(), walletRuntimes = new Map();
         const reputationSites = new Map(), reputationDictionaries = new Map(), reputationBod = new Set();
         const hiredSites = new Map(), hiredDictionaries = new Map(), hiredKeys = new Map(), hiredRuntimes = new Map();
         if (opt.injectRuntime) for (const [file, script] of scriptInfos) {
@@ -325,16 +326,22 @@
             const daily = NS.btaDailySite(script.ast, file);
             const reputation = NS.btaReputationSite(script.ast, file);
             const hired = NS.btaHiredSite(script.ast, file);
-            if (!daily && !reputation && !hired) continue;
+            const wallet = NS.btaWalletSite(script.ast, file);
+            if (!daily && !reputation && !hired && !wallet) continue;
             const dictionary = file.replace(/[^/]+$/, 'i18n.js');
             const core = file.replace(/[^/]+$/, 'core.js');
             const exports = path => scriptInfos.get(path)?.ast?.body
                 .filter(node => node.type === 'ExportNamedDeclaration').map(node => node.declaration) ?? [];
+            if (!exports(dictionary).some(node => node?.type === 'FunctionDeclaration' && node.id.name === 'getLang')) continue;
+            if (wallet) {
+                walletSites.set(file, wallet);
+                walletDictionaries.set(dictionary, file);
+                continue;
+            }
             const coreExports = exports(core);
             if (!coreExports.some(node => node?.type === 'VariableDeclaration' &&
                 node.declarations.some(({ id, init }) => id.name === 'PREFIX' && typeof init?.value === 'string')) ||
-                !coreExports.some(node => node?.type === 'FunctionDeclaration' && node.id.name === 'valid') ||
-                !exports(dictionary).some(node => node?.type === 'FunctionDeclaration' && node.id.name === 'getLang')) continue;
+                !coreExports.some(node => node?.type === 'FunctionDeclaration' && node.id.name === 'valid')) continue;
             if (daily) {
                 dailySites.set(file, daily);
                 dailyDictionaries.set(dictionary, file);
@@ -511,6 +518,7 @@
                     info: scriptInfos.get(p), formSinksEnabled: usesServerUi, collidingMethods,
                     btaDailySite: dailySites.get(p), btaDailyDictionary: dailyDictionaries.has(p),
                     btaHiredSite: hiredSites.get(p), btaHiredDictionary: hiredDictionaries.has(p),
+                    btaWalletSite: walletSites.get(p), btaWalletDictionary: walletDictionaries.has(p),
                     btaReputationSite: reputationSites.get(p), btaReputationDictionary: reputationDictionaries.has(p), btaReputationBod: reputationBod.has(p),
                     runtimeKey, injectRuntime: opt.injectRuntime, langFields, paramTexts: paramTexts.get(p), crossDict: crossDicts.get(p), asciiTexts, refSyntax: !!crossDicts.refSyntax, idKeys, rawLore, uiCompared: ctx.uiCompared, uiPrefixes: ctx.uiPrefixes, uiMarkers: ctx.uiMarkers, achvTitles: ctx.achvTitles, uiDataChannels: ctx.uiDataChannels, colonPrefix, deferTopics: true, bakeOf, localizers, localeBakeOf,
                 });
@@ -521,6 +529,8 @@
                     if (r.dailyKeys?.length === 2) dailyKeys.set(p, r.dailyKeys);
                     if (hiredSites.has(p)) hiredRuntimes.set(p, r.rtName);
                     if (r.hiredKeys?.length === 2) hiredKeys.set(p, r.hiredKeys);
+                    if (walletSites.has(p)) walletRuntimes.set(p, r.rtName);
+                    if (r.walletKeys?.length === 2) walletKeys.set(p, r.walletKeys);
                     if (reputationSites.has(p)) reputationRuntimes.set(p, r.rtName);
                     if (r.reputationKeys?.length === 4) reputationKeys.set(p, r.reputationKeys);
                     if (r.factionKeys?.length) factionKeys.set(p, r.factionKeys);
@@ -939,6 +949,38 @@
             if (total) log(`[lang] 发现 ${total} 条模板残留的无效条目（别的包的刷怪蛋 / 实体名等），将从各语言文件中删除`, 'warn');
         }
 
+        const walletByRp = new Map(), walletAliasesByRp = new Map();
+        const walletAuto = '\t# LFMC wallet name';
+        for (const [dictionary, file] of walletDictionaries) {
+            const rp = pairOf.get(packOf(file)?.root);
+            const rt = walletRuntimes.get(file), templates = walletKeys.get(dictionary);
+            const marker = `const ${rt}_walletRoutes = /* LFMC wallet routes */ [{}, []];`;
+            const owns = key => ctx.keyFiles.get(key)?.size === 1 && ctx.keyFiles.get(key).has(dictionary);
+            if (!rp || !rt || !templates || templates[0][1] === templates[1][1] ||
+                templates.some(([, key]) => !owns(key)) || !pending.get(file)?.includes(marker)) continue;
+
+            const input = [...(packLangs.get(rp.root)?.values() || [])];
+            const notes = input.map(({ raw }) => NS.langNotes(raw, MARK));
+            const names = (shopNameTables.get(dictionary) || []).filter(name => name.wallet != null);
+            const bills = [...new Set(names.map(name => name.id))].flatMap(id => {
+                const pair = names.filter(name => name.id === id);
+                const en = pair.find(name => name.wallet === 0), es = pair.find(name => name.wallet === 1);
+                if (pair.length !== 2 || !en || !es) return [];
+                const key = owns(es.key) ? es.key : null;
+                const alias = key && key + '.lfmc_wallet_name';
+                // Never overwrite a key that the pack already uses independently.
+                const collision = alias && (authorKeys.has(alias) || ctx.entries.has(alias) || ctx.referenced.has(alias) ||
+                    input.some(({ map }, i) => map.has(alias) && notes[i].get(alias)?.tail !== walletAuto));
+                return [{ id: es.id, labels: [en.label, es.label], key, alias: collision ? null : alias }];
+            });
+            if (!bills.length) continue;
+            if (!walletByRp.has(rp.root)) walletByRp.set(rp.root, []);
+            walletByRp.get(rp.root).push({ file, rt, marker, templates, bills });
+            for (const [, key] of templates) ctx.numberedScriptKeys.set(key, true);
+            if (!walletAliasesByRp.has(rp.root)) walletAliasesByRp.set(rp.root, new Set());
+            for (const { alias } of bills) if (alias) walletAliasesByRp.get(rp.root).add(alias);
+        }
+
         // ---- 上次转换生成、这次已经用不到的键（放回的译文 lang 里多出来的）：从各语言里删除 ----
         // 只看本工具生成的键（上次写在标记行之后的，或 script. 开头的）；改写后的文件里都找不到这个键名才删
         {
@@ -967,7 +1009,7 @@
                     if (!langs) continue;
                     let junk = junkByPack.get(pk.root);
                     for (const e of langs.values()) for (const k of e.map.keys()) {
-                        if (!cand.has(k) || used.has(k)) continue;
+                        if (!cand.has(k) || used.has(k) || walletAliasesByRp.get(pk.root)?.has(k)) continue;
                         if (!junk) { junk = new Set(); junkByPack.set(pk.root, junk); }
                         if (!junk.has(k)) { junk.add(k); n++; }
                     }
@@ -1132,9 +1174,58 @@
                 pending.set(file, rows.length ? kept + (kept.endsWith('\n') ? '' : '\n') + `${heading}\n${rows.join('\n')}\n` : kept);
             }
         };
+        const writeWalletNames = (pk, languages) => {
+            const wallets = walletByRp.get(pk.root);
+            if (!wallets) return;
+            const pack = packLangs.get(pk.root);
+            const locales = languages.map(lang => {
+                const input = pack?.get(lang);
+                const file = input?.path ?? `${pk.root ? pk.root + '/' : ''}texts/${lang}.lang`;
+                const raw = pending.get(file) ?? input?.raw ?? '';
+                return { input: input?.map, file, raw, final: parseLang(raw), aliases: new Map() };
+            });
+            const validTemplate = value => value?.split('%1$s').length === 2 &&
+                !/[{}%]/.test(value.replace('%1$s', '').replace(/%%/g, ''));
+            for (const { file, rt, marker, templates, bills } of wallets) {
+                if (!locales.length || templates.some(([, key]) => locales.some(({ final }) => !validTemplate(final.get(key))))) continue;
+                const translated = templates.some(([, key, source]) => locales.some(({ input }) => {
+                    const value = input?.get(key);
+                    return value && NS.numberedValue(value, true) !== NS.numberedValue(source, true);
+                }));
+                const rows = bills.map(({ id, labels, key, alias }) => {
+                    const values = alias ? locales.map(({ input, final }) => {
+                        const incoming = input?.get(key)?.trim(), value = final.get(key);
+                        return incoming && !labels.includes(incoming) && value && !/~LINEBREAK~|\\n/.test(value)
+                            ? NS.pctArgs(value) : null;
+                    }) : [];
+                    const useAlias = values.some(value => value != null);
+                    if (useAlias) locales.forEach((locale, i) => locale.aliases.set(alias, values[i] ?? '%1$s'));
+                    return [id, ...labels, useAlias ? alias : null];
+                });
+                if (!translated && !rows.some(row => row[3])) continue;
+                const routes = [Object.fromEntries(templates.map(([lang, key]) => [lang, key])), rows];
+                pending.set(file, pending.get(file).replace(marker, () => `const ${rt}_walletRoutes = ${JSON.stringify(routes)};`));
+            }
+            const heading = `${MARK} BTA wallet display names`;
+            for (const { file, raw, aliases } of locales) {
+                if (!aliases.size) continue;
+                // Update only LFMC-owned rows. The original wallet names remain editable in place.
+                const kept = raw.split('\n').map(line => {
+                    const eq = line.indexOf('='), key = line.slice(0, eq).trim();
+                    if (eq < 1 || !aliases.has(key)) return line;
+                    const value = aliases.get(key);
+                    aliases.delete(key);
+                    return `${key}=${value}${walletAuto}`;
+                }).join('\n');
+                const rows = [...aliases].map(([key, value]) => `${key}=${value}${walletAuto}`);
+                const block = rows.length ? `${kept.endsWith('\n') ? '' : '\n'}${heading}\n${rows.join('\n')}\n` : '';
+                if (kept !== raw || block) pending.set(file, kept + block);
+            }
+        };
         const existingUntranslated = new Map();   // 键 → { value, file, langs }
         const writeLangs = (pk, entries, isRP) => {
             const numberedKeys = numberedByRp.get(pk.root);
+            const walletAliases = walletAliasesByRp.get(pk.root);
             const soldierKeys = soldierFormByRp.get(pk.root);
             const junk = junkByPack.get(pk.root) || new Set();
             const langs = packLangs.get(pk.root) || new Map();
@@ -1213,6 +1304,7 @@
                     for (const k of allExistingKeys) {
                         if (map.has(k) || entries.has(k) || ctx.hiddenKeys.has(k) || junk.has(k) || aliasOf(k)) continue;
                         if (shopCatalogsByRp.has(pk) && k.endsWith(shopAliasSuffix) && !authorKeys.has(k)) continue;
+                        if (walletAliases?.has(k)) continue;
                         const soldierBase = /^(.*)\.lfmc_form_(?:en|es)$/.exec(k)?.[1];
                         if (soldierKeys?.has(soldierBase) && !authorKeys.has(k)) continue;
                         // Reused soldier-form keys still have author-localized values for missing locales.
@@ -1355,6 +1447,7 @@
             if (pk.type === 'RP') {
                 writeSoldierFallbacks(pk, written);
                 writeShopNames(pk, written);
+                writeWalletNames(pk, written);
             }
             if (written.length) await writeLanguagesJson(pk, written);
         }
