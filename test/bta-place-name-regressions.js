@@ -12,7 +12,8 @@ const ES = {"place.bank": "Banco", "place.police": "Comisaría"};
 const registered = [["Bank","script.i18n.str_393"],["Banco","script.i18n.str_1319"],["Police Station","script.i18n.str_989"],["Comisaría","script.i18n.str_1663"]];
 `,
         phone: prelude + `
-function map(p, list, ms) {
+function map(p, zones, ms) {
+  const list = zones.slice().sort((a, b) => hdist(p.location, a) - hdist(p.location, b)).slice(0, 30);
   const all = [...list.map((z) => ({ name: z.name, x: z.x, y: z.y, z: z.z, label: z.place })), ...ms];
   return all.map(z => [z, [__i18n.T(z.name),__i18n.T(z.label),__i18n.T(Math.round(hdist(p.location, z)))]]);
 }
@@ -57,7 +58,7 @@ function objective(p, m) {
         });
         for (const [module, code] of Object.entries(output)) {
             const names = {
-                dictionary: '__lfmcPlaceSource, __lfmcPlaceLine, __lfmcPlaceLabel, __lfmcPlaceMatch, __lfmcPlaceRow',
+                dictionary: '__lfmcPlaceSource, __lfmcPlaceLine, __lfmcPlaceMapLabel, __lfmcPlaceMatch, __lfmcPlaceRow',
                 phone: 'map', hud: 'gpsRow, show', missions: 'destination, objective, MISSIONS',
             }[module];
             const ast = acorn.parse(code, { sourceType:'module', ecmaVersion:'latest' });
@@ -126,6 +127,31 @@ function objective(p, m) {
     const changed = box.gpsRow(p, new Map([[p.id, existingWaypoint]]));
     assert.equal(changed[box.__lfmcPlaceLine][1].text, 'Banco');
     blockKind = 'bta:place_bank';
+    // A mixed menu keeps legacy lookups for every unrelated location and merchant.
+    const unrelated = ['Aeropuerto', 'Zoologico', 'Casino Emerald'].map((name, i) =>
+        ({ ...bank, place: ['airport', undefined, 'casino'][i], name }));
+    const conflicts = ['Bank', 'Banco', 'Police Station', 'Comisaría'].map(name =>
+        ({ ...bank, place: undefined, name }));
+    const merchant = { name: 'Banco', label: 'Shop', x: 5, y: 64, z: 5 };
+    const menu = box.map(p, [...unrelated, bank, ...conflicts], [merchant]);
+    const namePayload = ([, parts]) => JSON.parse(JSON.stringify(parts[0]));
+    assert.deepEqual(Array.from(menu, namePayload), [
+        ...unrelated.map(({ name }) => ({ translate: name })),
+        { translate: 'script.i18n.str_1319' },
+        ...conflicts.map(({ name }) => ({ text: name })),
+        { translate: 'Banco' },
+    ]);
+    const fullMenu = [bank, police, ...Array.from({ length: 41 }, (_, i) => ({
+        ...bank, place: undefined, x: i + 1, name: unrelated[i % unrelated.length].name,
+    }))];
+    for (const x of [0, 42]) {
+        p.location.x = x;
+        const rows = box.map(p, fullMenu, []);
+        assert.equal(rows.length, 30);
+        const ordinary = rows.filter(([waypoint]) => !waypoint[box.__lfmcPlaceSource].place);
+        assert.ok(ordinary.length >= 28);
+        for (const row of ordinary) assert.deepEqual(namePayload(row), { translate: row[0].name });
+    }
     unavailable = true;
     assert.equal(box.__lfmcPlaceMatch(p, bank), null);
     unavailable = false;

@@ -5133,7 +5133,7 @@ const ${RT}_wantedUp = (p, level, reason) => {
             ['list.map((z) => ({ name: z.name, x: z.x, y: z.y, z: z.z, label:',
                 'list.map((z) => ({ name: z.name, x: z.x, y: z.y, z: z.z, [__lfmcPlaceSource]: z, label:'],
             [`${rt}.T(z.name),${rt}.T(z.label),${rt}.T(Math.round(hdist(p.location, z)))`,
-                `(__lfmcPlaceSource in z ? __lfmcPlaceLabel(p, z) : ${rt}.T(z.name)),${rt}.T(z.label),${rt}.T(Math.round(hdist(p.location, z)))`],
+                `__lfmcPlaceMapLabel(p, z, ${rt}.T),${rt}.T(z.label),${rt}.T(Math.round(hdist(p.location, z)))`],
         ]));
         const newHud = rtFor(hud, rt => {
             const check = 'const wp = gps.get(p.id); if (!wp || !valid(p)) return undefined;';
@@ -5167,6 +5167,7 @@ const ${RT}_wantedUp = (p, level, reason) => {
 export const __lfmcPlaceSource = Symbol("LFMC source place");
 export const __lfmcPlaceLine = Symbol("LFMC place display line");
 const __lfmcPlaceRoutes = new Map(${JSON.stringify(routes)});
+const __lfmcPlaceDefaultNames = new Set(${JSON.stringify(btaPlaceNames.flatMap(([, , names]) => names.map(([name]) => name)))});
 function __lfmcPlaceMatch(p, z) {
     const route = __lfmcPlaceRoutes.get(z.place), dimension = p.dimension;
     if (!route || z.type !== route[0] || z.d !== dimension?.id) return null;
@@ -5178,10 +5179,17 @@ function __lfmcPlaceMatch(p, z) {
         return dimension.getBlock({ x, y, z: atZ })?.typeId === "bta:place_" + z.place ? key : null;
     } catch { return null; }
 }
-export function __lfmcPlaceLabel(p, z) {
+function __lfmcPlaceLabel(p, z) {
     const source = z[__lfmcPlaceSource];
     const key = source && source.name === z.name ? __lfmcPlaceMatch(p, source) : null;
     return key ? { translate: key } : { text: String(z.name) };
+}
+export function __lfmcPlaceMapLabel(p, z, fallback) {
+    const source = z[__lfmcPlaceSource];
+    if (!source || (!__lfmcPlaceRoutes.has(source.place) && !__lfmcPlaceDefaultNames.has(z.name))) {
+        return fallback(z.name);
+    }
+    return __lfmcPlaceLabel(p, z);
 }
 export function __lfmcPlaceRow(p, text, prio, z, template) {
     const row = { text, prio };
@@ -5195,7 +5203,7 @@ export function __lfmcPlaceRow(p, text, prio, z, template) {
 `;
         return {
             dictionary: dictionary + source,
-            phone: 'import { __lfmcPlaceSource, __lfmcPlaceLabel } from "./i18n.js";\n' + newPhone,
+            phone: 'import { __lfmcPlaceSource, __lfmcPlaceMapLabel } from "./i18n.js";\n' + newPhone,
             hud: 'import { __lfmcPlaceLine, __lfmcPlaceRow } from "./i18n.js";\n' + newHud,
             missions: 'import { __lfmcPlaceSource, __lfmcPlaceRow } from "./i18n.js";\n' + newMissions,
         };
