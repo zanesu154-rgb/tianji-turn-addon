@@ -3248,6 +3248,13 @@ export function show(player, item) {
     } catch (error) {
         check(btaDaily, false, error.stack);
     }
+    const btaReputation = '#199 BTA6 声望通知按阵营 ID 复用双参数旧键';
+    try {
+        await require('./bta-reputation-regressions.js').checkBtaReputation();
+        check(btaReputation, true);
+    } catch (error) {
+        check(btaReputation, false, error.stack);
+    }
     const btaHudLines = '#208 保留 BTA6 HUD 字段行、债务行及独立副标题';
     try {
         require('./bta-hud-lines-regressions.js').checkBtaHudLines();
