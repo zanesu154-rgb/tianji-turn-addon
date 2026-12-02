@@ -1426,6 +1426,16 @@
         return /^(sando\.ui\.(?:status$|neutral\.body$|owned_by$|none$|btn\.|role\.|order\.|stance\.)|sando\.team\.|ext\.rank\.(?:[0-4]$|status$|next$|max$)|w\.)/.test(name) ? name : null;
     }
 
+    function sandoNoCommanderSource(ast, key) {
+        const dictionary = ast.body.filter(node => node.type === 'ExportNamedDeclaration' &&
+            node.declaration?.type === 'VariableDeclaration')
+            .flatMap(node => node.declaration.declarations).find(node => node.id.name === 'STR')?.init;
+        const field = (table, name) => table?.type === 'ObjectExpression'
+            ? table.properties.find(prop => propKey(prop) === name)?.value : null;
+        const en = field(field(dictionary, 'en'), key), es = field(field(dictionary, 'es'), key);
+        return isStr(en) && isStr(es) ? new Map([['en_US', en.value], ['es_ES', es.value]]) : null;
+    }
+
     function sandoSoldierFormSites(ast, file) {
         if (!/(?:^|\/)scripts\/bod\/sando\/warfare\.js$/.test(file)) return null;
         const fn = name => ast.body.find(n => n.type === 'FunctionDeclaration' && n.id?.name === name);
@@ -5179,6 +5189,7 @@ function __lfmcBtaCombatLine(text) {
     }
 
     NS.patchBtaLockedLabel = patchBtaLockedLabel;
+    NS.sandoNoCommanderSource = sandoNoCommanderSource;
     NS.patchBtaCombatHud = patchBtaCombatHud;
     NS.btaCombatLabels = btaCombatLabels;
     NS.btaCombatMarker = btaCombatMarker;

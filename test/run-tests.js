@@ -3299,7 +3299,7 @@ export function show(player, item) {
     }
     const soldierForm = '#202 士兵表单保留原生 RawMessage、作者标记和代理行为';
     try {
-        require('./bta-soldier-form-regressions.js').checkBtaSoldierForm();
+        await require('./bta-soldier-form-regressions.js').checkBtaSoldierForm();
         check(soldierForm, true);
     } catch (error) {
         check(soldierForm, false, error.stack);
