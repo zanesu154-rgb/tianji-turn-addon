@@ -4,11 +4,12 @@ Grouped by date; each day shows the last version of that day (the current versio
 
 [简体中文](CHANGELOG.md)
 
-## 2026.12.02-104 (2026-12-02)
+## 2026.12.02-105 (2026-12-02)
 
 ### Fixed
 
 - BTA6 soldier status forms reuse the existing translation for an absent commander and fall back to the add-on's language when no translation is available.
+- The BTA6 map opening uses the existing welcome translation in each typewriter frame, preserving the timing and cursor.
 
 ## 2026.12.01-103 (2026-12-01)
 

@@ -5188,6 +5188,37 @@ function __lfmcBtaCombatLine(text) {
             `{ translate: ${keys}[__lfmcBtaMissionLang(p)] }, { text: ")" }] })`);
     }
 
+    const btaMapWelcomeSources = [
+        ['en', 'script.i18n.str_1061', 'Welcome to...'],
+        ['es', 'script.i18n.str_1949', 'Bienvenido a...'],
+    ];
+    const btaMapWelcomeAnchor = [
+        'const w = t(p, "intro.welcome");',
+        '    for (let i = 1; i <= w.length; i++) at_(92 + Math.round((i - 1) * 30 / w.length), () => title(p, "§e§o" + w.slice(0, i) + (i < w.length ? "§7_" : ""), "", 40, 0, 0));',
+        '    at_(126, () => title(p, "§e§o" + w, "", 10, 0, 6));',
+    ].join('\n');
+
+    function patchBtaMapWelcome(intro, authorDictionary, routes) {
+        if (!intro?.includes('export function playMapIntro(p)') || !intro.includes('const isEs = es(p);') ||
+            !intro.includes(btaMapWelcomeAnchor) ||
+            intro.indexOf(btaMapWelcomeAnchor) !== intro.lastIndexOf(btaMapWelcomeAnchor) ||
+            !btaMapWelcomeSources.every(([, key, text]) => authorDictionary.includes(`"intro.welcome": ${JSON.stringify(text)}`) &&
+                authorDictionary.includes(JSON.stringify([text, key])))) return null;
+        return intro.replace(btaMapWelcomeAnchor, () => `const w = t(p, "intro.welcome");
+    const __lfmcWelcome = (${JSON.stringify(routes)})[isEs ? "es" : "en"];
+    for (let i = 1; i <= w.length; i++) at_(92 + Math.round((i - 1) * 30 / w.length), () => {
+      const key = w === __lfmcWelcome.source && __lfmcWelcome.frames[i - 1];
+      if (!key) { title(p, "§e§o" + w.slice(0, i) + (i < w.length ? "§7_" : ""), "", 40, 0, 0); return; }
+      try {
+        p.onScreenDisplay.setTitle({ rawtext: [{ text: MARK + "§e§o" }, { translate: key }] },
+          { subtitle: "", fadeInDuration: 0, stayDuration: 40, fadeOutDuration: 0 });
+      } catch { }
+    });
+    at_(126, () => title(p, "§e§o" + w, "", 10, 0, 6));`);
+    }
+
+    NS.btaMapWelcomeSources = btaMapWelcomeSources;
+    NS.patchBtaMapWelcome = patchBtaMapWelcome;
     NS.patchBtaLockedLabel = patchBtaLockedLabel;
     NS.sandoNoCommanderSource = sandoNoCommanderSource;
     NS.patchBtaCombatHud = patchBtaCombatHud;
