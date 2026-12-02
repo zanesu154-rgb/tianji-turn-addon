@@ -2998,7 +2998,7 @@
         const btaTemplateNodes = new Map(btaTemplates.map(rule => [
             rule.node, rule.dailyLocale || rule.reputationId ? 'bta-daily' : rule.hiredLocale || rule.walletLocale || rule.dutyLocale || rule.wantedLocale ? 'bta-hired' : true,
         ]));
-        const subtitleNodes = new Set(injectRuntime ? (opts.btaAmountSubtitles || []).flatMap(site => btaAmountNodes(ast, site)) : []);
+        const singleSlotNodes = new Set(injectRuntime ? (opts.btaSingleSlotSites || []).flatMap(site => btaSingleSlotNodes(ast, site)) : []);
         const btaRoleNodes = new Map(btaTemplates.flatMap(rule => (rule.jobs || [])
             .filter(role => role.canOwnKey).concat(rule.reasons || []).map(role => [role.node, role])));
         const btaKeys = new Map();
@@ -4041,7 +4041,7 @@
                 const shopOwner = shopName && shopOwners.get(shopName.label).size === 1 && !ctx.dedupe.has('script\u0000' + t);
                 const role = !ctx.dedupe.has('script\u0000' + t) && btaRoleNodes.get(sourceNode);
                 const ownName = !ctx.dedupe.has('script\u0000' + t) && (factionNodes.has(sourceNode) || gangNodes.has(sourceNode));
-                const slotStyle = numbered || subtitleNodes.has(sourceNode);
+                const slotStyle = numbered || singleSlotNodes.has(sourceNode);
                 const k = ctx.alloc(keyBase('str'), t, slotStyle ? { ...meta('str'), numbered: slotStyle } : meta('str'));
                 if (numbered === true) btaKeys.set(sourceNode, k);
                 if (typeof numbered === 'string' && (k === keyBase('str') || k.startsWith(keyBase('str') + '_')) &&
@@ -5219,7 +5219,14 @@ function __lfmcBtaCombatLine(text) {
     at_(126, () => title(p, "§e§o" + w, "", 10, 0, 6));`);
     }
 
-    const btaAmountSubtitles = [
+    const btaEscortProvider = [
+        '  let s = "§6► §f" + m.def.obj(p, m);',
+        '  if (m.marker) s += `  §b${arrowFor(p, m.marker)} §7${Math.round(hdist(p.location, m.marker))}m`;',
+        '  if (m.limit < 20000) s += `  §e${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")}`;',
+        '  return { text: s, prio: 3 };',
+    ].join('\n');
+    const btaEscortTag = 'Symbol.for("lfmc.bta.mis.escort")';
+    const btaSingleSlotSites = [
         {
             file: 'index.js', entry: 'on("playerRespawned", (p) => {', field: 'death.fee', amount: 'fmt(paid)',
             title: 'title(p, "§4§lWASTED", paid ? t(p, "death.fee", fmt(paid)) : keep ? "" : t(p, "death.dropped"), 60);',
@@ -5237,9 +5244,17 @@ function __lfmcBtaCombatLine(text) {
                 ['es', 'script.i18n.str_1686', 'Logro · +{0}'],
             ],
         },
+        {
+            file: 'missions.js', entry: 'obj: (p, m) => t(p, "mis.escort", m.data.dest.name)',
+            field: 'mis.escort', langImport: '__lfmcBtaEscortLang', escort: true,
+            keys: [
+                ['en', 'script.i18n.str_640', 'Escort the VIP to {0}'],
+                ['es', 'script.i18n.str_1560', 'Escolta al VIP a {0}'],
+            ],
+        },
     ];
 
-    function btaAmountNodes(ast, site) {
+    function btaSingleSlotNodes(ast, site) {
         const tables = ast.body.flatMap(node => node.type === 'VariableDeclaration' ? node.declarations : []);
         return site.keys.flatMap(([lang, , source]) => {
             const table = tables.find(node => node.id.name === lang.toUpperCase())?.init;
@@ -5249,11 +5264,44 @@ function __lfmcBtaCombatLine(text) {
         });
     }
 
-    function btaAmountSubtitleSite(script, dictionary, ast, site) {
-        return script?.includes(site.entry) && script.includes(site.title) && (!site.langImport || !script.includes(site.langImport)) &&
-            script.indexOf(site.title) === script.lastIndexOf(site.title) && dictionary && ast &&
-            btaAmountNodes(ast, site).length === 2 &&
-            site.keys.every(([, key, source]) => dictionary.includes(JSON.stringify([source, key])));
+    function btaSingleSlotSite(script, dictionary, ast, site, hud) {
+        const anchor = site.escort ? btaEscortProvider : site.title;
+        return script?.includes(site.entry) && script.includes(anchor) && (!site.langImport || !script.includes(site.langImport)) &&
+            script.indexOf(anchor) === script.lastIndexOf(anchor) && dictionary && ast &&
+            btaSingleSlotNodes(ast, site).length === 2 &&
+            site.keys.every(([, key, source]) => dictionary.includes(JSON.stringify([source, key]))) &&
+            (!site.escort || btaEscortCapture.test(hud || ''));
+    }
+
+    const btaEscortCapture = /if \((\w+_barCapture) && r\[(\w+_dutyLine)\]\) \1\.push\(\[lines\.length, r\[\2\]\]\);(?=\n    lines\.push\(r\.text\);)/;
+
+    const btaReadLocale = `        let locale = "";
+        try { locale = String(p.clientSystemInfo?.locale || "").toLowerCase().replace(/-/g, "_"); } catch { }`;
+
+    function patchBtaEscort(script, hud, site, routes) {
+        const lines = btaEscortProvider.split('\n');
+        const provider = `${lines[0]}
+  const objectiveEnd = s.length;
+${lines.slice(1, -1).join('\n')}
+  const row = { text: s, prio: 3 };
+  if (m.def === MISSIONS.escort && typeof m.data.dest?.name === "string") {
+        const route = (${JSON.stringify(routes)})[${site.langImport}(p)];
+${btaReadLocale}
+        if (route && (locale ? route.locales.includes(locale) : route.legacy)) {
+          row[${btaEscortTag}] = [
+            { text: "§6► §f" },
+            { translate: route.key, with: { rawtext: [{ text: m.data.dest.name }] } },
+            { text: s.slice(objectiveEnd) },
+          ];
+        }
+  }
+  return row;`;
+        const patchedHud = hud.replace(btaEscortCapture, (_, capture, duty) => `if (${capture}) {
+      const display = r[${duty}] ?? r[${btaEscortTag}];
+      if (display) ${capture}.push([lines.length, display]);
+    }`);
+        return [`import { getLang as ${site.langImport} } from "./i18n.js";\n` +
+            script.replace(btaEscortProvider, () => provider), patchedHud];
     }
 
     function patchBtaAmountSubtitle(script, site, routes) {
@@ -5262,8 +5310,7 @@ function __lfmcBtaCombatLine(text) {
         const subtitle = `(() => {
         const amount = ${site.amount};
         const route = (${JSON.stringify(routes)})[${getLang}(p)];
-        let locale = "";
-        try { locale = String(p.clientSystemInfo?.locale || "").toLowerCase().replace(/-/g, "_"); } catch { }
+${btaReadLocale}
         if (route && (locale ? route.locales.includes(locale) : route.legacy))
           return { translate: route.key, with: [amount] };
         return t(p, ${field}, amount);
@@ -5272,8 +5319,9 @@ function __lfmcBtaCombatLine(text) {
         return langImport + script.replace(site.title, () => site.title.replace(`t(p, ${field}, ${site.amount})`, () => subtitle));
     }
 
-    NS.btaAmountSubtitles = btaAmountSubtitles;
-    NS.btaAmountSubtitleSite = btaAmountSubtitleSite;
+    NS.btaSingleSlotSites = btaSingleSlotSites;
+    NS.btaSingleSlotSite = btaSingleSlotSite;
+    NS.patchBtaEscort = patchBtaEscort;
     NS.patchBtaAmountSubtitle = patchBtaAmountSubtitle;
     NS.btaMapWelcomeSources = btaMapWelcomeSources;
     NS.patchBtaMapWelcome = patchBtaMapWelcome;
