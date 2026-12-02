@@ -1,12 +1,12 @@
 const assert = require('node:assert/strict');
 const vm = require('node:vm');
-const { NS } = require('./load');
+const { NS, MemFS } = require('./load');
 
-function checkBtaSoldierForm() {
+async function checkBtaSoldierForm() {
     const lang = `
 export const STR = {
-    en: { "sando.ui.neutral.body": "Member of %1. Wear %1.", "sando.ui.btn.close": "Close", "sando.team.terrorist": "Terrorists" },
-    es: { "sando.ui.neutral.body": "Miembro de %1. Usa %1.", "sando.ui.btn.close": "Cerrar", "sando.team.terrorist": "Terroristas" },
+    en: { "sando.ui.neutral.body": "Member of %1. Wear %1.", "sando.ui.btn.close": "Close", "sando.team.terrorist": "Terrorists", "sando.ui.none": "none" },
+    es: { "sando.ui.neutral.body": "Miembro de %1. Usa %1.", "sando.ui.btn.close": "Cerrar", "sando.team.terrorist": "Terroristas", "sando.ui.none": "ninguno" },
 };
 `;
     const war = `
@@ -83,6 +83,37 @@ function openOtherAction(player) { return LF(player, new ActionFormData()).title
     assert.equal(then.adapt(unknown, 'en', box.STR), unknown);
     const fallback = then.adapt({ __t: 'author.alias', a: [unknown] }, 'missing', { en: { 'author.alias': 'Alias %1/%1' } });
     assert.deepEqual(plain(fallback), { rawtext: [{ text: 'Alias ' }, unknown, { text: '/' }, unknown, { text: '' }] });
+
+    const rpId = '55555555-1111-4111-8111-111111111112';
+    const pack = (type, id, dependencies = []) => JSON.stringify({
+        format_version: 2,
+        header: { name: type, description: type, uuid: `55555555-1111-4111-8111-11111111111${id}`, version: [1, 0, 0] },
+        modules: [{ type, uuid: `55555555-2222-4222-8222-22222222222${id}`, version: [1, 0, 0] }],
+        dependencies,
+    });
+    const root = 'BP/scripts/bod/sando/';
+    const original = new Map([
+        ['BP/manifest.json', pack('data', 1, [{ uuid: rpId, version: [1, 0, 0] }, { module_name: '@minecraft/server-ui', version: '1.0.0' }])],
+        ['RP/manifest.json', pack('resources', 2)],
+        [root + 'lang.js', lang], [root + 'warfare.js', war],
+        ['RP/texts/en_US.lang', 'sando.ui.none=none\n'],
+        ['RP/texts/zh_CN.lang', 'sando.ui.none=无\n'],
+    ]);
+    const mem = new MemFS(original);
+    await NS.runPipeline(mem, { targetLangs: ['en_US', 'zh_CN'] });
+    const actual = vm.createContext({ ActionFormData, MessageFormData });
+    run(mem.files.get(root + 'lang.js'), actual, 'globalThis.STR = STR;');
+    const adapted = run(mem.files.get(root + 'warfare.js'), actual, '__i18n.soldierText;');
+    const marker = { __t: 'sando.ui.none', a: [] };
+    assert.deepEqual(plain(adapted(marker, 'es', actual.STR, player)), { translate: 'sando.ui.none' });
+    assert.deepEqual(plain(adapted('none', 'es', actual.STR, player)), { text: 'none' });
+    assert.deepEqual(plain(adapted(marker, 'es', actual.STR, fallbackPlayer)), { text: 'ninguno' });
+    const native = plain(adapted(marker, 'es', actual.STR, {}));
+    assert.deepEqual(native, { translate: 'sando.ui.none.lfmc_form_es' });
+    assert.equal(NS.parseLang(mem.files.get('RP/texts/en_US.lang')).get(native.translate), 'ninguno');
+    const chinese = NS.parseLang(mem.files.get('RP/texts/zh_CN.lang'));
+    assert.equal(chinese.get(native.translate), '无');
+    assert.equal(chinese.get('sando.ui.none'), '无');
 }
 
 module.exports = { checkBtaSoldierForm };

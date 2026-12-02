@@ -1100,11 +1100,24 @@
             if (!soldierFormByRp.has(rp.root)) soldierFormByRp.set(rp.root, new Set());
             soldierFormByRp.get(rp.root).add(key);
         }
+        const noCommanderKey = 'sando.ui.none';
+        const noCommanderByRp = new Map();
+        for (const file of soldierFormScripts.keys()) {
+            const resource = pairOf.get(packOf(file)?.root);
+            const dictionary = scriptInfos.get(file.replace(/warfare\.js$/, 'lang.js'))?.ast;
+            const pack = resource && packLangs.get(resource.root);
+            if (!dictionary || !pack || ![...pack.values()].some(lang => lang.map.has(noCommanderKey))) continue;
+            // This field already belongs to the paired RP. Keep it out of script key allocation.
+            const authored = NS.sandoNoCommanderSource(dictionary, noCommanderKey);
+            if (authored) noCommanderByRp.set(resource.root, { file, authored });
+        }
         const soldierAlias = (key, language) => `${key}.lfmc_form_${language}`;
         const soldierRoutes = new Map();
         const writeSoldierFallbacks = (pk, languages) => {
-            const keys = soldierFormByRp.get(pk.root);
-            if (!keys || !soldierFormScripts.size) return;
+            const sources = new Map([...(soldierFormByRp.get(pk.root) || [])].map(key => [key, ctx.translations.get(key)]));
+            const noCommander = noCommanderByRp.get(pk.root);
+            if (noCommander) sources.set(noCommanderKey, noCommander.authored);
+            if (!sources.size || !soldierFormScripts.size) return;
             const pack = packLangs.get(pk.root) || new Map();
             const files = languages.map(lang => {
                 const existing = pack.get(lang);
@@ -1114,8 +1127,7 @@
             });
             const routes = [], aliases = new Set();
             const slots = value => [...new Set(Array.from(value.matchAll(/%%|%(\d+)\$s/g), m => m[1]).filter(Boolean))].sort().join(',');
-            for (const key of keys) {
-                const authored = ctx.translations.get(key);
+            for (const [key, authored] of sources) {
                 const originals = new Set([...authored.values()].map(value => numberedLangValue(key, toLangValue(value)).trim()));
                 const expected = slots(originals.values().next().value);
                 const translated = new Map();
@@ -1556,7 +1568,10 @@
             const routes = resource && soldierRoutes.get(resource.root);
             if (!routes?.length) continue;
             const marker = '// ---- end i18n runtime ----';
-            pending.set(file, pending.get(file).replace(marker, () => `${runtime}.regFormLocales(${JSON.stringify(routes)});\n${marker}`));
+            const noCommander = noCommanderByRp.get(resource.root);
+            const registration = noCommander?.file === file && routes.some(([key]) => key === noCommanderKey)
+                ? `${runtime}.regForm(${JSON.stringify([[noCommanderKey, noCommanderKey, [...noCommander.authored.values()]]])});\n` : '';
+            pending.set(file, pending.get(file).replace(marker, () => `${registration}${runtime}.regFormLocales(${JSON.stringify(routes)});\n${marker}`));
         }
 
         // ---------------- 9. 写回 ----------------
