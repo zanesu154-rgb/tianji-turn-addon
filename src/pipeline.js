@@ -544,8 +544,8 @@
                 const r = NS.processScript(content, p, ctx, {
                     info: scriptInfos.get(p), formSinksEnabled: usesServerUi, collidingMethods,
                     btaDailySite: dailySites.get(p), btaDailyDictionary: dailyDictionaries.has(p),
-                    btaAmountSubtitles: rel === 'scripts/bta/i18n.js' && pk.manifest?.header?.version?.join?.('.') === '2.7.0'
-                        ? NS.btaAmountSubtitles.filter(site => scriptInfos.has(p.replace(/i18n\.js$/, site.file))) : [],
+                    btaSingleSlotSites: rel === 'scripts/bta/i18n.js' && pk.manifest?.header?.version?.join?.('.') === '2.7.0'
+                        ? NS.btaSingleSlotSites.filter(site => scriptInfos.has(p.replace(/i18n\.js$/, site.file))) : [],
                     btaHiredSite: hiredSites.get(p), btaHiredDictionary: hiredDictionaries.has(p),
                     btaDutyProvider: dutyProviders.get(p), btaDutyHud: dutyHudSites.get(p),
                     btaWantedSite: wantedSites.get(p), btaWantedHud: wantedHudSites.get(p),
@@ -1039,8 +1039,8 @@
                 notes.some(({ map, notes }) => map.has(key) && notes.get(key)?.tail !== welcomeAuto))) continue;
             welcomeByRp.set(resource.root, { file, patched, groups, aliases });
         }
-        const amountSubtitlesByRp = new Map();
-        const amountTemplate = value => NS.numberedValue(value, true);
+        const singleSlotSitesByRp = new Map();
+        const slotTemplate = value => NS.numberedValue(value, true);
         for (const [bp, resource] of pairOf) {
             const pack = packs.find(pk => pk.root === bp);
             if (pack?.manifest?.header?.version?.join?.('.') !== '2.7.0') continue;
@@ -1048,10 +1048,11 @@
             const dictionary = folder + 'i18n.js';
             const input = packLangs.get(resource.root);
             if (!input) continue;
-            for (const site of NS.btaAmountSubtitles) {
+            for (const site of NS.btaSingleSlotSites) {
                 const file = folder + site.file;
-                if (!NS.btaAmountSubtitleSite(pending.get(file), pending.get(dictionary), scriptInfos.get(dictionary)?.ast, site)) continue;
-                const originals = new Set(site.keys.map(([, , source]) => amountTemplate(source)));
+                const hud = site.escort ? folder + 'hud.js' : null;
+                if (!NS.btaSingleSlotSite(pending.get(file), pending.get(dictionary), scriptInfos.get(dictionary)?.ast, site, pending.get(hud))) continue;
+                const originals = new Set(site.keys.map(([, , source]) => slotTemplate(source)));
                 const templates = [];
                 for (const [lang, key, source] of site.keys) {
                     const owners = ctx.keyFiles.get(key);
@@ -1060,17 +1061,17 @@
                     for (const [locale, entry] of input) {
                         const value = entry.map.get(key);
                         if (!value) continue;
-                        const normalized = amountTemplate(value);
+                        const normalized = slotTemplate(value);
                         if (!originals.has(normalized) && normalized.split('%1$s').length === 2 &&
                             !/%|\{\d+\}/.test(normalized.replace('%1$s', ''))) translations.set(locale, normalized);
                     }
                     if (!translations.size) continue;
-                    templates.push({ lang, key, source: amountTemplate(source), translations });
+                    templates.push({ lang, key, source: slotTemplate(source), translations });
                     ctx.numberedScriptKeys.set(key, true);
                 }
                 if (!templates.length) continue;
-                if (!amountSubtitlesByRp.has(resource.root)) amountSubtitlesByRp.set(resource.root, []);
-                amountSubtitlesByRp.get(resource.root).push({ file, site, templates });
+                if (!singleSlotSitesByRp.has(resource.root)) singleSlotSitesByRp.set(resource.root, []);
+                singleSlotSitesByRp.get(resource.root).push({ file, site, templates, hud });
             }
         }
         const walletByRp = new Map(), walletAliasesByRp = new Map();
@@ -1428,16 +1429,16 @@
             }
             if (translated) pending.set(file, patched);
         };
-        const writeAmountSubtitles = (pk, languages) => {
-            const subtitles = amountSubtitlesByRp.get(pk.root);
-            if (!subtitles) return;
+        const writeSingleSlotSites = (pk, languages) => {
+            const sites = singleSlotSitesByRp.get(pk.root);
+            if (!sites) return;
             const input = packLangs.get(pk.root);
             const output = languages.map(locale => {
                 const entry = input.get(locale);
                 const path = entry?.path ?? (pk.root ? pk.root + '/' : '') + `texts/${locale}.lang`;
                 return [locale, parseLang(pending.get(path) ?? entry?.raw ?? '')];
             });
-            for (const { file, site, templates } of subtitles) {
+            for (const { file, site, templates, hud } of sites) {
                 const routes = {};
                 for (const { lang, key, source, translations } of templates) {
                     const localized = ([locale, table]) => translations.has(locale) && translations.get(locale) === table.get(key);
@@ -1447,7 +1448,12 @@
                         output.every(entry => localized(entry) || entry[1].get(key) === source);
                     routes[lang] = { key, locales, legacy };
                 }
-                if (Object.keys(routes).length) pending.set(file, NS.patchBtaAmountSubtitle(pending.get(file), site, routes));
+                if (!Object.keys(routes).length) continue;
+                if (hud) {
+                    const [mission, display] = NS.patchBtaEscort(pending.get(file), pending.get(hud), site, routes);
+                    pending.set(file, mission);
+                    pending.set(hud, display);
+                } else pending.set(file, NS.patchBtaAmountSubtitle(pending.get(file), site, routes));
             }
         };
         const existingUntranslated = new Map();   // 键 → { value, file, langs }
@@ -1680,7 +1686,7 @@
                 writeWalletNames(pk, written);
                 writeCombatNames(pk, written);
                 writeWelcomeFrames(pk, written);
-                writeAmountSubtitles(pk, written);
+                writeSingleSlotSites(pk, written);
             }
             if (written.length) await writeLanguagesJson(pk, written);
         }

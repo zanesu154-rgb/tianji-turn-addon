@@ -3325,6 +3325,13 @@ export function show(player, item) {
     } catch (error) {
         check(achievementReward, false, error.stack);
     }
+    const escort = '#199 BTA6 VIP 护送动作栏保留 HUD 筛选与清屏';
+    try {
+        await require('./bta-escort-regressions.js').checkBtaEscort();
+        check(escort, true);
+    } catch (error) {
+        check(escort, false, error.stack);
+    }
     const btaShop = '#200 BTA6 商品身份、作者名称及价格在购买按钮中保持独立';
     try {
         require('./bta-shop-regressions.js').checkBtaShopNames();
