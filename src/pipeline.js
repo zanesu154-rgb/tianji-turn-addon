@@ -1015,6 +1015,28 @@
             const hud = (bp ? bp + '/' : '') + 'scripts/bta/hud.js';
             if (pending.get(hud)?.includes(NS.btaCombatMarker)) combatByRp.set(resource.root, hud);
         }
+        const welcomeByRp = new Map();
+        const welcomeAuto = '\t# LFMC welcome frame';
+        for (const [bp, resource] of pairOf) {
+            const pack = packs.find(pk => pk.root === bp);
+            if (pack?.manifest?.header?.version?.join?.('.') !== '2.7.0') continue;
+            const folder = (bp ? bp + '/' : '') + 'scripts/bta/';
+            const file = folder + 'mapintro.js', dictionary = folder + 'i18n.js';
+            const groups = NS.btaMapWelcomeSources.map(([lang, key, source]) => ({
+                lang, key, source, frames: Array.from({ length: source.length - 1 }, (_, i) => `${key}.lfmc_welcome_${i + 1}`),
+            }));
+            if (!pending.has(dictionary) || groups.some(({ key }) =>
+                ctx.keyFiles.get(key)?.size !== 1 || !ctx.keyFiles.get(key).has(dictionary))) continue;
+            const routes = Object.fromEntries(groups.map(({ lang, source, frames }) => [lang, { source, frames }]));
+            const patched = NS.patchBtaMapWelcome(pending.get(file), pending.get(dictionary), routes);
+            if (!patched) continue;
+            const aliases = new Set(groups.flatMap(group => group.frames));
+            const input = packLangs.get(resource.root) || new Map();
+            const notes = [...input.values()].map(({ map, raw }) => ({ map, notes: NS.langNotes(raw, MARK) }));
+            if ([...aliases].some(key => authorKeys.has(key) || ctx.entries.has(key) || ctx.referenced.has(key) ||
+                notes.some(({ map, notes }) => map.has(key) && notes.get(key)?.tail !== welcomeAuto))) continue;
+            welcomeByRp.set(resource.root, { file, patched, groups, aliases });
+        }
         const walletByRp = new Map(), walletAliasesByRp = new Map();
         const walletAuto = '\t# LFMC wallet name';
         for (const [dictionary, file] of walletDictionaries) {
@@ -1331,6 +1353,45 @@
             const keys = NS.btaCombatLabels.map(([key]) => [combatAlias(key, 0), combatAlias(key, 1)]);
             pending.set(hud, pending.get(hud).replace(NS.btaCombatMarker, () => `const __lfmcBtaCombatKeys = ${JSON.stringify(keys)};`));
         };
+        const writeWelcomeFrames = (pk, languages) => {
+            const welcome = welcomeByRp.get(pk.root);
+            if (!welcome) return;
+            const { file, patched, groups, aliases } = welcome;
+            const pack = packLangs.get(pk.root);
+            const originals = new Set(groups.map(group => group.source));
+            const heading = `${MARK} BTA welcome animation`;
+            const segmenter = typeof Intl.Segmenter === 'function' ? new Intl.Segmenter(undefined, { granularity: 'grapheme' }) : null;
+            let translated = false;
+            const files = languages.map(lang => {
+                const existing = pack?.get(lang);
+                const path = existing?.path ?? (pk.root ? pk.root + '/' : '') + `texts/${lang}.lang`;
+                const raw = pending.get(path) ?? existing?.raw ?? '';
+                const final = parseLang(raw);
+                const rows = groups.flatMap(({ key, source, frames }) => {
+                    const value = existing?.map.get(key);
+                    // Only use an explicit, single-line translation of this short display label.
+                    const usable = value && value === final.get(key) && value === value.trim() && !originals.has(value) &&
+                        value.length <= 80 && !/[§%\\\r\n\t]|~LINEBREAK~/.test(value);
+                    if (usable) translated = true;
+                    const characters = usable && (segmenter ? [...segmenter.segment(value)].map(g => g.segment) : [...value]);
+                    return frames.map((alias, i) => {
+                        const count = usable ? Math.max(1, Math.min(characters.length - 1,
+                            Math.round((i + 1) * characters.length / source.length))) : 0;
+                        const prefix = usable ? characters.slice(0, count).join('') : source.slice(0, i + 1);
+                        return `${alias}=${prefix}§7_${welcomeAuto}`;
+                    });
+                });
+                return { path, raw, rows };
+            });
+            for (const { path, raw, rows } of files) {
+                const kept = raw.split('\n').filter(line => line.trim() !== heading &&
+                    !aliases.has(line.split('=')[0].trim())).join('\n');
+                if (!translated && kept === raw) continue;
+                const block = translated ? `\n${heading}\n${rows.join('\n')}\n` : '';
+                pending.set(path, kept + (block && !kept.endsWith('\n') ? '\n' : '') + block);
+            }
+            if (translated) pending.set(file, patched);
+        };
         const existingUntranslated = new Map();   // 键 → { value, file, langs }
         const writeLangs = (pk, entries, isRP) => {
             const numberedKeys = numberedByRp.get(pk.root);
@@ -1415,6 +1476,7 @@
                         if (shopCatalogsByRp.has(pk) && k.endsWith(shopAliasSuffix) && !authorKeys.has(k)) continue;
                         if (walletAliases?.has(k)) continue;
                         if (combatByRp.has(pk.root) && combatAliases.has(k) && !authorKeys.has(k)) continue;
+                        if (welcomeByRp.get(pk.root)?.aliases.has(k)) continue;
                         const soldierBase = /^(.*)\.lfmc_form_(?:en|es)$/.exec(k)?.[1];
                         if (soldierKeys?.has(soldierBase) && !authorKeys.has(k)) continue;
                         // Reused soldier-form keys still have author-localized values for missing locales.
@@ -1559,6 +1621,7 @@
                 writeShopNames(pk, written);
                 writeWalletNames(pk, written);
                 writeCombatNames(pk, written);
+                writeWelcomeFrames(pk, written);
             }
             if (written.length) await writeLanguagesJson(pk, written);
         }

@@ -3304,6 +3304,13 @@ export function show(player, item) {
     } catch (error) {
         check(soldierForm, false, error.stack);
     }
+    const mapWelcome = 'BTA6 地图开场欢迎帧沿用译文、时序和作者语言回退';
+    try {
+        await require('./bta-map-welcome-regressions.js').checkBtaMapWelcome();
+        check(mapWelcome, true);
+    } catch (error) {
+        check(mapWelcome, false, error.stack);
+    }
     const btaShop = '#200 BTA6 商品身份、作者名称及价格在购买按钮中保持独立';
     try {
         require('./bta-shop-regressions.js').checkBtaShopNames();
