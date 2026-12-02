@@ -544,8 +544,8 @@
                 const r = NS.processScript(content, p, ctx, {
                     info: scriptInfos.get(p), formSinksEnabled: usesServerUi, collidingMethods,
                     btaDailySite: dailySites.get(p), btaDailyDictionary: dailyDictionaries.has(p),
-                    btaHospitalDictionary: rel === 'scripts/bta/i18n.js' &&
-                        pk.manifest?.header?.version?.join?.('.') === '2.7.0' && scriptInfos.has(p.replace(/i18n\.js$/, 'index.js')),
+                    btaAmountSubtitles: rel === 'scripts/bta/i18n.js' && pk.manifest?.header?.version?.join?.('.') === '2.7.0'
+                        ? NS.btaAmountSubtitles.filter(site => scriptInfos.has(p.replace(/i18n\.js$/, site.file))) : [],
                     btaHiredSite: hiredSites.get(p), btaHiredDictionary: hiredDictionaries.has(p),
                     btaDutyProvider: dutyProviders.get(p), btaDutyHud: dutyHudSites.get(p),
                     btaWantedSite: wantedSites.get(p), btaWantedHud: wantedHudSites.get(p),
@@ -1039,33 +1039,39 @@
                 notes.some(({ map, notes }) => map.has(key) && notes.get(key)?.tail !== welcomeAuto))) continue;
             welcomeByRp.set(resource.root, { file, patched, groups, aliases });
         }
-        const hospitalByRp = new Map();
-        const billTemplate = value => NS.numberedValue(value, true);
-        const authorBills = new Set(NS.btaHospitalBills.map(([, , source]) => billTemplate(source)));
+        const amountSubtitlesByRp = new Map();
+        const amountTemplate = value => NS.numberedValue(value, true);
         for (const [bp, resource] of pairOf) {
             const pack = packs.find(pk => pk.root === bp);
             if (pack?.manifest?.header?.version?.join?.('.') !== '2.7.0') continue;
             const folder = (bp ? bp + '/' : '') + 'scripts/bta/';
-            const file = folder + 'index.js', dictionary = folder + 'i18n.js';
+            const dictionary = folder + 'i18n.js';
             const input = packLangs.get(resource.root);
-            if (!input || !NS.btaHospitalSite(pending.get(file), pending.get(dictionary), scriptInfos.get(dictionary)?.ast)) continue;
-            const bills = [];
-            for (const [lang, key, source] of NS.btaHospitalBills) {
-                const owners = ctx.keyFiles.get(key);
-                if (owners?.size !== 1 || !owners.has(dictionary)) continue;
-                const translations = new Map();
-                for (const [locale, entry] of input) {
-                    const value = entry.map.get(key);
-                    if (!value) continue;
-                    const normalized = billTemplate(value);
-                    if (!authorBills.has(normalized) && normalized.split('%1$s').length === 2 &&
-                        !/%|\{\d+\}/.test(normalized.replace('%1$s', ''))) translations.set(locale, normalized);
+            if (!input) continue;
+            for (const site of NS.btaAmountSubtitles) {
+                const file = folder + site.file;
+                if (!NS.btaAmountSubtitleSite(pending.get(file), pending.get(dictionary), scriptInfos.get(dictionary)?.ast, site)) continue;
+                const originals = new Set(site.keys.map(([, , source]) => amountTemplate(source)));
+                const templates = [];
+                for (const [lang, key, source] of site.keys) {
+                    const owners = ctx.keyFiles.get(key);
+                    if (owners?.size !== 1 || !owners.has(dictionary)) continue;
+                    const translations = new Map();
+                    for (const [locale, entry] of input) {
+                        const value = entry.map.get(key);
+                        if (!value) continue;
+                        const normalized = amountTemplate(value);
+                        if (!originals.has(normalized) && normalized.split('%1$s').length === 2 &&
+                            !/%|\{\d+\}/.test(normalized.replace('%1$s', ''))) translations.set(locale, normalized);
+                    }
+                    if (!translations.size) continue;
+                    templates.push({ lang, key, source: amountTemplate(source), translations });
+                    ctx.numberedScriptKeys.set(key, true);
                 }
-                if (!translations.size) continue;
-                bills.push({ lang, key, source: billTemplate(source), translations });
-                ctx.numberedScriptKeys.set(key, true);
+                if (!templates.length) continue;
+                if (!amountSubtitlesByRp.has(resource.root)) amountSubtitlesByRp.set(resource.root, []);
+                amountSubtitlesByRp.get(resource.root).push({ file, site, templates });
             }
-            if (bills.length) hospitalByRp.set(resource.root, { file, bills });
         }
         const walletByRp = new Map(), walletAliasesByRp = new Map();
         const walletAuto = '\t# LFMC wallet name';
@@ -1422,26 +1428,27 @@
             }
             if (translated) pending.set(file, patched);
         };
-        const writeHospitalBill = (pk, languages) => {
-            const hospital = hospitalByRp.get(pk.root);
-            if (!hospital) return;
-            const { file, bills } = hospital;
+        const writeAmountSubtitles = (pk, languages) => {
+            const subtitles = amountSubtitlesByRp.get(pk.root);
+            if (!subtitles) return;
             const input = packLangs.get(pk.root);
             const output = languages.map(locale => {
                 const entry = input.get(locale);
                 const path = entry?.path ?? (pk.root ? pk.root + '/' : '') + `texts/${locale}.lang`;
                 return [locale, parseLang(pending.get(path) ?? entry?.raw ?? '')];
             });
-            const routes = {};
-            for (const { lang, key, source, translations } of bills) {
-                const localized = ([locale, table]) => translations.has(locale) && translations.get(locale) === table.get(key);
-                const locales = output.filter(localized).map(([locale]) => locale.toLowerCase());
-                if (!locales.length) continue;
-                const legacy = output.some(([locale]) => locale === 'en_US') &&
-                    output.every(entry => localized(entry) || entry[1].get(key) === source);
-                routes[lang] = { key, locales, legacy };
+            for (const { file, site, templates } of subtitles) {
+                const routes = {};
+                for (const { lang, key, source, translations } of templates) {
+                    const localized = ([locale, table]) => translations.has(locale) && translations.get(locale) === table.get(key);
+                    const locales = output.filter(localized).map(([locale]) => locale.toLowerCase());
+                    if (!locales.length) continue;
+                    const legacy = output.some(([locale]) => locale === 'en_US') &&
+                        output.every(entry => localized(entry) || entry[1].get(key) === source);
+                    routes[lang] = { key, locales, legacy };
+                }
+                if (Object.keys(routes).length) pending.set(file, NS.patchBtaAmountSubtitle(pending.get(file), site, routes));
             }
-            if (Object.keys(routes).length) pending.set(file, NS.patchBtaHospitalBill(pending.get(file), routes));
         };
         const existingUntranslated = new Map();   // 键 → { value, file, langs }
         const writeLangs = (pk, entries, isRP) => {
@@ -1673,7 +1680,7 @@
                 writeWalletNames(pk, written);
                 writeCombatNames(pk, written);
                 writeWelcomeFrames(pk, written);
-                writeHospitalBill(pk, written);
+                writeAmountSubtitles(pk, written);
             }
             if (written.length) await writeLanguagesJson(pk, written);
         }

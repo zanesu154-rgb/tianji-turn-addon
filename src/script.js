@@ -2998,7 +2998,7 @@
         const btaTemplateNodes = new Map(btaTemplates.map(rule => [
             rule.node, rule.dailyLocale || rule.reputationId ? 'bta-daily' : rule.hiredLocale || rule.walletLocale || rule.dutyLocale || rule.wantedLocale ? 'bta-hired' : true,
         ]));
-        const hospitalNodes = new Set(injectRuntime && opts.btaHospitalDictionary ? btaHospitalNodes(ast) : []);
+        const subtitleNodes = new Set(injectRuntime ? (opts.btaAmountSubtitles || []).flatMap(site => btaAmountNodes(ast, site)) : []);
         const btaRoleNodes = new Map(btaTemplates.flatMap(rule => (rule.jobs || [])
             .filter(role => role.canOwnKey).concat(rule.reasons || []).map(role => [role.node, role])));
         const btaKeys = new Map();
@@ -4041,7 +4041,7 @@
                 const shopOwner = shopName && shopOwners.get(shopName.label).size === 1 && !ctx.dedupe.has('script\u0000' + t);
                 const role = !ctx.dedupe.has('script\u0000' + t) && btaRoleNodes.get(sourceNode);
                 const ownName = !ctx.dedupe.has('script\u0000' + t) && (factionNodes.has(sourceNode) || gangNodes.has(sourceNode));
-                const slotStyle = numbered || hospitalNodes.has(sourceNode);
+                const slotStyle = numbered || subtitleNodes.has(sourceNode);
                 const k = ctx.alloc(keyBase('str'), t, slotStyle ? { ...meta('str'), numbered: slotStyle } : meta('str'));
                 if (numbered === true) btaKeys.set(sourceNode, k);
                 if (typeof numbered === 'string' && (k === keyBase('str') || k.startsWith(keyBase('str') + '_')) &&
@@ -5219,45 +5219,62 @@ function __lfmcBtaCombatLine(text) {
     at_(126, () => title(p, "§e§o" + w, "", 10, 0, 6));`);
     }
 
-    const btaHospitalBills = [
-        ['en', 'script.i18n.str_821', 'Hospital bill: {0}'],
-        ['es', 'script.i18n.str_1715', 'Factura del hospital: {0}'],
+    const btaAmountSubtitles = [
+        {
+            file: 'index.js', entry: 'on("playerRespawned", (p) => {', field: 'death.fee', amount: 'fmt(paid)',
+            title: 'title(p, "§4§lWASTED", paid ? t(p, "death.fee", fmt(paid)) : keep ? "" : t(p, "death.dropped"), 60);',
+            keys: [
+                ['en', 'script.i18n.str_821', 'Hospital bill: {0}'],
+                ['es', 'script.i18n.str_1715', 'Factura del hospital: {0}'],
+            ],
+        },
+        {
+            file: 'achievements.js', entry: 'export function unlock(p, id) {', field: 'ach.unlocked', amount: 'fmt(ACH[id])',
+            langImport: '__lfmcBtaAwardLang',
+            title: 'title(p, "§6★ " + t(p, "ach." + id), t(p, "ach.unlocked", fmt(ACH[id])), 60);',
+            keys: [
+                ['en', 'script.i18n.str_771', 'Achievement · +{0}'],
+                ['es', 'script.i18n.str_1686', 'Logro · +{0}'],
+            ],
+        },
     ];
-    const btaHospitalTitle = 'title(p, "§4§lWASTED", paid ? t(p, "death.fee", fmt(paid)) : keep ? "" : t(p, "death.dropped"), 60);';
 
-    function btaHospitalNodes(ast) {
+    function btaAmountNodes(ast, site) {
         const tables = ast.body.flatMap(node => node.type === 'VariableDeclaration' ? node.declarations : []);
-        return btaHospitalBills.flatMap(([lang, , source]) => {
+        return site.keys.flatMap(([lang, , source]) => {
             const table = tables.find(node => node.id.name === lang.toUpperCase())?.init;
             if (table?.type !== 'ObjectExpression') return [];
-            const fields = table.properties.filter(prop => propKey(prop) === 'death.fee');
+            const fields = table.properties.filter(prop => propKey(prop) === site.field);
             return fields.length === 1 && fields[0].value.value === source ? [fields[0].value] : [];
         });
     }
 
-    function btaHospitalSite(index, dictionary, ast) {
-        return index?.includes('on("playerRespawned", (p) => {') && index.includes(btaHospitalTitle) &&
-            index.indexOf(btaHospitalTitle) === index.lastIndexOf(btaHospitalTitle) && dictionary && ast &&
-            btaHospitalNodes(ast).length === 2 &&
-            btaHospitalBills.every(([, key, source]) => dictionary.includes(JSON.stringify([source, key])));
+    function btaAmountSubtitleSite(script, dictionary, ast, site) {
+        return script?.includes(site.entry) && script.includes(site.title) && (!site.langImport || !script.includes(site.langImport)) &&
+            script.indexOf(site.title) === script.lastIndexOf(site.title) && dictionary && ast &&
+            btaAmountNodes(ast, site).length === 2 &&
+            site.keys.every(([, key, source]) => dictionary.includes(JSON.stringify([source, key])));
     }
 
-    function patchBtaHospitalBill(index, routes) {
-        const bill = `(() => {
-        const amount = fmt(paid);
-        const route = (${JSON.stringify(routes)})[getLang(p)];
+    function patchBtaAmountSubtitle(script, site, routes) {
+        const field = JSON.stringify(site.field);
+        const getLang = site.langImport || 'getLang';
+        const subtitle = `(() => {
+        const amount = ${site.amount};
+        const route = (${JSON.stringify(routes)})[${getLang}(p)];
         let locale = "";
         try { locale = String(p.clientSystemInfo?.locale || "").toLowerCase().replace(/-/g, "_"); } catch { }
         if (route && (locale ? route.locales.includes(locale) : route.legacy))
           return { translate: route.key, with: [amount] };
-        return t(p, "death.fee", amount);
+        return t(p, ${field}, amount);
       })()`;
-        return index.replace(btaHospitalTitle, () => btaHospitalTitle.replace('t(p, "death.fee", fmt(paid))', () => bill));
+        const langImport = site.langImport ? `import { getLang as ${getLang} } from "./i18n.js";\n` : '';
+        return langImport + script.replace(site.title, () => site.title.replace(`t(p, ${field}, ${site.amount})`, () => subtitle));
     }
 
-    NS.btaHospitalBills = btaHospitalBills;
-    NS.btaHospitalSite = btaHospitalSite;
-    NS.patchBtaHospitalBill = patchBtaHospitalBill;
+    NS.btaAmountSubtitles = btaAmountSubtitles;
+    NS.btaAmountSubtitleSite = btaAmountSubtitleSite;
+    NS.patchBtaAmountSubtitle = patchBtaAmountSubtitle;
     NS.btaMapWelcomeSources = btaMapWelcomeSources;
     NS.patchBtaMapWelcome = patchBtaMapWelcome;
     NS.patchBtaLockedLabel = patchBtaLockedLabel;

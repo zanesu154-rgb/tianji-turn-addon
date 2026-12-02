@@ -3318,6 +3318,13 @@ export function show(player, item) {
     } catch (error) {
         check(hospitalBill, false, error.stack);
     }
+    const achievementReward = '#199 BTA6 成就奖励副标题保留正号、金额及发奖顺序';
+    try {
+        await require('./bta-achievement-reward-regressions.js').checkBtaAchievementReward();
+        check(achievementReward, true);
+    } catch (error) {
+        check(achievementReward, false, error.stack);
+    }
     const btaShop = '#200 BTA6 商品身份、作者名称及价格在购买按钮中保持独立';
     try {
         require('./bta-shop-regressions.js').checkBtaShopNames();
