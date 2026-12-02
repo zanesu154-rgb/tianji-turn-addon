@@ -3311,6 +3311,13 @@ export function show(player, item) {
     } catch (error) {
         check(mapWelcome, false, error.stack);
     }
+    const hospitalBill = '#199 BTA6 医疗账单使用实收金额及已有译文';
+    try {
+        await require('./bta-hospital-bill-regressions.js').checkBtaHospitalBill();
+        check(hospitalBill, true);
+    } catch (error) {
+        check(hospitalBill, false, error.stack);
+    }
     const btaShop = '#200 BTA6 商品身份、作者名称及价格在购买按钮中保持独立';
     try {
         require('./bta-shop-regressions.js').checkBtaShopNames();
