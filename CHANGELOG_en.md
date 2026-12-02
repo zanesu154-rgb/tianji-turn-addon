@@ -4,7 +4,7 @@ Grouped by date; each day shows the last version of that day (the current versio
 
 [简体中文](CHANGELOG.md)
 
-## 2026.12.02-108 (2026-12-02)
+## 2026.12.02-109 (2026-12-02)
 
 ### Fixed
 
@@ -13,6 +13,7 @@ Grouped by date; each day shows the last version of that day (the current versio
 - The BTA6 hospital bill subtitle reuses the existing translation and shows the amount actually collected on respawn.
 - BTA6 achievement reward subtitles use the existing translations and preserve currency formatting.
 - The BTA6 VIP escort action bar uses the existing objective translation and preserves the destination name, direction, distance, and timer.
+- BTA6 maps, GPS, and VIP escorts use verified bank and police station translations while preserving custom destination names.
 
 ## 2026.12.01-103 (2026-12-01)
 

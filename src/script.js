@@ -5128,6 +5128,113 @@ const ${RT}_wantedUp = (p, level, reason) => {
     NS.btaDutyProvider = btaDutyProvider;
     NS.btaDutyHud = btaDutyHud;
     NS.btaWantedSite = btaWantedSite;
+    // These BTA6 2.7.0 place nodes share historical keys with other dictionary
+    // fields. Reuse the checked registrations only after the runtime verifies
+    // a typed place record and its backing block.
+    const btaPlaceNames = [
+        ['bank', 'destination', [['Bank', 'script.i18n.str_393'], ['Banco', 'script.i18n.str_1319']]],
+        ['police', 'police', [['Police Station', 'script.i18n.str_989'], ['Comisaría', 'script.i18n.str_1663']]],
+    ];
+
+    function patchBtaPlaces(scripts, ownKey) {
+        const { dictionary, phone, hud, missions } = scripts;
+        if (![dictionary, phone, hud, missions].every(text => typeof text === 'string') ||
+            [dictionary, phone, hud, missions].some(text => text.includes('__lfmcPlace'))) return null;
+        const routes = btaPlaceNames.map(([id, type, names]) => [id, [type,
+            names.map(([name, key]) => [name, ownKey(key) && dictionary.includes(JSON.stringify([name, key])) ? key : null])]]);
+        // Bank and police are the only place IDs covered by this adapter.
+        if (!btaPlaceNames.every(([id, , names]) => names.every(([name]) =>
+            dictionary.includes(JSON.stringify('place.' + id) + ': ' + JSON.stringify(name))))) return null;
+
+        const replace = (text, before, after) => {
+            const at = text.indexOf(before);
+            if (at < 0 || text.indexOf(before, at + before.length) >= 0) return null;
+            return text.slice(0, at) + after + text.slice(at + before.length);
+        };
+        const rewrite = (text, changes) => {
+            for (const [before, after] of changes) {
+                text = replace(text, before, after);
+                if (text == null) return null;
+            }
+            return text;
+        };
+        const rtFor = (text, next) => {
+            const name = /const (\w+) = \(\(\) => \{/.exec(text)?.[1];
+            return name ? next(name) : null;
+        };
+
+        const newPhone = rtFor(phone, rt => rewrite(phone, [
+            ['list.map((z) => ({ name: z.name, x: z.x, y: z.y, z: z.z, label:',
+                'list.map((z) => ({ name: z.name, x: z.x, y: z.y, z: z.z, [__lfmcPlaceSource]: z, label:'],
+            [`${rt}.T(z.name),${rt}.T(z.label),${rt}.T(Math.round(hdist(p.location, z)))`,
+                `__lfmcPlaceMapLabel(p, z, ${rt}.T),${rt}.T(z.label),${rt}.T(Math.round(hdist(p.location, z)))`],
+        ]));
+        const newHud = !hud.includes('const wp = gps.get(p.id); if (!wp || !valid(p)) return undefined;') ? null : rewrite(hud, [
+            ['return { text: t(p, "hud.arrived", wp.name), prio: 2 };',
+                'return __lfmcPlaceRow(p, t(p, "hud.arrived", wp.name), 2, wp, t(p, "hud.arrived"));'],
+            ['return { text: `§b${arrowFor(p, wp)} §f${wp.name} §7${d}m`, prio: 2 };',
+                'const lead = `§b${arrowFor(p, wp)} §f`, tail = ` §7${d}m`;\n  return __lfmcPlaceRow(p, lead + wp.name + tail, 2, wp, lead + "{0}" + tail);'],
+        ]);
+        const escort = btaSingleSlotSites.find(site => site.escort);
+        const newMissions = !missions.includes(escort.entry) ? null : rewrite(missions, [
+            ['if (g) return { ...g, name: z.name };', 'if (g) return { ...g, name: z.name, [__lfmcPlaceSource]: z };'],
+            ['return { x: z.x, y: z.y, z: z.z, name: z.name };',
+                'return { x: z.x, y: z.y, z: z.z, name: z.name, [__lfmcPlaceSource]: z };'],
+        ]);
+        if (!newPhone || !newHud || !newMissions || !newMissions.includes(btaEscortProvider) ||
+            newMissions.indexOf(btaEscortProvider) !== newMissions.lastIndexOf(btaEscortProvider) ||
+            newMissions.includes(escort.langImport) || !btaEscortCapture.test(newHud)) return null;
+
+        // Install one provider and one HUD consumer. The language writer supplies the sentence routes later.
+        const [missionDisplay, hudDisplay] = patchBtaEscort(newMissions, newHud, escort, null, true);
+        const source = `
+export const __lfmcPlaceSource = Symbol("LFMC source place");
+export const __lfmcPlaceLine = Symbol("LFMC place display line");
+const __lfmcPlaceRoutes = new Map(${JSON.stringify(routes)});
+const __lfmcPlaceDefaultNames = new Set(${JSON.stringify(btaPlaceNames.flatMap(([, , names]) => names.map(([name]) => name)))});
+function __lfmcPlaceMatch(p, z) {
+    const route = __lfmcPlaceRoutes.get(z.place), dimension = p.dimension;
+    if (!route || z.type !== route[0] || z.d !== dimension?.id) return null;
+    const key = route[1].find(([name]) => name === z.name)?.[1];
+    if (!key || ![z.x, z.y, z.z].every(Number.isFinite)) return null;
+    const x = Math.floor(z.x), y = Math.floor(z.y), atZ = Math.floor(z.z);
+    if (z.block !== dimension.id + "|" + x + "|" + y + "|" + atZ) return null;
+    try {
+        return dimension.getBlock({ x, y, z: atZ })?.typeId === "bta:place_" + z.place ? key : null;
+    } catch { return null; }
+}
+export function __lfmcPlaceLabel(p, z) {
+    const source = z[__lfmcPlaceSource];
+    const key = source && source.name === z.name ? __lfmcPlaceMatch(p, source) : null;
+    return key ? { translate: key } : { text: String(z.name) };
+}
+export function __lfmcPlaceMapLabel(p, z, fallback) {
+    const source = z[__lfmcPlaceSource];
+    if (!source || (!__lfmcPlaceRoutes.has(source.place) && !__lfmcPlaceDefaultNames.has(z.name))) {
+        return fallback(z.name);
+    }
+    return __lfmcPlaceLabel(p, z);
+}
+export function __lfmcPlaceRow(p, text, prio, z, template) {
+    const row = { text, prio };
+    if (!(__lfmcPlaceSource in z)) return row;
+    const parts = template.split("{0}");
+    if (parts.length === 2 && parts[0] + z.name + parts[1] === text) {
+        row[__lfmcPlaceLine] = [{ text: parts[0] }, __lfmcPlaceLabel(p, z), { text: parts[1] }];
+    }
+    return row;
+}
+`;
+        return {
+            dictionary: dictionary + source,
+            phone: 'import { __lfmcPlaceSource, __lfmcPlaceMapLabel } from "./i18n.js";\n' + newPhone,
+            hud: 'import { __lfmcPlaceLine, __lfmcPlaceRow } from "./i18n.js";\n' + hudDisplay,
+            missions: 'import { __lfmcPlaceSource, __lfmcPlaceRow, __lfmcPlaceLabel } from "./i18n.js";\n' + missionDisplay,
+        };
+    }
+
+    NS.patchBtaPlaces = patchBtaPlaces;
+
     // Keep the original external action-bar string and expiration. Compose only
     // the two observed combat messages at the BTA HUD's final display boundary.
     const btaCombatLabels = [
@@ -5264,13 +5371,15 @@ function __lfmcBtaCombatLine(text) {
         });
     }
 
+    const btaEscortRouteMarker = '/* LFMC escort routes */ {}';
+
     function btaSingleSlotSite(script, dictionary, ast, site, hud) {
+        if (!script?.includes(site.entry) || !dictionary || !ast || btaSingleSlotNodes(ast, site).length !== 2 ||
+            !site.keys.every(([, key, source]) => dictionary.includes(JSON.stringify([source, key])))) return false;
+        if (site.escort && script.includes(btaEscortRouteMarker)) return true;
         const anchor = site.escort ? btaEscortProvider : site.title;
-        return script?.includes(site.entry) && script.includes(anchor) && (!site.langImport || !script.includes(site.langImport)) &&
-            script.indexOf(anchor) === script.lastIndexOf(anchor) && dictionary && ast &&
-            btaSingleSlotNodes(ast, site).length === 2 &&
-            site.keys.every(([, key, source]) => dictionary.includes(JSON.stringify([source, key]))) &&
-            (!site.escort || btaEscortCapture.test(hud || ''));
+        return script.includes(anchor) && script.indexOf(anchor) === script.lastIndexOf(anchor) &&
+            (!site.langImport || !script.includes(site.langImport)) && (!site.escort || btaEscortCapture.test(hud || ''));
     }
 
     const btaEscortCapture = /if \((\w+_barCapture) && r\[(\w+_dutyLine)\]\) \1\.push\(\[lines\.length, r\[\2\]\]\);(?=\n    lines\.push\(r\.text\);)/;
@@ -5278,26 +5387,37 @@ function __lfmcBtaCombatLine(text) {
     const btaReadLocale = `        let locale = "";
         try { locale = String(p.clientSystemInfo?.locale || "").toLowerCase().replace(/-/g, "_"); } catch { }`;
 
-    function patchBtaEscort(script, hud, site, routes) {
+    function patchBtaEscort(script, hud, site, routes, places = false) {
+        if (routes && script.includes(btaEscortRouteMarker)) {
+            return [script.replace(btaEscortRouteMarker, () => JSON.stringify(routes)), hud];
+        }
+        const destinationLabel = places ? '__lfmcPlaceLabel(p, m.data.dest)' : '{ text: m.data.dest.name }';
+        const placeFallback = places ? `
+        if (__lfmcPlaceSource in m.data.dest) {
+          const template = "§6► §f" + t(p, "mis.escort") + s.slice(objectiveEnd);
+          return __lfmcPlaceRow(p, s, 3, m.data.dest, template);
+        }` : '';
+        const placeCapture = places ? ' ?? r[__lfmcPlaceLine]' : '';
         const lines = btaEscortProvider.split('\n');
         const provider = `${lines[0]}
   const objectiveEnd = s.length;
 ${lines.slice(1, -1).join('\n')}
   const row = { text: s, prio: 3 };
   if (m.def === MISSIONS.escort && typeof m.data.dest?.name === "string") {
-        const route = (${JSON.stringify(routes)})[${site.langImport}(p)];
+        const route = (${routes ? JSON.stringify(routes) : btaEscortRouteMarker})[${site.langImport}(p)];
 ${btaReadLocale}
         if (route && (locale ? route.locales.includes(locale) : route.legacy)) {
           row[${btaEscortTag}] = [
             { text: "§6► §f" },
-            { translate: route.key, with: { rawtext: [{ text: m.data.dest.name }] } },
+            { translate: route.key, with: { rawtext: [${destinationLabel}] } },
             { text: s.slice(objectiveEnd) },
           ];
-        }
+          return row;
+        }${placeFallback}
   }
   return row;`;
         const patchedHud = hud.replace(btaEscortCapture, (_, capture, duty) => `if (${capture}) {
-      const display = r[${duty}] ?? r[${btaEscortTag}];
+      const display = r[${duty}] ?? r[${btaEscortTag}]${placeCapture};
       if (display) ${capture}.push([lines.length, display]);
     }`);
         return [`import { getLang as ${site.langImport} } from "./i18n.js";\n` +

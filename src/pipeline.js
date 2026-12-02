@@ -714,11 +714,16 @@
         if (opt.injectRuntime) for (const pack of packs) {
             const version = pack.manifest?.header?.version;
             if (pack.type !== 'BP' || !Array.isArray(version) || version.join('.') !== '2.7.0') continue;
-            const folder = (pack.root ? pack.root + '/' : '') + 'scripts/';
-            const hud = folder + 'bta/hud.js';
-            const combatHud = NS.patchBtaCombatHud(pending.get(hud), pending.get(folder + 'bod/sando/lang.js'));
+            const folder = (pack.root ? pack.root + '/' : '') + 'scripts/bta/';
+            const files = { dictionary: folder + 'i18n.js', phone: folder + 'phone.js',
+                hud: folder + 'hud.js', missions: folder + 'missions.js' };
+            const scripts = Object.fromEntries(Object.entries(files).map(([role, path]) => [role, pending.get(path)]));
+            const patched = NS.patchBtaPlaces(scripts, key => ctx.keyFiles.get(key)?.has(files.dictionary));
+            if (patched) for (const [role, content] of Object.entries(patched)) pending.set(files[role], content);
+            const hud = files.hud;
+            const combatHud = NS.patchBtaCombatHud(pending.get(hud), pending.get(folder.replace(/bta\/$/, 'bod/sando/lang.js')));
             if (combatHud) pending.set(hud, combatHud);
-            const dictionary = folder + 'bta/i18n.js', missions = folder + 'bta/missions.js';
+            const { dictionary, missions } = files;
             const withLockedLabel = NS.patchBtaLockedLabel(pending.get(missions), pending.get(dictionary), (locale, name) =>
                 ctx.alloc(`script.i18n.mis_locked_${locale}`, name, { file: dictionary, kind: 'str' }));
             if (withLockedLabel) pending.set(missions, withLockedLabel);

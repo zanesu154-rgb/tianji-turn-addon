@@ -3283,6 +3283,13 @@ export function show(player, item) {
     } catch (error) {
         check(btaWantedUp, false, error.stack);
     }
+    const btaPlaceNames = '#201 BTA6 按地点身份翻译地图与路标';
+    try {
+        require('./bta-place-name-regressions.js').checkBtaPlaceNames();
+        check(btaPlaceNames, true);
+    } catch (error) {
+        check(btaPlaceNames, false, error.stack);
+    }
     const btaFieldHud = 'BTA6 实机复验：作者副标题、弹药与战斗提示、锁定标签';
     try {
         require('./bta-field-hud-regressions.js').checkBtaFieldHud();
