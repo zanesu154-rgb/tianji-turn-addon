@@ -4,9 +4,9 @@ const { NS, MemFS } = require('./load');
 
 const dictionary = `
 const EN = {"wanted.up":"§c{0} WANTED", "wanted.lost":"You lost the police.",
-    "crime.robbery":"armed robbery", "crime.car_theft":"car theft", "ui.vehicle":"car theft", "job.on_duty":"On duty: {0}", "job.taxi":"Taxi driver"};
+    "crime.robbery":"armed robbery", "crime.murder":"murder", "crime.car_theft":"car theft", "ui.vehicle":"car theft", "job.on_duty":"On duty: {0}", "job.taxi":"Taxi driver"};
 const ES = {"wanted.up":"§cSE BUSCA {0}", "wanted.lost":"Perdiste a la policía.",
-    "crime.robbery":"robo a mano armada", "job.on_duty":"On duty now: {0}", "job.taxi":"Taxista"};
+    "crime.robbery":"robo a mano armada", "crime.murder":"asesinato", "job.on_duty":"On duty now: {0}", "job.taxi":"Taxista"};
 export function getLang(p) { return p.lang === "es" ? "es" : "en"; }
 export function t(p, key, ...args) {
     const text = (getLang(p) === "es" ? ES : EN)[key] ?? EN[key] ?? key;
@@ -84,10 +84,12 @@ async function checkBtaWantedUp() {
     };
     const outer = { en: key('§c%1$s WANTED'), es: key('§cSE BUSCA %1$s') };
     const robbery = { en: key('armed robbery'), es: key('robo a mano armada') };
+    const murder = { en: key('murder'), es: key('asesinato') };
     const duty = key('On duty: %1$s');
     const history = [
         `${outer.en}=§c{0} 通缉## keep {0}`, `${outer.es}=§c%1$s 通缉`,
         `${robbery.en}=持械抢劫`, `${robbery.es}=持械抢劫`,
+        `${murder.en}=谋杀`, `${murder.es}=谋杀`,
         `${key('car theft')}=存在同文冲突的词条`,
         `${duty}=值班中：%1$s`, `${key('Taxi driver')}=出租车司机`,
         `${key('You lost the police.')}=你成功甩掉了警察。`,
@@ -134,6 +136,10 @@ async function checkBtaWantedUp() {
                 { text: ' §7(' }, { translate: robbery[lang] }, { text: ')' },
             ]);
             assert.equal(render(calls[0], locale), '§c★★ 通缉 §7(持械抢劫)');
+            const retry = setup(result, lang);
+            retry.box.setWanted(retry.p, 2, 'murder');
+            assert.equal(retry.calls[0].rawtext[2].translate, murder[lang]);
+            assert.equal(render(retry.calls[0], locale), '§c★★ 通缉 §7(谋杀)');
             assert.equal(box.notes.get(p.id).until, 120);
             tick(119);
             box.renderBar(p);

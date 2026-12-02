@@ -1,4 +1,5 @@
 // node test/bta-soldier-form-real.js ORIGINAL.mcworld HISTORICAL.zip [--observe CHECKOUT]
+// node test/bta-soldier-form-real.js ORIGINAL.mcworld BILINGUAL.mcworld --no-commander ZH_ONLY.mcworld
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -22,7 +23,7 @@ function prelude(source) {
     return start < 0 ? '' : source.slice(start, source.indexOf('// ---- end i18n runtime ----', start));
 }
 
-async function replay(files, locale, owned, clientLocale) {
+async function replay(files, locale, owned, clientLocale, commander) {
     let interact, shown;
     const scheduled = [];
     class ActionFormData {
@@ -33,15 +34,16 @@ async function replay(files, locale, owned, clientLocale) {
         async show(player) {
             assert.equal(player.id, 'visitor');
             shown = { heading: this.heading, description: this.description, buttons: this.buttons };
-            return { canceled: false, selection: 0 };
+            return commander ? { canceled: true } : { canceled: false, selection: 0 };
         }
     }
     const system = { currentTick: 0, run(fn) { scheduled.push(fn); } };
     const world = { beforeEvents: { playerInteractWithEntity: { subscribe(fn) { interact = fn; } } } };
-    const player = { id: 'visitor', isValid: true, hasTag: key => owned && key === 'sando_team_terrorist',
+    const player = { id: 'visitor', isValid: true, hasTag: key => (owned || commander) && key === 'sando_team_terrorist',
         getDynamicProperty: key => key === 'sando:lang' ? locale : undefined };
     if (clientLocale) player.clientSystemInfo = { locale: clientLocale };
     const properties = owned ? { 'sando:kills': 7, 'sando:owner': 'other', 'sando:owner_name': 'Alex', 'sando:callsign': 'Echo-17' } : {};
+    if (commander?.name) properties['sando:owner_name'] = commander.name;
     const soldier = { id: 'soldier', typeId: 'sando:terrorist_soldier', isValid: true,
         getProperty: () => 0, getDynamicProperty: key => properties[key],
         getComponent: () => ({ effectiveMax: 36, currentValue: 30 }), setProperty() {} };
@@ -89,14 +91,78 @@ async function readArchive(bytes) {
         .map(async e => [e.name, await e.async('nodebuffer')])));
 }
 
+async function checkNoCommander(original, bilingual, zhOnly, NS, MemFS) {
+    const key = 'sando.ui.none';
+    const feedback = new Map();
+    const modes = [
+        ['fresh', null, []],
+        ['bilingual', bilingual, ['en_US', 'zh_CN']],
+        ['zh-only', zhOnly, ['zh_CN']],
+        ['bilingual-1', 'bilingual', ['en_US', 'zh_CN']],
+        ['zh-only-1', 'zh-only', ['zh_CN']],
+        ['bilingual-2', 'bilingual-1', ['en_US', 'zh_CN']],
+        ['zh-only-2', 'zh-only-1', ['zh_CN']],
+    ];
+    for (const [name, seed, locales] of modes) {
+        const mem = new MemFS(original);
+        const previous = feedback.get(seed) ?? seed;
+        for (const folder of ['behavior_packs/B/texts/', texts]) for (const locale of locales) {
+            const file = folder + locale + '.lang';
+            if (previous.has(file)) mem.writeBytes(file, previous.get(file));
+        }
+        await NS.runWorldPipeline(mem, { targetLangs: ['en_US', 'zh_CN'] });
+        feedback.set(name, mem.files);
+        const modules = [...mem.files].filter(([file]) => /\.m?js$/i.test(file));
+        assert.equal(modules.length, 100);
+        for (const [, source] of modules) parse(String(source));
+        let runs = 0;
+        for (const game of ['zh_CN', 'en_US', 'es_ES']) {
+            const lang = NS.parseLang(String(mem.files.get(texts + game + '.lang')));
+            const translated = name !== 'fresh' && game === 'zh_CN';
+            if (translated) assert.equal(lang.get(key), '无');
+            for (const author of ['en', 'es', undefined]) for (const commander of [undefined, 'none', 'ninguno', 'Alex']) {
+                for (const modern of [true, false]) {
+                    const form = await replay(mem.files, author, !!commander, modern ? game : undefined, { name: commander });
+                    const keys = [];
+                    const body = render(form.description, lang, keys);
+                    const source = author === 'en' ? 'none' : 'ninguno';
+                    const value = commander ?? (translated ? '无' : source);
+                    const label = translated ? '指挥官：' : author === 'en' ? 'Commander: ' : 'Comandante: ';
+                    assert.ok(body.includes(label + '§f' + value), [name, game, author, commander, modern, body].join(' / '));
+                    const native = modern ? key : key + '.lfmc_form_' + (author ?? 'es');
+                    if (translated) {
+                        const statusKey = 'script.lang.str_1' + (modern ? '' : '.lfmc_form_' + (author ?? 'es'));
+                        let status = form.description;
+                        while (status?.rawtext) status = status.rawtext[0];
+                        assert.equal(status?.translate, statusKey);
+                        assert.deepEqual(status.with.rawtext[7], commander ? { text: commander } : { translate: native });
+                    }
+                    assert.equal(keys.includes(native), !commander && (translated || !modern && name !== 'fresh'));
+                    assert.deepEqual(form.buttons.map(([, icon]) => icon), commander
+                        ? ['textures/sando/ui/status'] : ['textures/sando/ui/recruit', 'textures/sando/ui/status']);
+                    const close = render(form.buttons.at(-1)[0], lang, []);
+                    assert.equal(close, translated ? '关闭' : author === 'en' ? 'Close' : 'Cerrar');
+                    runs++;
+                }
+            }
+        }
+        console.log(JSON.stringify({ mode: name, modules: modules.length, runs }));
+    }
+}
+
 async function main() {
     const [sample, feedback, flag, checkout] = process.argv.slice(2);
-    assert.ok(sample && feedback && (!flag || flag === '--observe' && checkout));
-    const { NS, MemFS } = flag ? require(path.resolve(checkout, 'test/load')) : require('./load');
+    assert.ok(sample && feedback && (!flag || ['--observe', '--no-commander'].includes(flag) && checkout));
+    const { NS, MemFS } = flag === '--observe' ? require(path.resolve(checkout, 'test/load')) : require('./load');
     const bytes = fs.readFileSync(sample);
     const [original, historical] = await Promise.all([readArchive(bytes), readArchive(fs.readFileSync(feedback))]);
     for (const root of ['behavior_packs/B', 'resource_packs/R']) {
         assert.deepEqual(JSON.parse(String(original.get(root + '/manifest.json'))).header.version, [2, 7, 0]);
+    }
+    if (flag === '--no-commander') {
+        await checkNoCommander(original, historical, await readArchive(fs.readFileSync(checkout)), NS, MemFS);
+        assert.equal(checksum(fs.readFileSync(sample)), checksum(bytes));
+        return;
     }
     const templates = [
         ['script.lang.str_1', 8], ['script.lang.str_27', 1], ['script.lang.str_28', 1],

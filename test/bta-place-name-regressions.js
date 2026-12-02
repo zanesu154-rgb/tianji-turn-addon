@@ -22,7 +22,7 @@ function map(p, zones, ms) {
 const __i18n_dutyLine = Symbol("duty");
 function show(r, lines, __i18n_barCapture) {
   if (__i18n_barCapture && r[__i18n_dutyLine]) __i18n_barCapture.push([lines.length, r[__i18n_dutyLine]]);
-  lines.push(r.text);
+    lines.push(r.text);
 }
 function gpsRow(p, gps) {
   const wp = gps.get(p.id); if (!wp || !valid(p)) return undefined;
@@ -38,19 +38,25 @@ function destination(p, z, g) {
   return { x: z.x, y: z.y, z: z.z, name: z.name };
 }
 function objective(p, m) {
+  const left = 298;
   let s = "§6► §f" + m.def.obj(p, m);
-  s += "  §e4:58";
+  if (m.marker) s += \`  §b\${arrowFor(p, m.marker)} §7\${Math.round(hdist(p.location, m.marker))}m\`;
+  if (m.limit < 20000) s += \`  §e\${Math.floor(left / 60)}:\${String(left % 60).padStart(2, "0")}\`;
   return { text: s, prio: 3 };
 }
 `,
     };
     assert.equal(NS.patchBtaPlaces({ ...fixture, hud: fixture.hud.replace('gps.get', 'other.get') }, () => true), null);
-    const compile = (owns, source = fixture) => {
+    const compile = (owns, source = fixture, routes) => {
         const output = NS.patchBtaPlaces(source, owns);
         assert.ok(output);
+        if (routes) {
+            const site = NS.btaSingleSlotSites.find(item => item.escort);
+            [output.missions, output.hud] = NS.patchBtaEscort(output.missions, output.hud, site, routes);
+        }
         const box = vm.createContext({
             hdist: (a, b) => Math.hypot(a.x - b.x, a.z - b.z),
-            arrowFor: () => '↓', valid: () => true,
+            arrowFor: () => '↓', valid: () => true, __lfmcBtaEscortLang: () => 'en',
             t: (_p, id, arg) => {
                 const template = id === 'mis.escort' ? 'Escort the VIP to {0}' : 'Arrived: {0}';
                 return arg === undefined ? template : template.replace('{0}', () => arg);
@@ -58,7 +64,7 @@ function objective(p, m) {
         });
         for (const [module, code] of Object.entries(output)) {
             const names = {
-                dictionary: '__lfmcPlaceSource, __lfmcPlaceLine, __lfmcPlaceMapLabel, __lfmcPlaceMatch, __lfmcPlaceRow',
+                dictionary: '__lfmcPlaceSource, __lfmcPlaceLine, __lfmcPlaceMapLabel, __lfmcPlaceMatch, __lfmcPlaceRow, __lfmcPlaceLabel',
                 phone: 'map', hud: 'gpsRow, show', missions: 'destination, objective, MISSIONS',
             }[module];
             const ast = acorn.parse(code, { sourceType:'module', ecmaVersion:'latest' });
@@ -110,7 +116,7 @@ function objective(p, m) {
         assert.equal(gps.size, 0);
         const dest = box.destination(p, z, {x:5,y:70,z:8});
         assert.deepEqual([dest.x,dest.y,dest.z,dest.name], [5,70,8,z.name]);
-        const mission = box.objective(p, {def:box.MISSIONS.escort, data:{dest}});
+        const mission = box.objective(p, {def:box.MISSIONS.escort, data:{dest}, limit:6000});
         assert.equal(mission.text, '§6► §fEscort the VIP to ' + z.name + '  §e4:58');
         assert.deepEqual(plain(mission[box.__lfmcPlaceLine]), [
             {text:'§6► §fEscort the VIP to '}, expected, {text:'  §e4:58'},
@@ -122,6 +128,18 @@ function objective(p, m) {
         assert.equal(JSON.stringify(z), snapshot);
     }
     blockKind = 'bta:place_bank';
+    const integrated = compile(() => true, fixture, { en: { key: 'script.i18n.str_640', locales: ['zh_cn'], legacy: true } });
+    for (const [zone, label] of [[bank, { translate: 'script.i18n.str_1319' }],
+        [{ ...bank, name: 'Mi Banco Personal' }, { text: 'Mi Banco Personal' }]]) {
+        const dest = integrated.destination(p, zone, null);
+        const mission = integrated.objective(p, { def: integrated.MISSIONS.escort, data: { dest }, limit: 6000 });
+        const capture = [], lines = [];
+        integrated.show(mission, lines, capture);
+        assert.deepEqual(lines, [mission.text]);
+        assert.deepEqual(JSON.parse(JSON.stringify(capture)), [[0, [
+            { text: '§6► §f' }, { translate: 'script.i18n.str_640', with: { rawtext: [label] } }, { text: '  §e4:58' },
+        ]]]);
+    }
     const [existingWaypoint] = box.map(p, [bank], [])[0];
     blockKind = 'minecraft:stone';
     const changed = box.gpsRow(p, new Map([[p.id, existingWaypoint]]));

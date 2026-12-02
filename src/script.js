@@ -162,6 +162,22 @@
         return options.properties.some(p => (p.key.name || p.key.value) === 'subtitle') ? call.arguments[1] : null;
     }
 
+    function btaInstalledTitleOptions(call, file) {
+        if (!/(?:^|\/)scripts\/bta\/hud\.js$/.test(file)) return null;
+        const [title, options] = call.arguments;
+        if (call.arguments.length !== 2 || title.type !== 'Identifier' || options.type !== 'Identifier') return null;
+        const screen = call.callee.object;
+        if (propName(screen) !== 'onScreenDisplay' || screen.object.type !== 'Identifier') return null;
+        let fn = call.parent;
+        while (fn?.type === 'ExpressionStatement' || fn?.type === 'BlockStatement' || fn?.type === 'TryStatement') fn = fn.parent;
+        const assign = fn?.parent;
+        if (fn?.type !== 'ArrowFunctionExpression' || fn.params.length !== 3 ||
+            ![screen.object, title, options].every((arg, i) => fn.params[i].type === 'Identifier' && fn.params[i].name === arg.name) ||
+            assign?.type !== 'AssignmentExpression' || assign.operator !== '=' || assign.right !== fn ||
+            propName(assign.left) !== '__btaTitle' || assign.left.object.name !== 'globalThis') return null;
+        return options;
+    }
+
     /**
      * 把模板字符串 / 字符串拼接拆成 [{lit} | {expr}] 片段。
      * 拼接链左侧连续的非字符串操作数（可能是数值加法）作为一个整体表达式。
@@ -1408,6 +1424,16 @@
         const table = node.parent?.parent?.parent?.parent;
         if (!name || table?.parent?.id?.name !== dictionary) return null;
         return /^(sando\.ui\.(?:status$|neutral\.body$|owned_by$|none$|btn\.|role\.|order\.|stance\.)|sando\.team\.|ext\.rank\.(?:[0-4]$|status$|next$|max$)|w\.)/.test(name) ? name : null;
+    }
+
+    function sandoNoCommanderSource(ast, key) {
+        const dictionary = ast.body.filter(node => node.type === 'ExportNamedDeclaration' &&
+            node.declaration?.type === 'VariableDeclaration')
+            .flatMap(node => node.declaration.declarations).find(node => node.id.name === 'STR')?.init;
+        const field = (table, name) => table?.type === 'ObjectExpression'
+            ? table.properties.find(prop => propKey(prop) === name)?.value : null;
+        const en = field(field(dictionary, 'en'), key), es = field(field(dictionary, 'es'), key);
+        return isStr(en) && isStr(es) ? new Map([['en_US', en.value], ['es_ES', es.value]]) : null;
     }
 
     function sandoSoldierFormSites(ast, file) {
@@ -2972,6 +2998,7 @@
         const btaTemplateNodes = new Map(btaTemplates.map(rule => [
             rule.node, rule.dailyLocale || rule.reputationId ? 'bta-daily' : rule.hiredLocale || rule.walletLocale || rule.dutyLocale || rule.wantedLocale ? 'bta-hired' : true,
         ]));
+        const singleSlotNodes = new Set(injectRuntime ? (opts.btaSingleSlotSites || []).flatMap(site => btaSingleSlotNodes(ast, site)) : []);
         const btaRoleNodes = new Map(btaTemplates.flatMap(rule => (rule.jobs || [])
             .filter(role => role.canOwnKey).concat(rule.reasons || []).map(role => [role.node, role])));
         const btaKeys = new Map();
@@ -3615,6 +3642,12 @@
                         });
                     }
                     if (name === 'setTitle' && injectRuntime) {
+                        const installed = btaInstalledTitleOptions(n, file);
+                        if (installed) {
+                            const opt = installed.name;
+                            overrides.set(installed, () => `${opt}?.subtitle == null ? ${opt} : { ...${opt}, subtitle: ${RT}.M(${opt}.subtitle) }`);
+                            usesRuntime = true;
+                        }
                         const forwarded = forwardedTitleOptions(n);
                         if (forwarded) {
                             const opt = forwarded.name;
@@ -4008,7 +4041,8 @@
                 const shopOwner = shopName && shopOwners.get(shopName.label).size === 1 && !ctx.dedupe.has('script\u0000' + t);
                 const role = !ctx.dedupe.has('script\u0000' + t) && btaRoleNodes.get(sourceNode);
                 const ownName = !ctx.dedupe.has('script\u0000' + t) && (factionNodes.has(sourceNode) || gangNodes.has(sourceNode));
-                const k = ctx.alloc(keyBase('str'), t, numbered ? { ...meta('str'), numbered } : meta('str'));
+                const slotStyle = numbered || singleSlotNodes.has(sourceNode);
+                const k = ctx.alloc(keyBase('str'), t, slotStyle ? { ...meta('str'), numbered: slotStyle } : meta('str'));
                 if (numbered === true) btaKeys.set(sourceNode, k);
                 if (typeof numbered === 'string' && (k === keyBase('str') || k.startsWith(keyBase('str') + '_')) &&
                     ctx.keyFiles.get(k)?.size === 1 &&
@@ -5135,34 +5169,24 @@ const ${RT}_wantedUp = (p, level, reason) => {
             [`${rt}.T(z.name),${rt}.T(z.label),${rt}.T(Math.round(hdist(p.location, z)))`,
                 `__lfmcPlaceMapLabel(p, z, ${rt}.T),${rt}.T(z.label),${rt}.T(Math.round(hdist(p.location, z)))`],
         ]));
-        const newHud = rtFor(hud, rt => {
-            const check = 'const wp = gps.get(p.id); if (!wp || !valid(p)) return undefined;';
-            if (!hud.includes(check)) return null;
-            const field = `r[${rt}_dutyLine]`;
-            const record = `if (${rt}_barCapture && ${field}) ${rt}_barCapture.push([lines.length, ${field}]);`;
-            return rewrite(hud, [
-                [record, `const __lfmcPlaceDisplay = ${field} ?? r[__lfmcPlaceLine];
-    if (${rt}_barCapture && __lfmcPlaceDisplay) ${rt}_barCapture.push([lines.length, __lfmcPlaceDisplay]);`],
-                ['return { text: t(p, "hud.arrived", wp.name), prio: 2 };',
-                    'return __lfmcPlaceRow(p, t(p, "hud.arrived", wp.name), 2, wp, t(p, "hud.arrived"));'],
-                ['return { text: `§b${arrowFor(p, wp)} §f${wp.name} §7${d}m`, prio: 2 };',
-                    'const lead = `§b${arrowFor(p, wp)} §f`, tail = ` §7${d}m`;\n  return __lfmcPlaceRow(p, lead + wp.name + tail, 2, wp, lead + "{0}" + tail);'],
-            ]);
-        });
-        const escort = 'obj: (p, m) => t(p, "mis.escort", m.data.dest.name)';
-        const newMissions = !missions.includes(escort) ? null : rewrite(missions, [
+        const newHud = !hud.includes('const wp = gps.get(p.id); if (!wp || !valid(p)) return undefined;') ? null : rewrite(hud, [
+            ['return { text: t(p, "hud.arrived", wp.name), prio: 2 };',
+                'return __lfmcPlaceRow(p, t(p, "hud.arrived", wp.name), 2, wp, t(p, "hud.arrived"));'],
+            ['return { text: `§b${arrowFor(p, wp)} §f${wp.name} §7${d}m`, prio: 2 };',
+                'const lead = `§b${arrowFor(p, wp)} §f`, tail = ` §7${d}m`;\n  return __lfmcPlaceRow(p, lead + wp.name + tail, 2, wp, lead + "{0}" + tail);'],
+        ]);
+        const escort = btaSingleSlotSites.find(site => site.escort);
+        const newMissions = !missions.includes(escort.entry) ? null : rewrite(missions, [
             ['if (g) return { ...g, name: z.name };', 'if (g) return { ...g, name: z.name, [__lfmcPlaceSource]: z };'],
             ['return { x: z.x, y: z.y, z: z.z, name: z.name };',
                 'return { x: z.x, y: z.y, z: z.z, name: z.name, [__lfmcPlaceSource]: z };'],
-            ['let s = "§6► §f" + m.def.obj(p, m);', 'let s = "§6► §f" + m.def.obj(p, m);\n  const __lfmcPlaceHeading = s;'],
-            ['return { text: s, prio: 3 };',
-                'if (m.def === MISSIONS.escort && m.data.dest && __lfmcPlaceSource in m.data.dest) {\n' +
-                '    const template = "§6► §f" + t(p, "mis.escort") + s.slice(__lfmcPlaceHeading.length);\n' +
-                '    return __lfmcPlaceRow(p, s, 3, m.data.dest, template);\n' +
-                '  }\n  return { text: s, prio: 3 };'],
         ]);
-        if (!newPhone || !newHud || !newMissions) return null;
+        if (!newPhone || !newHud || !newMissions || !newMissions.includes(btaEscortProvider) ||
+            newMissions.indexOf(btaEscortProvider) !== newMissions.lastIndexOf(btaEscortProvider) ||
+            newMissions.includes(escort.langImport) || !btaEscortCapture.test(newHud)) return null;
 
+        // Install one provider and one HUD consumer. The language writer supplies the sentence routes later.
+        const [missionDisplay, hudDisplay] = patchBtaEscort(newMissions, newHud, escort, null, true);
         const source = `
 export const __lfmcPlaceSource = Symbol("LFMC source place");
 export const __lfmcPlaceLine = Symbol("LFMC place display line");
@@ -5179,7 +5203,7 @@ function __lfmcPlaceMatch(p, z) {
         return dimension.getBlock({ x, y, z: atZ })?.typeId === "bta:place_" + z.place ? key : null;
     } catch { return null; }
 }
-function __lfmcPlaceLabel(p, z) {
+export function __lfmcPlaceLabel(p, z) {
     const source = z[__lfmcPlaceSource];
     const key = source && source.name === z.name ? __lfmcPlaceMatch(p, source) : null;
     return key ? { translate: key } : { text: String(z.name) };
@@ -5204,12 +5228,228 @@ export function __lfmcPlaceRow(p, text, prio, z, template) {
         return {
             dictionary: dictionary + source,
             phone: 'import { __lfmcPlaceSource, __lfmcPlaceMapLabel } from "./i18n.js";\n' + newPhone,
-            hud: 'import { __lfmcPlaceLine, __lfmcPlaceRow } from "./i18n.js";\n' + newHud,
-            missions: 'import { __lfmcPlaceSource, __lfmcPlaceRow } from "./i18n.js";\n' + newMissions,
+            hud: 'import { __lfmcPlaceLine, __lfmcPlaceRow } from "./i18n.js";\n' + hudDisplay,
+            missions: 'import { __lfmcPlaceSource, __lfmcPlaceRow, __lfmcPlaceLabel } from "./i18n.js";\n' + missionDisplay,
         };
     }
 
     NS.patchBtaPlaces = patchBtaPlaces;
+
+    // Keep the original external action-bar string and expiration. Compose only
+    // the two observed combat messages at the BTA HUD's final display boundary.
+    const btaCombatLabels = [
+        ['script.lang.str_76', 'Ammo: %1', 'Munición: %1'],
+        ['script.lang.str_74', '§c✖ HEADSHOT', '§c✖ TIRO A LA CABEZA'],
+        ['script.lang.str_75', '§6☠ Kill confirmed', '§6☠ Baja confirmada'],
+    ];
+    const btaCombatMarker = 'const __lfmcBtaCombatKeys = /* LFMC combat labels */ null;';
+
+    function patchBtaCombatHud(hud, authorDictionary) {
+        if (typeof hud !== 'string' || typeof authorDictionary !== 'string' ||
+            !authorDictionary.includes('"feed.headshot": "§c✖ HEADSHOT"') ||
+            !authorDictionary.includes('"feed.kill": "§6☠ Kill confirmed"') ||
+            !authorDictionary.includes('"ammo": "Ammo: %1"') ||
+            !authorDictionary.includes('"ammo": "Munición: %1"') ||
+            !btaCombatLabels.every(([key, ...originals]) => originals.every(value =>
+                authorDictionary.includes(JSON.stringify([value, key]))))) return null;
+        const bar = /function barText\(p, (\w+_barCapture)\) \{/.exec(hud);
+        const anchor = 'if (ex && ex.until > now() && ex.text.trim()) lines.push(ex.text);';
+        if (!bar || hud.indexOf(anchor) < 0 || hud.indexOf(anchor) !== hud.lastIndexOf(anchor) ||
+            hud.includes('__lfmcBtaCombatLine')) return null;
+        const [, capture] = bar, rt = capture.slice(0, -'_barCapture'.length);
+        const append = `if (ex && ex.until > now() && ex.text.trim()) {
+    if (${capture}) {
+      const combat = __lfmcBtaCombatLine(ex.text);
+      if (combat) ${capture}.push([lines.length, combat]);
+    }
+    lines.push(ex.text);
+  }`;
+        const helper = `
+${btaCombatMarker}
+function __lfmcBtaCombatLine(text) {
+    if (!__lfmcBtaCombatKeys) return null;
+    const match = /^(Ammo:|Munición:) (\\d+ \\/ \\d+)( {3})(.+)$/u.exec(text);
+    if (!match) return null;
+    const [, prefix, ratio, gap, feed] = match;
+    const parts = feed.split(/ (?=§[c6])/u);
+    const known = ${JSON.stringify(btaCombatLabels.slice(1).map(([, ...originals]) => originals))};
+    const labels = parts.map(part => {
+        const group = known.findIndex(values => values.includes(part));
+        return group < 0 ? null : __lfmcBtaCombatKeys[group + 1][known[group].indexOf(part)];
+    });
+    if (labels.some(key => !key)) return null;
+    const ammo = __lfmcBtaCombatKeys[0][prefix === "Ammo:" ? 0 : 1];
+    return [{ translate: ammo, with: [ratio] }, { text: gap },
+        ...labels.flatMap((key, index) => [...(index ? [{ text: " " }] : []), { translate: key }])];
+}
+`;
+        return hud.replace(anchor, () => append) + helper;
+    }
+
+    function patchBtaLockedLabel(missions, dictionary, alloc) {
+        if (typeof missions !== 'string' || typeof dictionary !== 'string' ||
+            !dictionary.includes('"mis.locked": "locked"') || !dictionary.includes('"mis.locked": "bloqueada"')) return null;
+        const match = /\b(\w+)\.T\(av === true \? "" : "  §4\(" \+ t\(p, "mis\.locked"\) \+ "\)"\)/g;
+        if ([...missions.matchAll(match)].length !== 1) return null;
+        const keys = JSON.stringify({ en: alloc('en', 'locked'), es: alloc('es', 'bloqueada') });
+        return 'import { getLang as __lfmcBtaMissionLang } from "./i18n.js";\n' + missions.replace(match, () =>
+            '(av === true ? { text: "" } : { rawtext: [{ text: "  §4(" }, ' +
+            `{ translate: ${keys}[__lfmcBtaMissionLang(p)] }, { text: ")" }] })`);
+    }
+
+    const btaMapWelcomeSources = [
+        ['en', 'script.i18n.str_1061', 'Welcome to...'],
+        ['es', 'script.i18n.str_1949', 'Bienvenido a...'],
+    ];
+    const btaMapWelcomeAnchor = [
+        'const w = t(p, "intro.welcome");',
+        '    for (let i = 1; i <= w.length; i++) at_(92 + Math.round((i - 1) * 30 / w.length), () => title(p, "§e§o" + w.slice(0, i) + (i < w.length ? "§7_" : ""), "", 40, 0, 0));',
+        '    at_(126, () => title(p, "§e§o" + w, "", 10, 0, 6));',
+    ].join('\n');
+
+    function patchBtaMapWelcome(intro, authorDictionary, routes) {
+        if (!intro?.includes('export function playMapIntro(p)') || !intro.includes('const isEs = es(p);') ||
+            !intro.includes(btaMapWelcomeAnchor) ||
+            intro.indexOf(btaMapWelcomeAnchor) !== intro.lastIndexOf(btaMapWelcomeAnchor) ||
+            !btaMapWelcomeSources.every(([, key, text]) => authorDictionary.includes(`"intro.welcome": ${JSON.stringify(text)}`) &&
+                authorDictionary.includes(JSON.stringify([text, key])))) return null;
+        return intro.replace(btaMapWelcomeAnchor, () => `const w = t(p, "intro.welcome");
+    const __lfmcWelcome = (${JSON.stringify(routes)})[isEs ? "es" : "en"];
+    for (let i = 1; i <= w.length; i++) at_(92 + Math.round((i - 1) * 30 / w.length), () => {
+      const key = w === __lfmcWelcome.source && __lfmcWelcome.frames[i - 1];
+      if (!key) { title(p, "§e§o" + w.slice(0, i) + (i < w.length ? "§7_" : ""), "", 40, 0, 0); return; }
+      try {
+        p.onScreenDisplay.setTitle({ rawtext: [{ text: MARK + "§e§o" }, { translate: key }] },
+          { subtitle: "", fadeInDuration: 0, stayDuration: 40, fadeOutDuration: 0 });
+      } catch { }
+    });
+    at_(126, () => title(p, "§e§o" + w, "", 10, 0, 6));`);
+    }
+
+    const btaEscortProvider = [
+        '  let s = "§6► §f" + m.def.obj(p, m);',
+        '  if (m.marker) s += `  §b${arrowFor(p, m.marker)} §7${Math.round(hdist(p.location, m.marker))}m`;',
+        '  if (m.limit < 20000) s += `  §e${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")}`;',
+        '  return { text: s, prio: 3 };',
+    ].join('\n');
+    const btaEscortTag = 'Symbol.for("lfmc.bta.mis.escort")';
+    const btaSingleSlotSites = [
+        {
+            file: 'index.js', entry: 'on("playerRespawned", (p) => {', field: 'death.fee', amount: 'fmt(paid)',
+            title: 'title(p, "§4§lWASTED", paid ? t(p, "death.fee", fmt(paid)) : keep ? "" : t(p, "death.dropped"), 60);',
+            keys: [
+                ['en', 'script.i18n.str_821', 'Hospital bill: {0}'],
+                ['es', 'script.i18n.str_1715', 'Factura del hospital: {0}'],
+            ],
+        },
+        {
+            file: 'achievements.js', entry: 'export function unlock(p, id) {', field: 'ach.unlocked', amount: 'fmt(ACH[id])',
+            langImport: '__lfmcBtaAwardLang',
+            title: 'title(p, "§6★ " + t(p, "ach." + id), t(p, "ach.unlocked", fmt(ACH[id])), 60);',
+            keys: [
+                ['en', 'script.i18n.str_771', 'Achievement · +{0}'],
+                ['es', 'script.i18n.str_1686', 'Logro · +{0}'],
+            ],
+        },
+        {
+            file: 'missions.js', entry: 'obj: (p, m) => t(p, "mis.escort", m.data.dest.name)',
+            field: 'mis.escort', langImport: '__lfmcBtaEscortLang', escort: true,
+            keys: [
+                ['en', 'script.i18n.str_640', 'Escort the VIP to {0}'],
+                ['es', 'script.i18n.str_1560', 'Escolta al VIP a {0}'],
+            ],
+        },
+    ];
+
+    function btaSingleSlotNodes(ast, site) {
+        const tables = ast.body.flatMap(node => node.type === 'VariableDeclaration' ? node.declarations : []);
+        return site.keys.flatMap(([lang, , source]) => {
+            const table = tables.find(node => node.id.name === lang.toUpperCase())?.init;
+            if (table?.type !== 'ObjectExpression') return [];
+            const fields = table.properties.filter(prop => propKey(prop) === site.field);
+            return fields.length === 1 && fields[0].value.value === source ? [fields[0].value] : [];
+        });
+    }
+
+    const btaEscortRouteMarker = '/* LFMC escort routes */ {}';
+
+    function btaSingleSlotSite(script, dictionary, ast, site, hud) {
+        if (!script?.includes(site.entry) || !dictionary || !ast || btaSingleSlotNodes(ast, site).length !== 2 ||
+            !site.keys.every(([, key, source]) => dictionary.includes(JSON.stringify([source, key])))) return false;
+        if (site.escort && script.includes(btaEscortRouteMarker)) return true;
+        const anchor = site.escort ? btaEscortProvider : site.title;
+        return script.includes(anchor) && script.indexOf(anchor) === script.lastIndexOf(anchor) &&
+            (!site.langImport || !script.includes(site.langImport)) && (!site.escort || btaEscortCapture.test(hud || ''));
+    }
+
+    const btaEscortCapture = /if \((\w+_barCapture) && r\[(\w+_dutyLine)\]\) \1\.push\(\[lines\.length, r\[\2\]\]\);(?=\n    lines\.push\(r\.text\);)/;
+
+    const btaReadLocale = `        let locale = "";
+        try { locale = String(p.clientSystemInfo?.locale || "").toLowerCase().replace(/-/g, "_"); } catch { }`;
+
+    function patchBtaEscort(script, hud, site, routes, places = false) {
+        if (routes && script.includes(btaEscortRouteMarker)) {
+            return [script.replace(btaEscortRouteMarker, () => JSON.stringify(routes)), hud];
+        }
+        const destinationLabel = places ? '__lfmcPlaceLabel(p, m.data.dest)' : '{ text: m.data.dest.name }';
+        const placeFallback = places ? `
+        if (__lfmcPlaceSource in m.data.dest) {
+          const template = "§6► §f" + t(p, "mis.escort") + s.slice(objectiveEnd);
+          return __lfmcPlaceRow(p, s, 3, m.data.dest, template);
+        }` : '';
+        const placeCapture = places ? ' ?? r[__lfmcPlaceLine]' : '';
+        const lines = btaEscortProvider.split('\n');
+        const provider = `${lines[0]}
+  const objectiveEnd = s.length;
+${lines.slice(1, -1).join('\n')}
+  const row = { text: s, prio: 3 };
+  if (m.def === MISSIONS.escort && typeof m.data.dest?.name === "string") {
+        const route = (${routes ? JSON.stringify(routes) : btaEscortRouteMarker})[${site.langImport}(p)];
+${btaReadLocale}
+        if (route && (locale ? route.locales.includes(locale) : route.legacy)) {
+          row[${btaEscortTag}] = [
+            { text: "§6► §f" },
+            { translate: route.key, with: { rawtext: [${destinationLabel}] } },
+            { text: s.slice(objectiveEnd) },
+          ];
+          return row;
+        }${placeFallback}
+  }
+  return row;`;
+        const patchedHud = hud.replace(btaEscortCapture, (_, capture, duty) => `if (${capture}) {
+      const display = r[${duty}] ?? r[${btaEscortTag}]${placeCapture};
+      if (display) ${capture}.push([lines.length, display]);
+    }`);
+        return [`import { getLang as ${site.langImport} } from "./i18n.js";\n` +
+            script.replace(btaEscortProvider, () => provider), patchedHud];
+    }
+
+    function patchBtaAmountSubtitle(script, site, routes) {
+        const field = JSON.stringify(site.field);
+        const getLang = site.langImport || 'getLang';
+        const subtitle = `(() => {
+        const amount = ${site.amount};
+        const route = (${JSON.stringify(routes)})[${getLang}(p)];
+${btaReadLocale}
+        if (route && (locale ? route.locales.includes(locale) : route.legacy))
+          return { translate: route.key, with: [amount] };
+        return t(p, ${field}, amount);
+      })()`;
+        const langImport = site.langImport ? `import { getLang as ${getLang} } from "./i18n.js";\n` : '';
+        return langImport + script.replace(site.title, () => site.title.replace(`t(p, ${field}, ${site.amount})`, () => subtitle));
+    }
+
+    NS.btaSingleSlotSites = btaSingleSlotSites;
+    NS.btaSingleSlotSite = btaSingleSlotSite;
+    NS.patchBtaEscort = patchBtaEscort;
+    NS.patchBtaAmountSubtitle = patchBtaAmountSubtitle;
+    NS.btaMapWelcomeSources = btaMapWelcomeSources;
+    NS.patchBtaMapWelcome = patchBtaMapWelcome;
+    NS.patchBtaLockedLabel = patchBtaLockedLabel;
+    NS.sandoNoCommanderSource = sandoNoCommanderSource;
+    NS.patchBtaCombatHud = patchBtaCombatHud;
+    NS.btaCombatLabels = btaCombatLabels;
+    NS.btaCombatMarker = btaCombatMarker;
     NS.btaWantedHud = btaWantedHud;
     NS.btaReputationSite = btaReputationSite;
     NS.collectAchvTitles = collectAchvTitles;

@@ -3290,6 +3290,13 @@ export function show(player, item) {
     } catch (error) {
         check(btaPlaceNames, false, error.stack);
     }
+    const btaFieldHud = 'BTA6 实机复验：作者副标题、弹药与战斗提示、锁定标签';
+    try {
+        require('./bta-field-hud-regressions.js').checkBtaFieldHud();
+        check(btaFieldHud, true);
+    } catch (error) {
+        check(btaFieldHud, false, error.stack);
+    }
     const btaHudLines = '#208 保留 BTA6 HUD 字段行、债务行及独立副标题';
     try {
         require('./bta-hud-lines-regressions.js').checkBtaHudLines();
@@ -3299,10 +3306,38 @@ export function show(player, item) {
     }
     const soldierForm = '#202 士兵表单保留原生 RawMessage、作者标记和代理行为';
     try {
-        require('./bta-soldier-form-regressions.js').checkBtaSoldierForm();
+        await require('./bta-soldier-form-regressions.js').checkBtaSoldierForm();
         check(soldierForm, true);
     } catch (error) {
         check(soldierForm, false, error.stack);
+    }
+    const mapWelcome = 'BTA6 地图开场欢迎帧沿用译文、时序和作者语言回退';
+    try {
+        await require('./bta-map-welcome-regressions.js').checkBtaMapWelcome();
+        check(mapWelcome, true);
+    } catch (error) {
+        check(mapWelcome, false, error.stack);
+    }
+    const hospitalBill = '#199 BTA6 医疗账单使用实收金额及已有译文';
+    try {
+        await require('./bta-hospital-bill-regressions.js').checkBtaHospitalBill();
+        check(hospitalBill, true);
+    } catch (error) {
+        check(hospitalBill, false, error.stack);
+    }
+    const achievementReward = '#199 BTA6 成就奖励副标题保留正号、金额及发奖顺序';
+    try {
+        await require('./bta-achievement-reward-regressions.js').checkBtaAchievementReward();
+        check(achievementReward, true);
+    } catch (error) {
+        check(achievementReward, false, error.stack);
+    }
+    const escort = '#199 BTA6 VIP 护送动作栏保留 HUD 筛选与清屏';
+    try {
+        await require('./bta-escort-regressions.js').checkBtaEscort();
+        check(escort, true);
+    } catch (error) {
+        check(escort, false, error.stack);
     }
     const btaShop = '#200 BTA6 商品身份、作者名称及价格在购买按钮中保持独立';
     try {

@@ -544,6 +544,8 @@
                 const r = NS.processScript(content, p, ctx, {
                     info: scriptInfos.get(p), formSinksEnabled: usesServerUi, collidingMethods,
                     btaDailySite: dailySites.get(p), btaDailyDictionary: dailyDictionaries.has(p),
+                    btaSingleSlotSites: rel === 'scripts/bta/i18n.js' && pk.manifest?.header?.version?.join?.('.') === '2.7.0'
+                        ? NS.btaSingleSlotSites.filter(site => scriptInfos.has(p.replace(/i18n\.js$/, site.file))) : [],
                     btaHiredSite: hiredSites.get(p), btaHiredDictionary: hiredDictionaries.has(p),
                     btaDutyProvider: dutyProviders.get(p), btaDutyHud: dutyHudSites.get(p),
                     btaWantedSite: wantedSites.get(p), btaWantedHud: wantedHudSites.get(p),
@@ -697,7 +699,14 @@
             const script = pending.get(file);
             if (!script?.includes(marker)) continue;
             const data = keys.map(([locale, key, labels]) => [locale, [key,
-                labels.map(([id, name, nameKey]) => [id, name, owns(nameKey) ? nameKey : null])]]);
+                labels.map(([id, name, nameKey]) => {
+                    if (owns(nameKey)) return [id, name, nameKey];
+                    const isMurder = adapter === 'wanted' && id === 'murder' &&
+                        (locale === 'en' ? name === 'murder' : name === 'asesinato');
+                    const displayKey = isMurder
+                        ? ctx.alloc(`script.i18n.crime_murder_${locale}`, name, { file: dictionary, kind: 'str' }) : null;
+                    return [id, name, displayKey];
+                })]]);
             pending.set(file, script.replace(marker, () => `const ${rt}_${adapter}Routes = new Map(${JSON.stringify(data)});`));
             for (const [, key] of keys) ctx.numberedScriptKeys.set(key, true);
         }
@@ -711,6 +720,13 @@
             const scripts = Object.fromEntries(Object.entries(files).map(([role, path]) => [role, pending.get(path)]));
             const patched = NS.patchBtaPlaces(scripts, key => ctx.keyFiles.get(key)?.has(files.dictionary));
             if (patched) for (const [role, content] of Object.entries(patched)) pending.set(files[role], content);
+            const hud = files.hud;
+            const combatHud = NS.patchBtaCombatHud(pending.get(hud), pending.get(folder.replace(/bta\/$/, 'bod/sando/lang.js')));
+            if (combatHud) pending.set(hud, combatHud);
+            const { dictionary, missions } = files;
+            const withLockedLabel = NS.patchBtaLockedLabel(pending.get(missions), pending.get(dictionary), (locale, name) =>
+                ctx.alloc(`script.i18n.mis_locked_${locale}`, name, { file: dictionary, kind: 'str' }));
+            if (withLockedLabel) pending.set(missions, withLockedLabel);
         }
 
         // ---------------- 5. 缺失的默认名称 ----------------
@@ -999,6 +1015,70 @@
             if (total) log(`[lang] 发现 ${total} 条模板残留的无效条目（别的包的刷怪蛋 / 实体名等），将从各语言文件中删除`, 'warn');
         }
 
+        const combatByRp = new Map();
+        const combatAlias = (key, index) => `${key}.lfmc_combat_${index === 0 ? 'en' : 'es'}`;
+        const combatAliases = new Set(NS.btaCombatLabels.flatMap(([key]) => [combatAlias(key, 0), combatAlias(key, 1)]));
+        for (const [bp, resource] of pairOf) {
+            const hud = (bp ? bp + '/' : '') + 'scripts/bta/hud.js';
+            if (pending.get(hud)?.includes(NS.btaCombatMarker)) combatByRp.set(resource.root, hud);
+        }
+        const welcomeByRp = new Map();
+        const welcomeAuto = '\t# LFMC welcome frame';
+        for (const [bp, resource] of pairOf) {
+            const pack = packs.find(pk => pk.root === bp);
+            if (pack?.manifest?.header?.version?.join?.('.') !== '2.7.0') continue;
+            const folder = (bp ? bp + '/' : '') + 'scripts/bta/';
+            const file = folder + 'mapintro.js', dictionary = folder + 'i18n.js';
+            const groups = NS.btaMapWelcomeSources.map(([lang, key, source]) => ({
+                lang, key, source, frames: Array.from({ length: source.length - 1 }, (_, i) => `${key}.lfmc_welcome_${i + 1}`),
+            }));
+            if (!pending.has(dictionary) || groups.some(({ key }) =>
+                ctx.keyFiles.get(key)?.size !== 1 || !ctx.keyFiles.get(key).has(dictionary))) continue;
+            const routes = Object.fromEntries(groups.map(({ lang, source, frames }) => [lang, { source, frames }]));
+            const patched = NS.patchBtaMapWelcome(pending.get(file), pending.get(dictionary), routes);
+            if (!patched) continue;
+            const aliases = new Set(groups.flatMap(group => group.frames));
+            const input = packLangs.get(resource.root) || new Map();
+            const notes = [...input.values()].map(({ map, raw }) => ({ map, notes: NS.langNotes(raw, MARK) }));
+            if ([...aliases].some(key => authorKeys.has(key) || ctx.entries.has(key) || ctx.referenced.has(key) ||
+                notes.some(({ map, notes }) => map.has(key) && notes.get(key)?.tail !== welcomeAuto))) continue;
+            welcomeByRp.set(resource.root, { file, patched, groups, aliases });
+        }
+        const singleSlotSitesByRp = new Map();
+        const slotTemplate = value => NS.numberedValue(value, true);
+        for (const [bp, resource] of pairOf) {
+            const pack = packs.find(pk => pk.root === bp);
+            if (pack?.manifest?.header?.version?.join?.('.') !== '2.7.0') continue;
+            const folder = (bp ? bp + '/' : '') + 'scripts/bta/';
+            const dictionary = folder + 'i18n.js';
+            const input = packLangs.get(resource.root);
+            if (!input) continue;
+            for (const site of NS.btaSingleSlotSites) {
+                const file = folder + site.file;
+                const hud = site.escort ? folder + 'hud.js' : null;
+                if (!NS.btaSingleSlotSite(pending.get(file), pending.get(dictionary), scriptInfos.get(dictionary)?.ast, site, pending.get(hud))) continue;
+                const originals = new Set(site.keys.map(([, , source]) => slotTemplate(source)));
+                const templates = [];
+                for (const [lang, key, source] of site.keys) {
+                    const owners = ctx.keyFiles.get(key);
+                    if (owners?.size !== 1 || !owners.has(dictionary)) continue;
+                    const translations = new Map();
+                    for (const [locale, entry] of input) {
+                        const value = entry.map.get(key);
+                        if (!value) continue;
+                        const normalized = slotTemplate(value);
+                        if (!originals.has(normalized) && normalized.split('%1$s').length === 2 &&
+                            !/%|\{\d+\}/.test(normalized.replace('%1$s', ''))) translations.set(locale, normalized);
+                    }
+                    if (!translations.size) continue;
+                    templates.push({ lang, key, source: slotTemplate(source), translations });
+                    ctx.numberedScriptKeys.set(key, true);
+                }
+                if (!templates.length) continue;
+                if (!singleSlotSitesByRp.has(resource.root)) singleSlotSitesByRp.set(resource.root, []);
+                singleSlotSitesByRp.get(resource.root).push({ file, site, templates, hud });
+            }
+        }
         const walletByRp = new Map(), walletAliasesByRp = new Map();
         const walletAuto = '\t# LFMC wallet name';
         for (const [dictionary, file] of walletDictionaries) {
@@ -1084,11 +1164,24 @@
             if (!soldierFormByRp.has(rp.root)) soldierFormByRp.set(rp.root, new Set());
             soldierFormByRp.get(rp.root).add(key);
         }
+        const noCommanderKey = 'sando.ui.none';
+        const noCommanderByRp = new Map();
+        for (const file of soldierFormScripts.keys()) {
+            const resource = pairOf.get(packOf(file)?.root);
+            const dictionary = scriptInfos.get(file.replace(/warfare\.js$/, 'lang.js'))?.ast;
+            const pack = resource && packLangs.get(resource.root);
+            if (!dictionary || !pack || ![...pack.values()].some(lang => lang.map.has(noCommanderKey))) continue;
+            // This field already belongs to the paired RP. Keep it out of script key allocation.
+            const authored = NS.sandoNoCommanderSource(dictionary, noCommanderKey);
+            if (authored) noCommanderByRp.set(resource.root, { file, authored });
+        }
         const soldierAlias = (key, language) => `${key}.lfmc_form_${language}`;
         const soldierRoutes = new Map();
         const writeSoldierFallbacks = (pk, languages) => {
-            const keys = soldierFormByRp.get(pk.root);
-            if (!keys || !soldierFormScripts.size) return;
+            const sources = new Map([...(soldierFormByRp.get(pk.root) || [])].map(key => [key, ctx.translations.get(key)]));
+            const noCommander = noCommanderByRp.get(pk.root);
+            if (noCommander) sources.set(noCommanderKey, noCommander.authored);
+            if (!sources.size || !soldierFormScripts.size) return;
             const pack = packLangs.get(pk.root) || new Map();
             const files = languages.map(lang => {
                 const existing = pack.get(lang);
@@ -1098,8 +1191,7 @@
             });
             const routes = [], aliases = new Set();
             const slots = value => [...new Set(Array.from(value.matchAll(/%%|%(\d+)\$s/g), m => m[1]).filter(Boolean))].sort().join(',');
-            for (const key of keys) {
-                const authored = ctx.translations.get(key);
+            for (const [key, authored] of sources) {
                 const originals = new Set([...authored.values()].map(value => numberedLangValue(key, toLangValue(value)).trim()));
                 const expected = slots(originals.values().next().value);
                 const translated = new Map();
@@ -1272,6 +1364,103 @@
                 if (kept !== raw || block) pending.set(file, kept + block);
             }
         };
+        const writeCombatNames = (pk, languages) => {
+            const hud = combatByRp.get(pk.root);
+            if (!hud || [...combatAliases].some(key => authorKeys.has(key) || ctx.entries.has(key))) return;
+            const pack = packLangs.get(pk.root);
+            let hasTranslation = false;
+            const entries = languages.map(lang => {
+                const existing = pack?.get(lang), path = existing?.path ?? (pk.root ? pk.root + '/' : '') + `texts/${lang}.lang`;
+                const raw = pending.get(path) ?? existing?.raw ?? '';
+                const final = parseLang(raw);
+                const rows = NS.btaCombatLabels.flatMap(([key, ...originals], group) => {
+                    const normalize = text => group === 0 ? NS.numberedValue(text, 'sando') : text;
+                    const value = existing?.map.get(key), rendered = final.get(key);
+                    const candidate = value && rendered && normalize(rendered);
+                    const valid = candidate && !originals.map(normalize).includes(normalize(value)) &&
+                        !/[\r\n]|\\n|~LINEBREAK~/.test(candidate) &&
+                        (group !== 0 || candidate.split('%1$s').length === 2);
+                    if (valid) hasTranslation = true;
+                    return originals.map((text, index) => `${combatAlias(key, index)}=${valid ? candidate : normalize(text)}`);
+                });
+                return { path, raw, rows };
+            });
+            if (!hasTranslation) return;
+            const heading = `${MARK} BTA combat HUD`;
+            for (const { path, raw, rows } of entries) {
+                const kept = raw.split('\n').filter(line =>
+                    line.trim() !== heading && !combatAliases.has(line.split('=')[0].trim())).join('\n');
+                pending.set(path, kept.replace(/\s*$/, '\n') + `\n${heading}\n${rows.join('\n')}\n`);
+            }
+            const keys = NS.btaCombatLabels.map(([key]) => [combatAlias(key, 0), combatAlias(key, 1)]);
+            pending.set(hud, pending.get(hud).replace(NS.btaCombatMarker, () => `const __lfmcBtaCombatKeys = ${JSON.stringify(keys)};`));
+        };
+        const writeWelcomeFrames = (pk, languages) => {
+            const welcome = welcomeByRp.get(pk.root);
+            if (!welcome) return;
+            const { file, patched, groups, aliases } = welcome;
+            const pack = packLangs.get(pk.root);
+            const originals = new Set(groups.map(group => group.source));
+            const heading = `${MARK} BTA welcome animation`;
+            const segmenter = typeof Intl.Segmenter === 'function' ? new Intl.Segmenter(undefined, { granularity: 'grapheme' }) : null;
+            let translated = false;
+            const files = languages.map(lang => {
+                const existing = pack?.get(lang);
+                const path = existing?.path ?? (pk.root ? pk.root + '/' : '') + `texts/${lang}.lang`;
+                const raw = pending.get(path) ?? existing?.raw ?? '';
+                const final = parseLang(raw);
+                const rows = groups.flatMap(({ key, source, frames }) => {
+                    const value = existing?.map.get(key);
+                    // Only use an explicit, single-line translation of this short display label.
+                    const usable = value && value === final.get(key) && value === value.trim() && !originals.has(value) &&
+                        value.length <= 80 && !/[§%\\\r\n\t]|~LINEBREAK~/.test(value);
+                    if (usable) translated = true;
+                    const characters = usable && (segmenter ? [...segmenter.segment(value)].map(g => g.segment) : [...value]);
+                    return frames.map((alias, i) => {
+                        const count = usable ? Math.max(1, Math.min(characters.length - 1,
+                            Math.round((i + 1) * characters.length / source.length))) : 0;
+                        const prefix = usable ? characters.slice(0, count).join('') : source.slice(0, i + 1);
+                        return `${alias}=${prefix}§7_${welcomeAuto}`;
+                    });
+                });
+                return { path, raw, rows };
+            });
+            for (const { path, raw, rows } of files) {
+                const kept = raw.split('\n').filter(line => line.trim() !== heading &&
+                    !aliases.has(line.split('=')[0].trim())).join('\n');
+                if (!translated && kept === raw) continue;
+                const block = translated ? `\n${heading}\n${rows.join('\n')}\n` : '';
+                pending.set(path, kept + (block && !kept.endsWith('\n') ? '\n' : '') + block);
+            }
+            if (translated) pending.set(file, patched);
+        };
+        const writeSingleSlotSites = (pk, languages) => {
+            const sites = singleSlotSitesByRp.get(pk.root);
+            if (!sites) return;
+            const input = packLangs.get(pk.root);
+            const output = languages.map(locale => {
+                const entry = input.get(locale);
+                const path = entry?.path ?? (pk.root ? pk.root + '/' : '') + `texts/${locale}.lang`;
+                return [locale, parseLang(pending.get(path) ?? entry?.raw ?? '')];
+            });
+            for (const { file, site, templates, hud } of sites) {
+                const routes = {};
+                for (const { lang, key, source, translations } of templates) {
+                    const localized = ([locale, table]) => translations.has(locale) && translations.get(locale) === table.get(key);
+                    const locales = output.filter(localized).map(([locale]) => locale.toLowerCase());
+                    if (!locales.length) continue;
+                    const legacy = output.some(([locale]) => locale === 'en_US') &&
+                        output.every(entry => localized(entry) || entry[1].get(key) === source);
+                    routes[lang] = { key, locales, legacy };
+                }
+                if (!Object.keys(routes).length) continue;
+                if (hud) {
+                    const [mission, display] = NS.patchBtaEscort(pending.get(file), pending.get(hud), site, routes);
+                    pending.set(file, mission);
+                    pending.set(hud, display);
+                } else pending.set(file, NS.patchBtaAmountSubtitle(pending.get(file), site, routes));
+            }
+        };
         const existingUntranslated = new Map();   // 键 → { value, file, langs }
         const writeLangs = (pk, entries, isRP) => {
             const numberedKeys = numberedByRp.get(pk.root);
@@ -1355,6 +1544,8 @@
                         if (map.has(k) || entries.has(k) || ctx.hiddenKeys.has(k) || junk.has(k) || aliasOf(k)) continue;
                         if (shopCatalogsByRp.has(pk) && k.endsWith(shopAliasSuffix) && !authorKeys.has(k)) continue;
                         if (walletAliases?.has(k)) continue;
+                        if (combatByRp.has(pk.root) && combatAliases.has(k) && !authorKeys.has(k)) continue;
+                        if (welcomeByRp.get(pk.root)?.aliases.has(k)) continue;
                         const soldierBase = /^(.*)\.lfmc_form_(?:en|es)$/.exec(k)?.[1];
                         if (soldierKeys?.has(soldierBase) && !authorKeys.has(k)) continue;
                         // Reused soldier-form keys still have author-localized values for missing locales.
@@ -1498,6 +1689,9 @@
                 writeSoldierFallbacks(pk, written);
                 writeShopNames(pk, written);
                 writeWalletNames(pk, written);
+                writeCombatNames(pk, written);
+                writeWelcomeFrames(pk, written);
+                writeSingleSlotSites(pk, written);
             }
             if (written.length) await writeLanguagesJson(pk, written);
         }
@@ -1507,7 +1701,10 @@
             const routes = resource && soldierRoutes.get(resource.root);
             if (!routes?.length) continue;
             const marker = '// ---- end i18n runtime ----';
-            pending.set(file, pending.get(file).replace(marker, () => `${runtime}.regFormLocales(${JSON.stringify(routes)});\n${marker}`));
+            const noCommander = noCommanderByRp.get(resource.root);
+            const registration = noCommander?.file === file && routes.some(([key]) => key === noCommanderKey)
+                ? `${runtime}.regForm(${JSON.stringify([[noCommanderKey, noCommanderKey, [...noCommander.authored.values()]]])});\n` : '';
+            pending.set(file, pending.get(file).replace(marker, () => `${registration}${runtime}.regFormLocales(${JSON.stringify(routes)});\n${marker}`));
         }
 
         // ---------------- 9. 写回 ----------------
