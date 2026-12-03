@@ -1080,7 +1080,7 @@
                 notes.some(({ map, notes }) => map.has(key) && notes.get(key)?.tail !== welcomeAuto))) continue;
             welcomeByRp.set(resource.root, { file, patched, groups, aliases });
         }
-        const singleSlotSitesByRp = new Map(), bankHistoryByRp = new Map();
+        const singleSlotSitesByRp = new Map(), bankHistoryByRp = new Map(), taxiEntryByRp = new Map();
         for (const [bp, resource] of pairOf) {
             const pack = packs.find(pk => pk.root === bp);
             if (pack?.manifest?.header?.version?.join?.('.') !== '2.7.0') continue;
@@ -1088,6 +1088,13 @@
             const dictionary = folder + 'i18n.js';
             const input = packLangs.get(resource.root);
             if (!input) continue;
+            const index = folder + 'index.js';
+            const taxi = NS.btaTaxiEntryLabels(pending.get(index), pending.get(folder + 'hud.js'), scriptInfos.get(index)?.ast)
+                .filter(([, key]) => ctx.keyFiles.get(key)?.size === 1 && ctx.keyFiles.get(key).has(index));
+            if (taxi.length) {
+                if (!taxiEntryByRp.has(resource.root)) taxiEntryByRp.set(resource.root, []);
+                taxiEntryByRp.get(resource.root).push({ index, taxi });
+            }
             const bank = folder + 'bank.js';
             const history = NS.btaBankHistoryLabels(pending.get(bank), pending.get(dictionary), scriptInfos.get(dictionary)?.ast)
                 .filter(({ key }) => ctx.keyFiles.get(key)?.size === 1 && ctx.keyFiles.get(key).has(dictionary));
@@ -1553,6 +1560,31 @@
                 if (routes.en.length || routes.es.length) pending.set(bank, NS.patchBtaBankHistory(pending.get(bank), routes));
             }
         };
+        const writeTaxiEntry = (pk, languages) => {
+            const sites = taxiEntryByRp.get(pk.root);
+            if (!sites) return;
+            const input = packLangs.get(pk.root);
+            const tables = languages.map(locale => {
+                const entry = input.get(locale);
+                const path = entry?.path ?? (pk.root ? pk.root + '/' : '') + `texts/${locale}.lang`;
+                return [locale, parseLang(pending.get(path) ?? entry?.raw ?? '')];
+            });
+            for (const { index, taxi } of sites) {
+                const routes = {};
+                for (const [lang, key, source] of taxi) {
+                    const localized = ([locale, table]) => {
+                        const value = input.get(locale)?.map.get(key);
+                        return value?.trim() && value !== source && !/[\r\n]|\\n|~LINEBREAK~/.test(value) && value === table.get(key);
+                    };
+                    const locales = tables.filter(localized).map(([locale]) => locale.toLowerCase());
+                    if (!locales.length) continue;
+                    const legacy = languages.includes('en_US') &&
+                        tables.every(entry => localized(entry) || entry[1].get(key) === source);
+                    routes[lang] = { key, locales, legacy };
+                }
+                if (Object.keys(routes).length) pending.set(index, NS.patchBtaTaxiEntry(pending.get(index), routes));
+            }
+        };
         const existingUntranslated = new Map();   // 键 → { value, file, langs }
         const writeLangs = (pk, entries, isRP) => {
             const numberedKeys = numberedByRp.get(pk.root);
@@ -1785,6 +1817,7 @@
                 writeWelcomeFrames(pk, written);
                 writeSingleSlotSites(pk, written);
                 writeBankHistory(pk, written);
+                writeTaxiEntry(pk, written);
             }
             if (written.length) await writeLanguagesJson(pk, written);
         }
