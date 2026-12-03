@@ -3297,6 +3297,13 @@ export function show(player, item) {
     } catch (error) {
         check(btaBankReceipts, false, error.stack);
     }
+    const btaBankTransfer = '#199 BTA6 银行转账成功通知按收件人复用双参数旧译文';
+    try {
+        await require('./bta-bank-transfer-regressions.js').checkBtaBankTransfer();
+        check(btaBankTransfer, true);
+    } catch (error) {
+        check(btaBankTransfer, false, error.stack);
+    }
     const btaOnDuty = '#199 BTA6 值班动作栏复用职业键并保留 HUD 选择';
     try {
         await require('./bta-on-duty-regressions.js').checkBtaOnDuty();

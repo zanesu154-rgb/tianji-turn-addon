@@ -1052,7 +1052,6 @@
             welcomeByRp.set(resource.root, { file, patched, groups, aliases });
         }
         const singleSlotSitesByRp = new Map(), bankHistoryByRp = new Map();
-        const slotTemplate = value => NS.numberedValue(value, true);
         for (const [bp, resource] of pairOf) {
             const pack = packs.find(pk => pk.root === bp);
             if (pack?.manifest?.header?.version?.join?.('.') !== '2.7.0') continue;
@@ -1075,6 +1074,9 @@
                     site, pending.get(hud), pending.get(missions))) continue;
                 const shared = site.sharedDictionary && (bp ? `${bp}/${site.sharedDictionary}` : site.sharedDictionary);
                 if (shared && !NS.btaSingleSlotDictionary(pending.get(shared), scriptInfos.get(shared)?.ast, site, true)) continue;
+                const style = site.numbered || true;
+                const slotTemplate = value => NS.numberedValue(value, style);
+                const slots = site.numbered ? ['%1$s', '%2$s'] : ['%1$s'];
                 const originals = new Set(site.keys.map(([, , source]) => slotTemplate(source)));
                 const templates = [];
                 for (const [lang, key, source] of site.keys) {
@@ -1085,12 +1087,14 @@
                         const value = entry.map.get(key);
                         if (!value) continue;
                         const normalized = slotTemplate(value);
-                        if (!originals.has(normalized) && normalized.split('%1$s').length === 2 &&
-                            !/%|\{\d+\}/.test(normalized.replace('%1$s', ''))) translations.set(locale, normalized);
+                        if (!originals.has(normalized) && slots.every(slot => normalized.split(slot).length === 2) &&
+                            !/%|\{\d+\}/.test(slots.reduce((rest, slot) => rest.replace(slot, ''), normalized))) {
+                            translations.set(locale, normalized);
+                        }
                     }
                     if (!translations.size) continue;
                     templates.push({ lang, key, source: slotTemplate(source), translations });
-                    ctx.numberedScriptKeys.set(key, true);
+                    ctx.numberedScriptKeys.set(key, style);
                 }
                 if (!templates.length) continue;
                 if (!singleSlotSitesByRp.has(resource.root)) singleSlotSitesByRp.set(resource.root, []);
