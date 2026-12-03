@@ -5502,6 +5502,12 @@ function __lfmcBtaCombatLine(text) {
 
     const btaEscortRouteMarker = '/* LFMC escort routes */ {}';
     const btaNarratorLine = /    try \{ p\.sendMessage\(\w+_playerChat\(p, \(n\.prefix \+ arr\[idx % arr\.length\]\.replace\("\{p\}", name \?\? "\?"\)\)\)\); \} catch \{\}/g;
+    NS.btaNarratorFields = (script, ast) => {
+        const site = btaSingleSlotSites.find(site => site.narrator);
+        const original = 'p.sendMessage(n.prefix + arr[idx % arr.length].replace("{p}", name ?? "?"));';
+        return script.includes(site.entry) && script.includes(original) &&
+            btaSingleSlotNodes(ast, site).length === 2 * site.keys.length ? site.keys.map(row => row.slice(1)) : [];
+    };
 
     function btaSingleSlotSite(script, dictionary, ast, site, hud, missions) {
         if (site.narrator) return !!script?.includes(site.entry) && [...script.matchAll(btaNarratorLine)].length === 1;

@@ -99,8 +99,7 @@ export function control(p) { p.sendMessage("Commentary settings"); }
     ] });
     const author = (table, type, index, name) => table.prefix + table[type][index].replace('{p}', name);
     const translation = (index, slot) => `解说 ${index} ${slot}！`;
-    const sparseKey = variants.at(-1).key;
-    const zhLang = sparse => section + variants.map(({ key }, i) => sparse && key === sparseKey ? '' :
+    const zhLang = missingKey => section + variants.map(({ key }, i) => key === missingKey ? '' :
         `${key}=${translation(i, i % 2 ? '%1$s' : '{p}')}\n`).join('');
     const empty = harness(await convert([]));
     assert.deepEqual(empty('handball', 1, 'Banco'), [
@@ -108,12 +107,15 @@ export function control(p) { p.sendMessage("Commentary settings"); }
         ['default', author(es, 'handball', 1, 'Banco')],
         ['es', author(es, 'handball', 1, 'Banco')],
     ]);
-    for (const [bilingual, sparse] of [[true, false], [false, false], [true, true]]) {
-        let feedback = [[zhPath, zhLang(sparse)], ...(bilingual ? [[enPath, enLang]] : [])];
+    const modes = [
+        [true, null], [false, null], [true, 'script.i18n.str_269'], [false, 'script.i18n.str_261'],
+    ];
+    for (const [bilingual, missingKey] of modes) {
+        let feedback = [[zhPath, zhLang(missingKey)], ...(bilingual ? [[enPath, enLang]] : [])];
         for (let round = 0; round < 3; round++) {
             const files = await convert(feedback), run = harness(files);
             for (const [i, { type, index, key }] of variants.entries()) {
-                const missing = sparse && key === sparseKey;
+                const missing = key === missingKey;
                 const value = NS.parseLang(files.get(zhPath)).get(key);
                 if (!missing) assert.equal(value, translation(i, '%1$s'));
                 assert.deepEqual(run(type, index, 'Banco'), [

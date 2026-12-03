@@ -317,16 +317,11 @@
             log(msg, 'warn');
             ctx.warn(msg);
         }
-        // Pin only the BTA transfer fields when a partial history cannot establish their order.
+        // Pin verified BTA display fields when a partial history cannot establish their order.
         // Keep the regular series ordinals so surrounding fields still use the alignment plan.
         if (opt.injectRuntime) for (const bp of packs.filter(pk => pk.type === 'BP' &&
             pk.manifest?.header?.version?.join?.('.') === '2.7.0')) {
-            const folder = (bp.root ? bp.root + '/' : '') + 'scripts/bta/';
-            const bank = folder + 'bank.js', file = folder + 'i18n.js';
-            const dictionary = scriptInfos.get(file)?.ast;
-            if (!dictionary || !scriptInfos.get(bank)?.ast) continue;
-            const fields = NS.btaTransferFields(await fs.readText(bank), dictionary);
-            if (!fields.length) continue;
+            const folder = (bp.root ? bp.root + '/' : '') + 'scripts/';
             const resources = packs.filter(pk => pk.type === 'RP');
             const deps = bp.manifest.dependencies || [];
             const paired = resources.filter(pk => deps.some(dep => dep.uuid && dep.uuid === pk.manifest.header?.uuid));
@@ -337,14 +332,38 @@
             const marker = zh?.raw.indexOf(MARK) ?? -1;
             if (marker < 0) continue;
             const historical = parseLang(zh.raw.slice(marker));
-            const normalize = value => NS.numberedValue(value, 'bta-daily');
-            const translated = fields.filter(([key, source]) => historical.get(key)?.trim() &&
-                normalize(historical.get(key)) !== normalize(source));
-            if (!translated.length || translated.length === fields.length) continue;
-            if (fields.some(([key]) => authorKeys.has(key) || [...packLangs].some(([root, tables]) =>
-                root !== rp.root && [...tables.values()].some(({ map }) => map.has(key))))) continue;
-            ctx.btaTransferKeys = new Map(fields.map(([key, source]) => [key, { file, source }]));
-            for (const [key] of fields) ctx.used.add(key);
+            const reserve = (file, fields) => {
+                if (fields.some(([key]) => authorKeys.has(key) || [...packLangs].some(([root, tables]) =>
+                    root !== rp.root && [...tables.values()].some(({ map }) => map.has(key))))) return;
+                ctx.btaPinnedScriptKeys ??= new Map();
+                for (const [key, source] of fields) {
+                    ctx.btaPinnedScriptKeys.set(key, { file, source });
+                    ctx.used.add(key);
+                }
+            };
+            const bank = folder + 'bta/bank.js', bankDictionary = folder + 'bta/i18n.js';
+            if (scriptInfos.get(bank)?.ast && scriptInfos.get(bankDictionary)?.ast) {
+                const fields = NS.btaTransferFields(await fs.readText(bank), scriptInfos.get(bankDictionary).ast);
+                const normalize = value => NS.numberedValue(value, 'bta-daily');
+                const translated = fields.filter(([key, source]) => historical.get(key)?.trim() &&
+                    normalize(historical.get(key)) !== normalize(source));
+                if (translated.length && translated.length < fields.length) reserve(bankDictionary, fields);
+            }
+            const match = folder + 'ball/match.js', narrator = folder + 'ball/i18n.js';
+            if (scriptInfos.get(match)?.ast && scriptInfos.get(narrator)?.ast) {
+                const fields = NS.btaNarratorFields(await fs.readText(match), scriptInfos.get(narrator).ast);
+                const normalize = value => NS.numberedValue(value, 'bta-narrator');
+                // A missing row can make the next variant claim its neighbour's translation.
+                // Require the full author table and the other four translated historical slots.
+                const untranslated = fields.filter(([key, en, es]) => {
+                    const value = normalize(historical.get(key) || '');
+                    return !value || [normalize(en), normalize(es)].includes(value);
+                });
+                if (untranslated.length === 1 && fields.every(([key, en, es]) => {
+                    const value = languages.get('en_US')?.map.get(key);
+                    return !value || [normalize(en), normalize(es)].includes(normalize(value));
+                })) reserve(narrator, fields);
+            }
         }
         const dailySites = new Map(), dailyDictionaries = new Map();
         const walletSites = new Map(), walletDictionaries = new Map(), walletKeys = new Map(), walletRuntimes = new Map();
