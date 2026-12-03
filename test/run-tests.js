@@ -3269,6 +3269,13 @@ export function show(player, item) {
     } catch (error) {
         check(btaWallet, false, error.stack);
     }
+    const btaPacked = '#199 BTA6 钱包打包通知复用英西旧键并保留交易顺序';
+    try {
+        await require('./bta-wallet-packed-regressions.js').checkBtaWalletPacked();
+        check(btaPacked, true);
+    } catch (error) {
+        check(btaPacked, false, error.stack);
+    }
     const btaOnDuty = '#199 BTA6 值班动作栏复用职业键并保留 HUD 选择';
     try {
         await require('./bta-on-duty-regressions.js').checkBtaOnDuty();

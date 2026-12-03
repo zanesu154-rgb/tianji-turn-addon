@@ -1465,6 +1465,8 @@
                     const [mission, display] = NS.patchBtaEscort(pending.get(file), pending.get(hud), site, routes);
                     pending.set(file, mission);
                     pending.set(hud, display);
+                } else if (site.chat) {
+                    pending.set(file, NS.patchBtaPackedNotice(pending.get(file), site, routes));
                 } else pending.set(file, NS.patchBtaAmountSubtitle(pending.get(file), site, routes));
             }
             for (const [file, { hud, sites }] of countdowns) {

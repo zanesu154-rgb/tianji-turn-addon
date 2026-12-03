@@ -5357,6 +5357,15 @@ function __lfmcBtaCombatLine(text) {
             ],
         },
         {
+            file: 'bank.js', entry: 'export async function walletMenu(p) {', field: 'wallet.packed',
+            langImport: '__lfmcBtaPackedLang',
+            chat: 'if (o === "pack") { const v = packAll(p); sound(p, "sando.coin"); send(p, t(p, "wallet.packed", fmt(v))); }',
+            keys: [
+                ['en', 'script.i18n.str_508', '§aPacked {0}.'],
+                ['es', 'script.i18n.str_1430', '§aAgrupaste {0}.'],
+            ],
+        },
+        {
             file: 'missions.js', entry: 'obj: (p, m) => t(p, "mis.escort", m.data.dest.name)',
             field: 'mis.escort', langImport: '__lfmcBtaEscortLang', escort: true,
             keys: [
@@ -5405,7 +5414,7 @@ function __lfmcBtaCombatLine(text) {
                 ((unique(missions, btaMissionRow) && hud?.includes(btaEscortTag)) ||
                     (unique(missions, btaEscortProvider) && btaEscortCapture.test(hud || '')));
         }
-        const anchor = site.escort ? btaEscortProvider : site.title;
+        const anchor = site.escort ? btaEscortProvider : site.chat ?? site.title;
         return script.includes(anchor) && script.indexOf(anchor) === script.lastIndexOf(anchor) &&
             (!site.langImport || !script.includes(site.langImport)) && (!site.escort || btaEscortCapture.test(hud || ''));
     }
@@ -5509,12 +5518,29 @@ ${btaReadLocale}
         return langImport + script.replace(site.title, () => site.title.replace(`t(p, ${field}, ${site.amount})`, () => subtitle));
     }
 
+    function patchBtaPackedNotice(script, site, routes) {
+        const sendSite = 'send(p, t(p, "wallet.packed", fmt(v)));';
+        const notice = `const amount = fmt(v);
+        const route = (${JSON.stringify(routes)})[${site.langImport}(p)];
+${btaReadLocale}
+        if (route && (locale ? route.locales.includes(locale) : route.legacy)) {
+          try { if (valid(p)) p.sendMessage({ rawtext: [
+            { text: __lfmcBtaPackedPrefix },
+            { translate: route.key, with: [amount] },
+          ] }); } catch { }
+        } else send(p, t(p, "wallet.packed", amount));`;
+        return `import { getLang as ${site.langImport} } from "./i18n.js";\n` +
+            'import { PREFIX as __lfmcBtaPackedPrefix } from "./core.js";\n' +
+            script.replace(site.chat, () => site.chat.replace(sendSite, () => notice));
+    }
+
     NS.btaSingleSlotSites = btaSingleSlotSites;
     NS.btaSingleSlotSite = btaSingleSlotSite;
     NS.patchBtaEscort = patchBtaEscort;
     NS.patchBtaCountdownObjective = patchBtaCountdownObjective;
     NS.patchBtaCountdowns = patchBtaCountdowns;
     NS.patchBtaAmountSubtitle = patchBtaAmountSubtitle;
+    NS.patchBtaPackedNotice = patchBtaPackedNotice;
     NS.btaMapWelcomeSources = btaMapWelcomeSources;
     NS.patchBtaMapWelcome = patchBtaMapWelcome;
     NS.patchBtaLockedLabel = patchBtaLockedLabel;
