@@ -2998,8 +2998,9 @@
         const btaTemplateNodes = new Map(btaTemplates.map(rule => [
             rule.node, rule.dailyLocale || rule.reputationId ? 'bta-daily' : rule.hiredLocale || rule.walletLocale || rule.dutyLocale || rule.wantedLocale ? 'bta-hired' : true,
         ]));
-        const singleSlotNodes = new Set(injectRuntime ? (opts.btaSingleSlotSites || []).flatMap(site =>
-            btaSingleSlotNodes(ast, site, file === site.sharedDictionary || file.endsWith('/' + site.sharedDictionary))) : []);
+        const singleSlotNodes = new Map(injectRuntime ? (opts.btaSingleSlotSites || []).flatMap(site =>
+            btaSingleSlotNodes(ast, site, file === site.sharedDictionary || file.endsWith('/' + site.sharedDictionary))
+                .map(node => [node, site.numbered || true])) : []);
         const btaRoleNodes = new Map(btaTemplates.flatMap(rule => (rule.jobs || [])
             .filter(role => role.canOwnKey).concat(rule.reasons || []).map(role => [role.node, role])));
         const btaKeys = new Map();
@@ -4042,7 +4043,7 @@
                 const shopOwner = shopName && shopOwners.get(shopName.label).size === 1 && !ctx.dedupe.has('script\u0000' + t);
                 const role = !ctx.dedupe.has('script\u0000' + t) && btaRoleNodes.get(sourceNode);
                 const ownName = !ctx.dedupe.has('script\u0000' + t) && (factionNodes.has(sourceNode) || gangNodes.has(sourceNode));
-                const slotStyle = numbered || singleSlotNodes.has(sourceNode);
+                const slotStyle = numbered || singleSlotNodes.get(sourceNode);
                 const k = ctx.alloc(keyBase('str'), t, slotStyle ? { ...meta('str'), numbered: slotStyle } : meta('str'));
                 if (numbered === true) btaKeys.set(sourceNode, k);
                 if (typeof numbered === 'string' && (k === keyBase('str') || k.startsWith(keyBase('str') + '_')) &&
@@ -5385,6 +5386,24 @@ function __lfmcBtaCombatLine(text) {
             ],
         },
         {
+            file: 'bank.js', entry: 'async function transferMenu(p) {', field: 'bank.sent',
+            langImport: '__lfmcBtaTransferLang', numbered: 'bta-daily', chatName: 'to.name',
+            chat: 'if (res === "ok") { sound(p, "sando.coin"); send(p, t(p, "bank.sent", fmt(v), to.name));',
+            keys: [
+                ['en', 'script.i18n.str_501', '§aSent {0} to {1}.'],
+                ['es', 'script.i18n.str_1423', '§aEnviaste {0} a {1}.'],
+            ],
+        },
+        {
+            file: 'bank.js', entry: 'async function transferMenu(p) {', field: 'bank.received',
+            langImport: '__lfmcBtaTransferLang', numbered: 'bta-daily', chatName: 'p.name', chatPlayer: 'to',
+            chat: 'send(to, t(to, "bank.received", fmt(v), p.name)); sound(to, "sando.coin"); }',
+            keys: [
+                ['en', 'script.i18n.str_502', '§aYou received {0} from {1}.'],
+                ['es', 'script.i18n.str_1424', '§aRecibiste {0} de {1}.'],
+            ],
+        },
+        {
             file: 'bank.js', entry: 'async function askAmount(p, title, max) {', field: 'all_amount',
             langImport: '__lfmcBtaBankAmountLang', sharedDictionary: 'scripts/casino/lang.js',
             dropdown: /(\[)[\w$]+\.M\(t\(p, "all_amount", fmt\(max\)\)\)(?=, \.\.\.presets\.map\(fmt\)\], \{ defaultValueIndex: 0 \}\))/g,
@@ -5430,14 +5449,14 @@ function __lfmcBtaCombatLine(text) {
     }
 
     function btaSingleSlotDictionary(dict, ast, site, shared = false) {
-        return !!dict && !!ast && btaSingleSlotNodes(ast, site, shared).length === 2 &&
+        return !!dict && !!ast && btaSingleSlotNodes(ast, site, shared).length === site.keys.length &&
             site.keys.every(([, key, source]) => dict.includes(JSON.stringify([source, key])));
     }
 
     const btaEscortRouteMarker = '/* LFMC escort routes */ {}';
 
     function btaSingleSlotSite(script, dictionary, ast, site, hud, missions) {
-        if (!script?.includes(site.entry) || !btaSingleSlotDictionary(dictionary, ast, site)) return false;
+        if (!script?.includes(site.entry) || (!site.chatName && !btaSingleSlotDictionary(dictionary, ast, site))) return false;
         if (site.dropdown) return !script.includes(site.langImport) && [...script.matchAll(site.dropdown)].length === 1;
         if (site.escort && script.includes(btaEscortRouteMarker)) return true;
         if (site.countdown) {
@@ -5553,20 +5572,24 @@ ${btaReadLocale}
 
     function patchBtaAmountNotice(script, site, routes) {
         const field = JSON.stringify(site.field);
-        const sendSite = `send(p, t(p, ${field}, fmt(v)));`;
+        const player = site.chatPlayer || 'p';
+        const name = site.chatName ? ', ' + site.chatName : '';
+        const sendSite = `send(${player}, t(${player}, ${field}, fmt(v)${name}));`;
         const prefix = site.langImport.replace(/Lang$/, 'Prefix');
+        const parameters = site.chatName ? `{ rawtext: [{ text: amount }, { text: ${site.chatName} }] }` : '[amount]';
         const notice = `const amount = fmt(v);
-        const route = (${JSON.stringify(routes)})[${site.langImport}(p)];
-${btaReadLocale}
+        const route = (${JSON.stringify(routes)})[${site.langImport}(${player})];
+${btaReadLocale.replace('p.clientSystemInfo', player + '.clientSystemInfo')}
         if (route && (locale ? route.locales.includes(locale) : route.legacy)) {
-          try { if (valid(p)) p.sendMessage({ rawtext: [
+          try { if (valid(${player})) ${player}.sendMessage({ rawtext: [
             { text: ${prefix} },
-            { translate: route.key, with: [amount] },
+            { translate: route.key, with: ${parameters} },
           ] }); } catch { }
-        } else send(p, t(p, ${field}, amount));`;
+        } else send(${player}, t(${player}, ${field}, amount${name}));`;
         const imports = `import { getLang as ${site.langImport} } from "./i18n.js";\n` +
             `import { PREFIX as ${prefix} } from "./core.js";\n`;
-        return (script.startsWith(imports) ? '' : imports) + script.replace(site.chat, () => site.chat.replace(sendSite, () => notice));
+        return (script.startsWith(imports) ? '' : imports) + script.replace(site.chat, () =>
+            site.chat.replace(sendSite, () => site.chatName ? `{ ${notice} }` : notice));
     }
 
     function patchBtaBankAmount(script, site, routes) {
@@ -5635,6 +5658,13 @@ ${btaReadLocale}
     }
 
     NS.btaSingleSlotSites = btaSingleSlotSites;
+    NS.btaTransferFields = (bank, dictionary) => {
+        const sites = btaSingleSlotSites.filter(site => site.chatName);
+        if (!dictionary || !sites.every(site => bank.includes(site.entry) &&
+            bank.includes(site.chat) && bank.indexOf(site.chat) === bank.lastIndexOf(site.chat) &&
+            btaSingleSlotNodes(dictionary, site).length === site.keys.length)) return [];
+        return sites.flatMap(site => site.keys.map(([, key, source]) => [key, source]));
+    };
     NS.btaSingleSlotSite = btaSingleSlotSite;
     NS.btaSingleSlotDictionary = btaSingleSlotDictionary;
     NS.btaSharedSlotDictionaries = (dictionary, shared, site) =>

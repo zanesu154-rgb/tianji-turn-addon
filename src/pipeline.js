@@ -317,6 +317,35 @@
             log(msg, 'warn');
             ctx.warn(msg);
         }
+        // Pin only the BTA transfer fields when a partial history cannot establish their order.
+        // Keep the regular series ordinals so surrounding fields still use the alignment plan.
+        if (opt.injectRuntime) for (const bp of packs.filter(pk => pk.type === 'BP' &&
+            pk.manifest?.header?.version?.join?.('.') === '2.7.0')) {
+            const folder = (bp.root ? bp.root + '/' : '') + 'scripts/bta/';
+            const bank = folder + 'bank.js', file = folder + 'i18n.js';
+            const dictionary = scriptInfos.get(file)?.ast;
+            if (!dictionary || !scriptInfos.get(bank)?.ast) continue;
+            const fields = NS.btaTransferFields(await fs.readText(bank), dictionary);
+            if (!fields.length) continue;
+            const resources = packs.filter(pk => pk.type === 'RP');
+            const deps = bp.manifest.dependencies || [];
+            const paired = resources.filter(pk => deps.some(dep => dep.uuid && dep.uuid === pk.manifest.header?.uuid));
+            const rp = paired.length === 1 ? paired[0] :
+                !paired.length && resources.length === 1 && packs.filter(pk => pk.type === 'BP').length === 1 ? resources[0] : null;
+            const languages = rp && packLangs.get(rp.root);
+            const zh = languages?.get('zh_CN');
+            const marker = zh?.raw.indexOf(MARK) ?? -1;
+            if (marker < 0) continue;
+            const historical = parseLang(zh.raw.slice(marker));
+            const normalize = value => NS.numberedValue(value, 'bta-daily');
+            const translated = fields.filter(([key, source]) => historical.get(key)?.trim() &&
+                normalize(historical.get(key)) !== normalize(source));
+            if (!translated.length || translated.length === fields.length) continue;
+            if (fields.some(([key]) => authorKeys.has(key) || [...packLangs].some(([root, tables]) =>
+                root !== rp.root && [...tables.values()].some(({ map }) => map.has(key))))) continue;
+            ctx.btaTransferKeys = new Map(fields.map(([key, source]) => [key, { file, source }]));
+            for (const [key] of fields) ctx.used.add(key);
+        }
         const dailySites = new Map(), dailyDictionaries = new Map();
         const walletSites = new Map(), walletDictionaries = new Map(), walletKeys = new Map(), walletRuntimes = new Map();
         const reputationSites = new Map(), reputationDictionaries = new Map(), reputationBod = new Set();
@@ -1052,7 +1081,6 @@
             welcomeByRp.set(resource.root, { file, patched, groups, aliases });
         }
         const singleSlotSitesByRp = new Map(), bankHistoryByRp = new Map();
-        const slotTemplate = value => NS.numberedValue(value, true);
         for (const [bp, resource] of pairOf) {
             const pack = packs.find(pk => pk.root === bp);
             if (pack?.manifest?.header?.version?.join?.('.') !== '2.7.0') continue;
@@ -1075,9 +1103,14 @@
                     site, pending.get(hud), pending.get(missions))) continue;
                 const shared = site.sharedDictionary && (bp ? `${bp}/${site.sharedDictionary}` : site.sharedDictionary);
                 if (shared && !NS.btaSingleSlotDictionary(pending.get(shared), scriptInfos.get(shared)?.ast, site, true)) continue;
+                const style = site.numbered || true;
+                const slotTemplate = value => NS.numberedValue(value, style);
+                const slots = site.numbered ? ['%1$s', '%2$s'] : ['%1$s'];
                 const originals = new Set(site.keys.map(([, , source]) => slotTemplate(source)));
                 const templates = [];
                 for (const [lang, key, source] of site.keys) {
+                    if (site.chatName && !NS.btaSingleSlotDictionary(pending.get(dictionary), scriptInfos.get(dictionary)?.ast,
+                        { field: site.field, keys: [[lang, key, source]] })) continue;
                     const owners = ctx.keyFiles.get(key);
                     if (owners?.size !== (shared ? 2 : 1) || !owners.has(dictionary) || (shared && !owners.has(shared))) continue;
                     const translations = new Map();
@@ -1085,12 +1118,14 @@
                         const value = entry.map.get(key);
                         if (!value) continue;
                         const normalized = slotTemplate(value);
-                        if (!originals.has(normalized) && normalized.split('%1$s').length === 2 &&
-                            !/%|\{\d+\}/.test(normalized.replace('%1$s', ''))) translations.set(locale, normalized);
+                        if (!originals.has(normalized) && slots.every(slot => normalized.split(slot).length === 2) &&
+                            !/%|\{\d+\}/.test(slots.reduce((rest, slot) => rest.replace(slot, ''), normalized))) {
+                            translations.set(locale, normalized);
+                        }
                     }
                     if (!translations.size) continue;
                     templates.push({ lang, key, source: slotTemplate(source), translations });
-                    ctx.numberedScriptKeys.set(key, true);
+                    ctx.numberedScriptKeys.set(key, style);
                 }
                 if (!templates.length) continue;
                 if (!singleSlotSitesByRp.has(resource.root)) singleSlotSitesByRp.set(resource.root, []);
