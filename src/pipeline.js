@@ -1055,8 +1055,10 @@
             if (!input) continue;
             for (const site of NS.btaSingleSlotSites) {
                 const file = folder + site.file;
-                const hud = site.escort || site.protect ? folder + 'hud.js' : null;
-                if (!NS.btaSingleSlotSite(pending.get(file), pending.get(dictionary), scriptInfos.get(dictionary)?.ast, site, pending.get(hud))) continue;
+                const hud = site.escort || site.countdown ? folder + 'hud.js' : null;
+                const missions = site.countdown ? folder + 'missions.js' : null;
+                if (!NS.btaSingleSlotSite(pending.get(file), pending.get(dictionary), scriptInfos.get(dictionary)?.ast,
+                    site, pending.get(hud), pending.get(missions))) continue;
                 const originals = new Set(site.keys.map(([, , source]) => slotTemplate(source)));
                 const templates = [];
                 for (const [lang, key, source] of site.keys) {
@@ -1076,7 +1078,7 @@
                 }
                 if (!templates.length) continue;
                 if (!singleSlotSitesByRp.has(resource.root)) singleSlotSitesByRp.set(resource.root, []);
-                singleSlotSitesByRp.get(resource.root).push({ file, site, templates, hud });
+                singleSlotSitesByRp.get(resource.root).push({ file, site, templates, hud, missions });
             }
         }
         const walletByRp = new Map(), walletAliasesByRp = new Map();
@@ -1443,7 +1445,8 @@
                 const path = entry?.path ?? (pk.root ? pk.root + '/' : '') + `texts/${locale}.lang`;
                 return [locale, parseLang(pending.get(path) ?? entry?.raw ?? '')];
             });
-            for (const { file, site, templates, hud } of sites) {
+            const countdowns = new Map();
+            for (const { file, site, templates, hud, missions } of sites) {
                 const routes = {};
                 for (const { lang, key, source, translations } of templates) {
                     const localized = ([locale, table]) => translations.has(locale) && translations.get(locale) === table.get(key);
@@ -1454,12 +1457,20 @@
                     routes[lang] = { key, locales, legacy };
                 }
                 if (!Object.keys(routes).length) continue;
-                if (hud) {
-                    const patch = site.protect ? NS.patchBtaProtect : NS.patchBtaEscort;
-                    const [mission, display] = patch(pending.get(file), pending.get(hud), site, routes);
+                if (missions) {
+                    pending.set(file, NS.patchBtaCountdownObjective(pending.get(file), site));
+                    if (!countdowns.has(missions)) countdowns.set(missions, { hud, sites: [] });
+                    countdowns.get(missions).sites.push([site, routes]);
+                } else if (hud) {
+                    const [mission, display] = NS.patchBtaEscort(pending.get(file), pending.get(hud), site, routes);
                     pending.set(file, mission);
                     pending.set(hud, display);
                 } else pending.set(file, NS.patchBtaAmountSubtitle(pending.get(file), site, routes));
+            }
+            for (const [file, { hud, sites }] of countdowns) {
+                const [mission, display] = NS.patchBtaCountdowns(pending.get(file), pending.get(hud), sites);
+                pending.set(file, mission);
+                pending.set(hud, display);
             }
         };
         const existingUntranslated = new Map();   // 键 → { value, file, langs }

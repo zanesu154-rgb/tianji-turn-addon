@@ -5336,6 +5336,8 @@ function __lfmcBtaCombatLine(text) {
     const btaMissionObjective = btaEscortProvider.split('\n', 1)[0];
     const btaMissionRow = '  const row = { text: s, prio: 3 };';
     const btaProtectSeconds = 'Math.max(0, Math.ceil((1800 - (now() - m.start)) / 20))';
+    const btaGuardSeconds = 'Math.max(0, Math.ceil((3500 - (now() - m.start)) / 20))';
+    const btaCountdownLang = '__lfmcBtaCountdownLang';
     const btaSingleSlotSites = [
         {
             file: 'index.js', entry: 'on("playerRespawned", (p) => {', field: 'death.fee', amount: 'fmt(paid)',
@@ -5364,10 +5366,18 @@ function __lfmcBtaCombatLine(text) {
         },
         {
             file: 'missions.js', entry: `obj: (p, m) => t(p, "mis.protect", ${btaProtectSeconds})`,
-            field: 'mis.protect', langImport: '__lfmcBtaProtectLang', protect: true,
+            field: 'mis.protect', countdown: 'protect', seconds: btaProtectSeconds,
             keys: [
                 ['en', 'script.i18n.str_632', 'Protect the VIP ({0}s)'],
                 ['es', 'script.i18n.str_1553', 'Protege al VIP ({0}s)'],
+            ],
+        },
+        {
+            file: 'jobs.js', entry: `obj: (p, m) => t(p, "job.guard", ${btaGuardSeconds})`,
+            field: 'job.guard', countdown: 'security', seconds: btaGuardSeconds,
+            keys: [
+                ['en', 'script.i18n.str_570', 'Guard the post ({0}s)'],
+                ['es', 'script.i18n.str_1492', 'Vigila el puesto ({0}s)'],
             ],
         },
     ];
@@ -5384,15 +5394,16 @@ function __lfmcBtaCombatLine(text) {
 
     const btaEscortRouteMarker = '/* LFMC escort routes */ {}';
 
-    function btaSingleSlotSite(script, dictionary, ast, site, hud) {
+    function btaSingleSlotSite(script, dictionary, ast, site, hud, missions) {
         if (!script?.includes(site.entry) || !dictionary || !ast || btaSingleSlotNodes(ast, site).length !== 2 ||
             !site.keys.every(([, key, source]) => dictionary.includes(JSON.stringify([source, key])))) return false;
         if (site.escort && script.includes(btaEscortRouteMarker)) return true;
-        if (site.protect) {
-            const unique = anchor => script.includes(anchor) && script.indexOf(anchor) === script.lastIndexOf(anchor);
-            return !script.includes(site.langImport) && unique(site.entry) && unique(btaMissionObjective) &&
-                ((unique(btaMissionRow) && hud?.includes(btaEscortTag)) ||
-                    (unique(btaEscortProvider) && btaEscortCapture.test(hud || '')));
+        if (site.countdown) {
+            const unique = (text, anchor) => text.includes(anchor) && text.indexOf(anchor) === text.lastIndexOf(anchor);
+            return missions && !missions.includes(btaCountdownLang) && unique(script, site.entry) &&
+                (site.countdown !== 'security' || script.includes('MISSIONS.security = {')) && unique(missions, btaMissionObjective) &&
+                ((unique(missions, btaMissionRow) && hud?.includes(btaEscortTag)) ||
+                    (unique(missions, btaEscortProvider) && btaEscortCapture.test(hud || '')));
         }
         const anchor = site.escort ? btaEscortProvider : site.title;
         return script.includes(anchor) && script.indexOf(anchor) === script.lastIndexOf(anchor) &&
@@ -5441,23 +5452,30 @@ ${btaReadLocale}
             script.replace(btaEscortProvider, () => provider), patchedHud];
     }
 
-    function patchBtaProtect(script, hud, site, routes) {
+    function patchBtaCountdownObjective(script, site) {
+        const objective = `obj: (p, m, capture) => {
+      const seconds = ${site.seconds};
+      capture?.(seconds);
+      return t(p, ${JSON.stringify(site.field)}, seconds);
+    }`;
+        return script.replace(site.entry, () => objective);
+    }
+
+    function patchBtaCountdowns(script, hud, countdowns) {
         if (script.includes(btaEscortProvider)) {
             const escort = btaSingleSlotSites.find(item => item.escort);
             [script, hud] = patchBtaEscort(script, hud, escort, {});
         }
-        const objective = `obj: (p, m, capture) => {
-      const seconds = ${btaProtectSeconds};
-      capture?.(seconds);
-      return t(p, "mis.protect", seconds);
-    }`;
-        const collect = `  let seconds;
-  let s = "§6► §f" + (m.def === MISSIONS.protect
+        const routes = countdowns.map(([site, route]) =>
+            `m.def === MISSIONS.${site.countdown} ? ${JSON.stringify(route)}`).join(' : ');
+        const collect = `  const countdown = ${routes} : null;
+  let seconds;
+  let s = "§6► §f" + (countdown
     ? m.def.obj(p, m, value => { seconds = value; }) : m.def.obj(p, m));`;
         // The existing mission display slot is shared by mutually exclusive objectives.
         const display = `${btaMissionRow}
   if (seconds !== undefined) {
-        const route = (${JSON.stringify(routes)})[${site.langImport}(p)];
+        const route = countdown[${btaCountdownLang}(p)];
 ${btaReadLocale}
         if (route && (locale ? route.locales.includes(locale) : route.legacy)) {
           row[${btaEscortTag}] = [
@@ -5469,8 +5487,8 @@ ${btaReadLocale}
         return row;
   }`;
         return [
-            `import { getLang as ${site.langImport} } from "./i18n.js";\n` +
-                script.replace(site.entry, () => objective).replace(btaMissionObjective, () => collect)
+            `import { getLang as ${btaCountdownLang} } from "./i18n.js";\n` +
+                script.replace(btaMissionObjective, () => collect)
                     .replace(btaMissionRow, () => display),
             hud,
         ];
@@ -5494,7 +5512,8 @@ ${btaReadLocale}
     NS.btaSingleSlotSites = btaSingleSlotSites;
     NS.btaSingleSlotSite = btaSingleSlotSite;
     NS.patchBtaEscort = patchBtaEscort;
-    NS.patchBtaProtect = patchBtaProtect;
+    NS.patchBtaCountdownObjective = patchBtaCountdownObjective;
+    NS.patchBtaCountdowns = patchBtaCountdowns;
     NS.patchBtaAmountSubtitle = patchBtaAmountSubtitle;
     NS.btaMapWelcomeSources = btaMapWelcomeSources;
     NS.patchBtaMapWelcome = patchBtaMapWelcome;
