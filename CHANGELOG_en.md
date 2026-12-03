@@ -4,7 +4,7 @@ Grouped by date; each day shows the last version of that day (the current versio
 
 [简体中文](CHANGELOG.md)
 
-## 2026.12.03-118 (2026-12-03)
+## 2026.12.03-119 (2026-12-03)
 
 ### Fixed
 
@@ -17,6 +17,7 @@ Grouped by date; each day shows the last version of that day (the current versio
 - BTA6 bank transfer notices use existing translations for each recipient and preserve the amount and the other player’s name.
 - BTA6 taxi zone entry notices show the translated travel hint for unrecognized place names and preserve existing place translations.
 - The BTA6 place rename notice uses the existing translation and preserves the saved name.
+- The BTA6 new place notice uses the existing translation and keeps the default name selected by the world language.
 
 ## 2026.12.02-109 (2026-12-02)
 

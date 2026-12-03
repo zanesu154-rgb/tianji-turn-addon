@@ -5404,6 +5404,15 @@ function __lfmcBtaCombatLine(text) {
             ],
         },
         {
+            file: 'places.js', entry: 'world.afterEvents.playerPlaceBlock.subscribe((ev) => {', field: 'place.added',
+            langImport: '__lfmcBtaPlaceAddedLang', chatValue: 'defName(id.slice(10))',
+            chat: '  const p = ev.player; send(p, t(p, "place.added", defName(id.slice(10))));\n  system.run(() => renameMenu(p, key(b)));',
+            keys: [
+                ['en', 'script.i18n.str_997', '§aNew place: {0}. Taxi, map, HUD and missions now know it.'],
+                ['es', 'script.i18n.str_1887', '§aNuevo lugar: {0}. El taxi, el mapa, la HUD y las misiones ya lo conocen.'],
+            ],
+        },
+        {
             file: 'places.js', entry: 'async function renameMenu(p, k) {', field: 'place.named',
             langImport: '__lfmcBtaPlaceNamedLang', chatValue: 'name',
             chat: 'if (x) { x.name = name; wset("bta:zones", list); send(p, t(p, "place.named", name)); }',
