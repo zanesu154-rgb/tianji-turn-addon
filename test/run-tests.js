@@ -3304,6 +3304,13 @@ export function show(player, item) {
     } catch (error) {
         check(btaBankTransfer, false, error.stack);
     }
+    const btaTaxiEntry = '#199 BTA6 出租车地点进入提示保留既有地名映射';
+    try {
+        require('./bta-taxi-entry-regressions.js').checkBtaTaxiEntry();
+        check(btaTaxiEntry, true);
+    } catch (error) {
+        check(btaTaxiEntry, false, error.stack);
+    }
     const btaOnDuty = '#199 BTA6 值班动作栏复用职业键并保留 HUD 选择';
     try {
         await require('./bta-on-duty-regressions.js').checkBtaOnDuty();

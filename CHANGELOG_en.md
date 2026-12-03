@@ -4,7 +4,7 @@ Grouped by date; each day shows the last version of that day (the current versio
 
 [简体中文](CHANGELOG.md)
 
-## 2026.12.03-116 (2026-12-03)
+## 2026.12.03-117 (2026-12-03)
 
 ### Fixed
 
@@ -15,6 +15,7 @@ Grouped by date; each day shows the last version of that day (the current versio
 - The BTA6 bank history uses existing transaction type translations and preserves dates, amounts, and notes.
 - BTA6 bank deposit and withdrawal notices use existing translations and preserve the requested amounts and notification order.
 - BTA6 bank transfer notices use existing translations for each recipient and preserve the amount and the other player’s name.
+- BTA6 taxi zone entry notices show the translated travel hint for unrecognized place names and preserve existing place translations.
 
 ## 2026.12.02-109 (2026-12-02)
 
