@@ -4,7 +4,7 @@ Grouped by date; each day shows the last version of that day (the current versio
 
 [简体中文](CHANGELOG.md)
 
-## 2026.12.03-113 (2026-12-03)
+## 2026.12.03-114 (2026-12-03)
 
 ### Fixed
 
@@ -12,6 +12,7 @@ Grouped by date; each day shows the last version of that day (the current versio
 - The BTA6 security post objective uses the existing countdown translation and preserves the original mission time limit and rewards.
 - The BTA6 wallet packing notice uses the existing translation and shows the total packed amount.
 - The BTA6 bank deposit and withdrawal dropdowns use the existing translation for “All” and preserve amounts and option order.
+- The BTA6 bank history uses existing transaction type translations and preserves dates, amounts, and notes.
 
 ## 2026.12.02-109 (2026-12-02)
 

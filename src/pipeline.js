@@ -1051,7 +1051,7 @@
                 notes.some(({ map, notes }) => map.has(key) && notes.get(key)?.tail !== welcomeAuto))) continue;
             welcomeByRp.set(resource.root, { file, patched, groups, aliases });
         }
-        const singleSlotSitesByRp = new Map();
+        const singleSlotSitesByRp = new Map(), bankHistoryByRp = new Map();
         const slotTemplate = value => NS.numberedValue(value, true);
         for (const [bp, resource] of pairOf) {
             const pack = packs.find(pk => pk.root === bp);
@@ -1060,6 +1060,13 @@
             const dictionary = folder + 'i18n.js';
             const input = packLangs.get(resource.root);
             if (!input) continue;
+            const bank = folder + 'bank.js';
+            const history = NS.btaBankHistoryLabels(pending.get(bank), pending.get(dictionary), scriptInfos.get(dictionary)?.ast)
+                .filter(({ key }) => ctx.keyFiles.get(key)?.size === 1 && ctx.keyFiles.get(key).has(dictionary));
+            if (history.length) {
+                if (!bankHistoryByRp.has(resource.root)) bankHistoryByRp.set(resource.root, []);
+                bankHistoryByRp.get(resource.root).push({ bank, history });
+            }
             for (const site of NS.btaSingleSlotSites) {
                 const file = folder + site.file;
                 const hud = site.escort || site.countdown ? folder + 'hud.js' : null;
@@ -1486,6 +1493,31 @@
                 pending.set(hud, display);
             }
         };
+        const writeBankHistory = (pk, languages) => {
+            const sites = bankHistoryByRp.get(pk.root);
+            if (!sites) return;
+            const input = packLangs.get(pk.root);
+            const tables = languages.map(locale => {
+                const entry = input.get(locale);
+                const path = entry?.path ?? (pk.root ? pk.root + '/' : '') + `texts/${locale}.lang`;
+                return [locale, parseLang(pending.get(path) ?? entry?.raw ?? '')];
+            });
+            for (const { bank, history } of sites) {
+                const routes = { en: [], es: [] };
+                for (const { lang, kind, key, source } of history) {
+                    const localized = ([locale, table]) => {
+                        const value = input.get(locale)?.map.get(key);
+                        return value?.trim() && value !== source && !/[\r\n]|\\n|~LINEBREAK~/.test(value) && value === table.get(key);
+                    };
+                    const locales = tables.filter(localized).map(([locale]) => locale.toLowerCase());
+                    if (!locales.length) continue;
+                    const legacy = languages.includes('en_US') &&
+                        tables.every(entry => localized(entry) || entry[1].get(key) === source);
+                    routes[lang].push([kind, { key, locales, legacy }]);
+                }
+                if (routes.en.length || routes.es.length) pending.set(bank, NS.patchBtaBankHistory(pending.get(bank), routes));
+            }
+        };
         const existingUntranslated = new Map();   // 键 → { value, file, langs }
         const writeLangs = (pk, entries, isRP) => {
             const numberedKeys = numberedByRp.get(pk.root);
@@ -1717,6 +1749,7 @@
                 writeCombatNames(pk, written);
                 writeWelcomeFrames(pk, written);
                 writeSingleSlotSites(pk, written);
+                writeBankHistory(pk, written);
             }
             if (written.length) await writeLanguagesJson(pk, written);
         }

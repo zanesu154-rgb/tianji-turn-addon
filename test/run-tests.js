@@ -3283,6 +3283,13 @@ export function show(player, item) {
     } catch (error) {
         check(btaBankAll, false, error.stack);
     }
+    const btaBankHistory = '#199 BTA6 银行交易记录只翻译类型标签';
+    try {
+        await require('./bta-bank-history-regressions.js').checkBtaBankHistory();
+        check(btaBankHistory, true);
+    } catch (error) {
+        check(btaBankHistory, false, error.stack);
+    }
     const btaOnDuty = '#199 BTA6 值班动作栏复用职业键并保留 HUD 选择';
     try {
         await require('./bta-on-duty-regressions.js').checkBtaOnDuty();
