@@ -5564,6 +5564,56 @@ ${btaReadLocale}
             });
     }
 
+    const btaHistoryLine = '  const lines = h.slice(0, 20).map(([day, kind, amt, note]) => `§7D${day} §f${t(p, "hist." + kind)} §e${fmt(amt)} §8${note}`);';
+    const btaHistoryBody = /\.body\(([\w$]+)\.M\(lines\.join\("\\n"\) \|\| t\(p, "hist\.empty"\)\)\)/g;
+
+    function btaBankHistoryLabels(script, dictionary, ast) {
+        if (!script?.includes('async function historyMenu(p) {\n  const h = pget(p, "hist", []);\n' + btaHistoryLine) ||
+            script.indexOf(btaHistoryLine) !== script.lastIndexOf(btaHistoryLine) ||
+            [...script.matchAll(btaHistoryBody)].length !== 1 || !dictionary || !ast) return [];
+        const labels = [
+            ['en', 'dep', 494, 'Deposit', 'bank.deposit'],
+            ['en', 'wd', 495, 'Withdraw', 'bank.withdraw'],
+            ['en', 'out', 512, 'Out'],
+            ['en', 'buy', 513, 'Purchase'],
+            ['en', 'fee', 514, 'Fee'],
+            ['en', 'earn', 515, 'Earned'],
+            ['es', 'dep', 1434, 'Depósito'],
+            ['es', 'wd', 1435, 'Retiro'],
+            ['es', 'in', 1436, 'Entrada'],
+            ['es', 'out', 1437, 'Salida'],
+            ['es', 'buy', 1438, 'Compra'],
+            ['es', 'fee', 1439, 'Cargo'],
+            ['es', 'earn', 1440, 'Ganado'],
+        ];
+        return labels.flatMap(([lang, kind, id, source, sharedField]) => {
+            const key = 'script.i18n.str_' + id;
+            const ownsField = field => btaSingleSlotNodes(ast, { field, keys: [[lang, key, source]] }).length === 1;
+            return ownsField('hist.' + kind) && (!sharedField || ownsField(sharedField)) &&
+                dictionary.includes(JSON.stringify([source, key])) ? [{ lang, kind, key, source }] : [];
+        });
+    }
+
+    function patchBtaBankHistory(script, routes) {
+        const lines = `  const routes = new Map((${JSON.stringify(routes)})[__lfmcBtaHistoryLang(p)]);
+${btaReadLocale}
+  const lines = h.slice(0, 20).map(([day, kind, amt, note]) => {
+    const prefix = \`§7D\${day} §f\`;
+    const label = t(p, "hist." + kind);
+    const suffix = \` §e\${fmt(amt)} §8\${note}\`;
+    const route = routes.get(kind);
+    if (route && (locale ? route.locales.includes(locale) : route.legacy)) {
+      return [{ text: prefix }, { translate: route.key }, { text: suffix }];
+    }
+    return [{ text: prefix + label + suffix }];
+  });`;
+        return 'import { getLang as __lfmcBtaHistoryLang } from "./i18n.js";\n' +
+            script.replace(btaHistoryLine, () => lines).replace(btaHistoryBody, (_, runtime) =>
+                `.body(lines.some(line => line.length > 1)
+    ? { rawtext: lines.flatMap((line, index) => index ? [{ text: "\\n" }, ...line] : line) }
+    : ${runtime}.M(lines.map(([part]) => part.text).join("\\n") || t(p, "hist.empty")))`);
+    }
+
     NS.btaSingleSlotSites = btaSingleSlotSites;
     NS.btaSingleSlotSite = btaSingleSlotSite;
     NS.btaSingleSlotDictionary = btaSingleSlotDictionary;
@@ -5575,6 +5625,8 @@ ${btaReadLocale}
     NS.patchBtaAmountSubtitle = patchBtaAmountSubtitle;
     NS.patchBtaPackedNotice = patchBtaPackedNotice;
     NS.patchBtaBankAmount = patchBtaBankAmount;
+    NS.btaBankHistoryLabels = btaBankHistoryLabels;
+    NS.patchBtaBankHistory = patchBtaBankHistory;
     NS.btaMapWelcomeSources = btaMapWelcomeSources;
     NS.patchBtaMapWelcome = patchBtaMapWelcome;
     NS.patchBtaLockedLabel = patchBtaLockedLabel;
