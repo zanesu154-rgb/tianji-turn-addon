@@ -3000,7 +3000,7 @@
         ]));
         const singleSlotNodes = new Map(injectRuntime ? (opts.btaSingleSlotSites || []).flatMap(site =>
             btaSingleSlotNodes(ast, site, file === site.sharedDictionary || file.endsWith('/' + site.sharedDictionary))
-                .map(node => [node, site.numbered || true])) : []);
+                .map(node => [node, site.slotStyle || site.numbered || true])) : []);
         const btaRoleNodes = new Map(btaTemplates.flatMap(rule => (rule.jobs || [])
             .filter(role => role.canOwnKey).concat(rule.reasons || []).map(role => [role.node, role])));
         const btaKeys = new Map();
@@ -3872,8 +3872,9 @@
             // 字典条目按路径分配。普通句子仍用整个脚本做去重，这里不改那条路径。
             const authorEntry = sandoDictionary && sandoFormEntry(firstNode, sandoDictionary);
             const numbered = authorEntry && [...g.values()].some(nd => NS.numberedValue(nd.value, 'sando') !== nd.value) ? 'sando' : false;
+            const narratorSlot = singleSlotNodes.get(firstNode) === 'bta-narrator';
             const key = ctx.alloc(keyBase('str'), firstNode.value, g.entryId
-                ? { file, kind: 'script', scope: 'dict:' + file + '\0' + g.entryId, hint: 'str', numbered }
+                ? { file, kind: 'script', scope: 'dict:' + file + '\0' + g.entryId, hint: 'str', numbered: numbered || (narratorSlot && 'bta-narrator') }
                 : meta('str'));
             if (authorEntry) {
                 soldierEntries.push([authorEntry, key, [...g.values()].map(nd => nd.value)]);
@@ -5342,6 +5343,17 @@ function __lfmcBtaCombatLine(text) {
     const btaCountdownLang = '__lfmcBtaCountdownLang';
     const btaSingleSlotSites = [
         {
+            directory: 'ball', file: 'match.js', slotStyle: 'bta-narrator', narrator: true,
+            entry: 'export function comment(type, name, force = false) {',
+            keys: [
+                ['tackle:0', 'script.i18n.str_260', 'Great tackle by {p}!', '¡Gran entrada de {p}!'],
+                ['tackle:1', 'script.i18n.str_261', '{p} wins the ball back!', '¡{p} recupera el balón!'],
+                ['tackle:2', 'script.i18n.str_262', 'Clean tackle from {p}!', '¡Robo limpio de {p}!'],
+                ['handball:0', 'script.i18n.str_268', 'HANDBALL by {p}! The referee sees everything.', '¡MANO de {p}! El árbitro lo ve todo.'],
+                ['handball:1', 'script.i18n.str_269', '{p} handles it! Foul.', '¡{p} la toca con la mano! Falta.'],
+            ],
+        },
+        {
             file: 'index.js', entry: 'on("playerRespawned", (p) => {', field: 'death.fee', amount: 'fmt(paid)',
             title: 'title(p, "§4§lWASTED", paid ? t(p, "death.fee", fmt(paid)) : keep ? "" : t(p, "death.dropped"), 60);',
             keys: [
@@ -5457,6 +5469,21 @@ function __lfmcBtaCombatLine(text) {
     ];
 
     function btaSingleSlotNodes(ast, site, shared = false) {
+        if (site.narrator) {
+            const declaration = ast.body.flatMap(node => node.declaration?.declarations ?? [])
+                .find(node => node.id.name === 'NARR');
+            const property = (object, name) => object?.type === 'ObjectExpression' &&
+                object.properties.find(prop => propKey(prop) === name)?.value;
+            return site.keys.flatMap(([slot, , en, es]) => {
+                const [type, index] = slot.split(':');
+                const nodes = ['en', 'es'].map(lang => {
+                    const lines = property(property(declaration?.init, lang), type);
+                    const count = type === 'handball' ? 2 : 3;
+                    return lines?.type === 'ArrayExpression' && lines.elements.length === count ? lines.elements[index] : null;
+                });
+                return nodes[0]?.value === en && nodes[1]?.value === es ? nodes : [];
+            });
+        }
         const tables = ast.body.flatMap(node => node.type === 'VariableDeclaration' ? node.declarations : []);
         return site.keys.flatMap(([lang, , source]) => {
             const table = tables.find(node => node.id.name === (shared ? lang : lang.toUpperCase()))?.init;
@@ -5467,13 +5494,23 @@ function __lfmcBtaCombatLine(text) {
     }
 
     function btaSingleSlotDictionary(dict, ast, site, shared = false) {
+        if (site.narrator) return !!dict && !!ast && btaSingleSlotNodes(ast, site).length === 2 * site.keys.length &&
+            site.keys.every(([, key, en, es]) => [en, es].every(source => dict.includes(JSON.stringify([source, key]))));
         return !!dict && !!ast && btaSingleSlotNodes(ast, site, shared).length === site.keys.length &&
             site.keys.every(([, key, source]) => dict.includes(JSON.stringify([source, key])));
     }
 
     const btaEscortRouteMarker = '/* LFMC escort routes */ {}';
+    const btaNarratorLine = /    try \{ p\.sendMessage\(\w+_playerChat\(p, \(n\.prefix \+ arr\[idx % arr\.length\]\.replace\("\{p\}", name \?\? "\?"\)\)\)\); \} catch \{\}/g;
+    NS.btaNarratorFields = (script, ast) => {
+        const site = btaSingleSlotSites.find(site => site.narrator);
+        const original = 'p.sendMessage(n.prefix + arr[idx % arr.length].replace("{p}", name ?? "?"));';
+        return script.includes(site.entry) && script.includes(original) &&
+            btaSingleSlotNodes(ast, site).length === 2 * site.keys.length ? site.keys.map(row => row.slice(1)) : [];
+    };
 
     function btaSingleSlotSite(script, dictionary, ast, site, hud, missions) {
+        if (site.narrator) return !!script?.includes(site.entry) && [...script.matchAll(btaNarratorLine)].length === 1;
         if (!script?.includes(site.entry) ||
             (!site.chatName && !site.chatValue && !btaSingleSlotDictionary(dictionary, ast, site))) return false;
         if (site.dropdown) return !script.includes(site.langImport) && [...script.matchAll(site.dropdown)].length === 1;
@@ -5494,6 +5531,19 @@ function __lfmcBtaCombatLine(text) {
 
     const btaReadLocale = `        let locale = "";
         try { locale = String(p.clientSystemInfo?.locale || "").toLowerCase().replace(/-/g, "_"); } catch { }`;
+
+    NS.patchBtaNarrator = (script, routes) => script.replace(btaNarratorLine, (fallback) => `    const route = (${JSON.stringify(routes)})[type + ":" + (idx % arr.length)];
+${btaReadLocale}
+    const translated = route && (locale ? (route.locales.includes(locale) ? route.key : null)
+      : route.fallbackKeys[n === NARR.en ? "en" : "es"]);
+    if (translated) {
+      try { p.sendMessage({ rawtext: [
+        { text: n.prefix },
+        { translate: translated, with: { rawtext: [{ text: String(name ?? "?") }] } },
+      ] }); } catch {}
+    } else {
+${fallback}
+    }`);
 
     function patchBtaEscort(script, hud, site, routes, places = false) {
         if (routes && script.includes(btaEscortRouteMarker)) {

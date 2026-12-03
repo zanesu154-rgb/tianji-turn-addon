@@ -317,16 +317,11 @@
             log(msg, 'warn');
             ctx.warn(msg);
         }
-        // Pin only the BTA transfer fields when a partial history cannot establish their order.
+        // Pin verified BTA display fields when a partial history cannot establish their order.
         // Keep the regular series ordinals so surrounding fields still use the alignment plan.
         if (opt.injectRuntime) for (const bp of packs.filter(pk => pk.type === 'BP' &&
             pk.manifest?.header?.version?.join?.('.') === '2.7.0')) {
-            const folder = (bp.root ? bp.root + '/' : '') + 'scripts/bta/';
-            const bank = folder + 'bank.js', file = folder + 'i18n.js';
-            const dictionary = scriptInfos.get(file)?.ast;
-            if (!dictionary || !scriptInfos.get(bank)?.ast) continue;
-            const fields = NS.btaTransferFields(await fs.readText(bank), dictionary);
-            if (!fields.length) continue;
+            const folder = (bp.root ? bp.root + '/' : '') + 'scripts/';
             const resources = packs.filter(pk => pk.type === 'RP');
             const deps = bp.manifest.dependencies || [];
             const paired = resources.filter(pk => deps.some(dep => dep.uuid && dep.uuid === pk.manifest.header?.uuid));
@@ -337,14 +332,38 @@
             const marker = zh?.raw.indexOf(MARK) ?? -1;
             if (marker < 0) continue;
             const historical = parseLang(zh.raw.slice(marker));
-            const normalize = value => NS.numberedValue(value, 'bta-daily');
-            const translated = fields.filter(([key, source]) => historical.get(key)?.trim() &&
-                normalize(historical.get(key)) !== normalize(source));
-            if (!translated.length || translated.length === fields.length) continue;
-            if (fields.some(([key]) => authorKeys.has(key) || [...packLangs].some(([root, tables]) =>
-                root !== rp.root && [...tables.values()].some(({ map }) => map.has(key))))) continue;
-            ctx.btaTransferKeys = new Map(fields.map(([key, source]) => [key, { file, source }]));
-            for (const [key] of fields) ctx.used.add(key);
+            const reserve = (file, fields) => {
+                if (fields.some(([key]) => authorKeys.has(key) || [...packLangs].some(([root, tables]) =>
+                    root !== rp.root && [...tables.values()].some(({ map }) => map.has(key))))) return;
+                ctx.btaPinnedScriptKeys ??= new Map();
+                for (const [key, source] of fields) {
+                    ctx.btaPinnedScriptKeys.set(key, { file, source });
+                    ctx.used.add(key);
+                }
+            };
+            const bank = folder + 'bta/bank.js', bankDictionary = folder + 'bta/i18n.js';
+            if (scriptInfos.get(bank)?.ast && scriptInfos.get(bankDictionary)?.ast) {
+                const fields = NS.btaTransferFields(await fs.readText(bank), scriptInfos.get(bankDictionary).ast);
+                const normalize = value => NS.numberedValue(value, 'bta-daily');
+                const translated = fields.filter(([key, source]) => historical.get(key)?.trim() &&
+                    normalize(historical.get(key)) !== normalize(source));
+                if (translated.length && translated.length < fields.length) reserve(bankDictionary, fields);
+            }
+            const match = folder + 'ball/match.js', narrator = folder + 'ball/i18n.js';
+            if (scriptInfos.get(match)?.ast && scriptInfos.get(narrator)?.ast) {
+                const fields = NS.btaNarratorFields(await fs.readText(match), scriptInfos.get(narrator).ast);
+                const normalize = value => NS.numberedValue(value, 'bta-narrator');
+                // A missing row can make the next variant claim its neighbour's translation.
+                // Require the full author table and the other four translated historical slots.
+                const untranslated = fields.filter(([key, en, es]) => {
+                    const value = normalize(historical.get(key) || '');
+                    return !value || [normalize(en), normalize(es)].includes(value);
+                });
+                if (untranslated.length === 1 && fields.every(([key, en, es]) => {
+                    const value = languages.get('en_US')?.map.get(key);
+                    return !value || [normalize(en), normalize(es)].includes(normalize(value));
+                })) reserve(narrator, fields);
+            }
         }
         const dailySites = new Map(), dailyDictionaries = new Map();
         const walletSites = new Map(), walletDictionaries = new Map(), walletKeys = new Map(), walletRuntimes = new Map();
@@ -575,9 +594,10 @@
                     btaDailySite: dailySites.get(p), btaDailyDictionary: dailyDictionaries.has(p),
                     btaSingleSlotSites: pk.manifest?.header?.version?.join?.('.') === '2.7.0'
                         ? NS.btaSingleSlotSites.filter(site => {
-                            if (rel !== 'scripts/bta/i18n.js' && rel !== site.sharedDictionary) return false;
+                            const folder = 'scripts/' + (site.directory || 'bta') + '/';
+                            if (rel !== folder + 'i18n.js' && rel !== site.sharedDictionary) return false;
                             const root = pk.root ? pk.root + '/' : '';
-                            return scriptInfos.has(root + 'scripts/bta/' + site.file) &&
+                            return scriptInfos.has(root + folder + site.file) &&
                                 (!site.sharedDictionary || NS.btaSharedSlotDictionaries(
                                     scriptInfos.get(root + 'scripts/bta/i18n.js')?.ast,
                                     scriptInfos.get(root + site.sharedDictionary)?.ast, site));
@@ -1081,6 +1101,8 @@
             welcomeByRp.set(resource.root, { file, patched, groups, aliases });
         }
         const singleSlotSitesByRp = new Map(), bankHistoryByRp = new Map(), taxiEntryByRp = new Map();
+        const narratorAlias = (key, language) => `${key}.lfmc_narrator_${language}`;
+        const narratorAliasesByRp = new Map();
         for (const [bp, resource] of pairOf) {
             const pack = packs.find(pk => pk.root === bp);
             if (pack?.manifest?.header?.version?.join?.('.') !== '2.7.0') continue;
@@ -1103,21 +1125,25 @@
                 bankHistoryByRp.get(resource.root).push({ bank, history });
             }
             for (const site of NS.btaSingleSlotSites) {
-                const file = folder + site.file;
+                const siteFolder = site.directory ? folder.replace(/bta\/$/, site.directory + '/') : folder;
+                const file = siteFolder + site.file;
+                const dictionary = siteFolder + 'i18n.js';
                 const hud = site.escort || site.countdown ? folder + 'hud.js' : null;
                 const missions = site.countdown ? folder + 'missions.js' : null;
                 if (!NS.btaSingleSlotSite(pending.get(file), pending.get(dictionary), scriptInfos.get(dictionary)?.ast,
                     site, pending.get(hud), pending.get(missions))) continue;
                 const shared = site.sharedDictionary && (bp ? `${bp}/${site.sharedDictionary}` : site.sharedDictionary);
                 if (shared && !NS.btaSingleSlotDictionary(pending.get(shared), scriptInfos.get(shared)?.ast, site, true)) continue;
-                const style = site.numbered || true;
+                const style = site.slotStyle || site.numbered || true;
                 const slotTemplate = value => NS.numberedValue(value, style);
                 const slots = site.numbered ? ['%1$s', '%2$s'] : ['%1$s'];
-                const originals = new Set(site.keys.map(([, , source]) => slotTemplate(source)));
+                const originals = new Set(site.keys.flatMap(key => key.slice(2).map(slotTemplate)));
                 const templates = [];
-                for (const [lang, key, source] of site.keys) {
-                    if ((site.chatName || site.chatValue) && !NS.btaSingleSlotDictionary(pending.get(dictionary), scriptInfos.get(dictionary)?.ast,
-                        { field: site.field, keys: [[lang, key, source]] })) continue;
+                for (const variant of site.keys) {
+                    const [lang, key, source, alternate] = variant;
+                    if ((site.chatName || site.chatValue || site.narrator) &&
+                        !NS.btaSingleSlotDictionary(pending.get(dictionary), scriptInfos.get(dictionary)?.ast,
+                            { ...site, keys: [variant] })) continue;
                     const owners = ctx.keyFiles.get(key);
                     if (owners?.size !== (shared ? 2 : 1) || !owners.has(dictionary) || (shared && !owners.has(shared))) continue;
                     const translations = new Map();
@@ -1131,12 +1157,17 @@
                         }
                     }
                     if (!translations.size) continue;
-                    templates.push({ lang, key, source: slotTemplate(source), translations });
+                    templates.push({ lang, key, sources: [source, alternate].filter(Boolean).map(slotTemplate), translations });
                     ctx.numberedScriptKeys.set(key, style);
                 }
-                if (!templates.length) continue;
+                if (!templates.length && !site.narrator) continue;
                 if (!singleSlotSitesByRp.has(resource.root)) singleSlotSitesByRp.set(resource.root, []);
                 singleSlotSitesByRp.get(resource.root).push({ file, site, templates, hud, missions });
+                if (site.narrator) {
+                    if (!narratorAliasesByRp.has(resource.root)) narratorAliasesByRp.set(resource.root, new Set());
+                    const aliases = narratorAliasesByRp.get(resource.root);
+                    for (const [, key] of site.keys) for (const language of ['en', 'es']) aliases.add(narratorAlias(key, language));
+                }
             }
         }
         const walletByRp = new Map(), walletAliasesByRp = new Map();
@@ -1199,7 +1230,8 @@
                     if (!langs) continue;
                     let junk = junkByPack.get(pk.root);
                     for (const e of langs.values()) for (const k of e.map.keys()) {
-                        if (!cand.has(k) || used.has(k) || walletAliasesByRp.get(pk.root)?.has(k)) continue;
+                        if (!cand.has(k) || used.has(k) || walletAliasesByRp.get(pk.root)?.has(k) ||
+                            narratorAliasesByRp.get(pk.root)?.has(k)) continue;
                         if (!junk) { junk = new Set(); junkByPack.set(pk.root, junk); }
                         if (!junk.has(k)) { junk.add(k); n++; }
                     }
@@ -1494,6 +1526,43 @@
             }
             if (translated) pending.set(file, patched);
         };
+        const writeNarratorFallbacks = (file, aliases, templates, output) => {
+            const heading = `${MARK} BTA narrator fallback`;
+            const automatic = '\t# LFMC narrator fallback';
+            const files = output.map(({ locale, path, raw, table }) => ({
+                locale, path, raw, table, notes: NS.langNotes(raw, MARK), added: new Map(),
+            }));
+            const hasDefault = files.some(({ locale }) => locale === 'en_US');
+            const routes = {};
+            for (const { lang, key, sources, translations } of templates) {
+                const localized = files.filter(({ locale, table }) =>
+                    translations.has(locale) && translations.get(locale) === table.get(key));
+                if (!localized.length) continue;
+                const fallbackKeys = {};
+                if (hasDefault) for (const [i, language] of ['en', 'es'].entries()) {
+                    const alias = narratorAlias(key, language);
+                    if (authorKeys.has(alias) || ctx.entries.has(alias) || ctx.referenced.has(alias) ||
+                        files.some(({ table, notes }) => table.has(alias) && notes.get(alias)?.tail !== automatic)) continue;
+                    fallbackKeys[language] = alias;
+                    for (const row of files) {
+                        const value = localized.includes(row) ? row.table.get(key) : sources[i];
+                        row.added.set(alias, value);
+                    }
+                }
+                routes[lang] = { key, locales: localized.map(({ locale }) => locale.toLowerCase()), fallbackKeys };
+            }
+            for (const { path, raw, added } of files) {
+                const lines = raw.split('\n');
+                const kept = lines.filter(line => line.trim() !== heading &&
+                    !(line.trimEnd().endsWith(automatic) && aliases.has(line.split('=')[0].trim())));
+                if (!added.size && kept.length === lines.length) continue;
+                const rows = [...added].map(([key, value]) => `${key}=${value}${automatic}`);
+                const preserved = kept.join('\n');
+                pending.set(path, rows.length
+                    ? preserved.replace(/\s*$/, '\n') + `\n${heading}\n${rows.join('\n')}\n` : preserved);
+            }
+            if (Object.keys(routes).length) pending.set(file, NS.patchBtaNarrator(pending.get(file), routes));
+        };
         const writeSingleSlotSites = (pk, languages) => {
             const sites = singleSlotSitesByRp.get(pk.root);
             if (!sites) return;
@@ -1501,17 +1570,22 @@
             const output = languages.map(locale => {
                 const entry = input.get(locale);
                 const path = entry?.path ?? (pk.root ? pk.root + '/' : '') + `texts/${locale}.lang`;
-                return [locale, parseLang(pending.get(path) ?? entry?.raw ?? '')];
+                const raw = pending.get(path) ?? entry?.raw ?? '';
+                return { locale, path, raw, table: parseLang(raw) };
             });
             const countdowns = new Map();
             for (const { file, site, templates, hud, missions } of sites) {
+                if (site.narrator) {
+                    writeNarratorFallbacks(file, narratorAliasesByRp.get(pk.root), templates, output);
+                    continue;
+                }
                 const routes = {};
-                for (const { lang, key, source, translations } of templates) {
-                    const localized = ([locale, table]) => translations.has(locale) && translations.get(locale) === table.get(key);
-                    const locales = output.filter(localized).map(([locale]) => locale.toLowerCase());
+                for (const { lang, key, sources, translations } of templates) {
+                    const localized = ({ locale, table }) => translations.has(locale) && translations.get(locale) === table.get(key);
+                    const locales = output.filter(localized).map(({ locale }) => locale.toLowerCase());
                     if (!locales.length) continue;
-                    const legacy = output.some(([locale]) => locale === 'en_US') &&
-                        output.every(entry => localized(entry) || entry[1].get(key) === source);
+                    const legacy = output.some(({ locale }) => locale === 'en_US') &&
+                        output.every(entry => localized(entry) || sources.includes(entry.table.get(key)));
                     routes[lang] = { key, locales, legacy };
                 }
                 if (!Object.keys(routes).length) continue;

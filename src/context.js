@@ -28,6 +28,7 @@
 
     // Compare the author and exported slot forms only for explicitly tagged allocations.
     const numberedValue = (s, style) => {
+        if (style === 'bta-narrator') return s.replaceAll('{p}', '%1$s');
         if (style === 'sando') return s.replace(/%%|%([1-9][0-9]*)(?![0-9$])/g, (match, index) => index ? `%${index}$s` : match);
         if (style === 'bta-daily') return s.replace(/\{([01])\}/g, (_, index) => `%${Number(index) + 1}$s`);
         return s.replaceAll('{0}', '%1$s');
@@ -405,7 +406,7 @@
             }
             const seriesI = this._seriesIdx.get(base) || [];
             if (seriesI.length > 1 || (seriesI.length === 1 && this.keyLangs.size)) {
-                const reserved = this.btaTransferKeys;
+                const reserved = this.btaPinnedScriptKeys;
                 const owner = base === 'script.i18n.str' && reserved &&
                     [...reserved].find(([, binding]) => binding.file === file && binding.source === text);
                 const free = (k) => !reserved?.has(k) && !this.claimed.has(k) && !this.entries.has(k) && !this.referenced.has(k);

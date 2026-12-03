@@ -3325,6 +3325,13 @@ export function show(player, item) {
     } catch (error) {
         check(btaPlaceAdded, false, error.stack);
     }
+    const btaNarrator = '#199 BTA6 手球和断球解说按台词变体复用译文';
+    try {
+        await require('./bta-narrator-regressions.js').checkBtaNarrator();
+        check(btaNarrator, true);
+    } catch (error) {
+        check(btaNarrator, false, error.stack);
+    }
     const btaOnDuty = '#199 BTA6 值班动作栏复用职业键并保留 HUD 选择';
     try {
         await require('./bta-on-duty-regressions.js').checkBtaOnDuty();
