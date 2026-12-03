@@ -1116,7 +1116,7 @@
                 const originals = new Set(site.keys.map(([, , source]) => slotTemplate(source)));
                 const templates = [];
                 for (const [lang, key, source] of site.keys) {
-                    if (site.chatName && !NS.btaSingleSlotDictionary(pending.get(dictionary), scriptInfos.get(dictionary)?.ast,
+                    if ((site.chatName || site.chatValue) && !NS.btaSingleSlotDictionary(pending.get(dictionary), scriptInfos.get(dictionary)?.ast,
                         { field: site.field, keys: [[lang, key, source]] })) continue;
                     const owners = ctx.keyFiles.get(key);
                     if (owners?.size !== (shared ? 2 : 1) || !owners.has(dictionary) || (shared && !owners.has(shared))) continue;
@@ -1524,7 +1524,7 @@
                     pending.set(file, mission);
                     pending.set(hud, display);
                 } else if (site.chat) {
-                    pending.set(file, NS.patchBtaAmountNotice(pending.get(file), site, routes));
+                    pending.set(file, NS.patchBtaChatNotice(pending.get(file), site, routes));
                 } else if (site.dropdown) {
                     pending.set(file, NS.patchBtaBankAmount(pending.get(file), site, routes));
                 } else pending.set(file, NS.patchBtaAmountSubtitle(pending.get(file), site, routes));

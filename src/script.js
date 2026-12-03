@@ -5404,6 +5404,15 @@ function __lfmcBtaCombatLine(text) {
             ],
         },
         {
+            file: 'places.js', entry: 'async function renameMenu(p, k) {', field: 'place.named',
+            langImport: '__lfmcBtaPlaceNamedLang', chatValue: 'name',
+            chat: 'if (x) { x.name = name; wset("bta:zones", list); send(p, t(p, "place.named", name)); }',
+            keys: [
+                ['en', 'script.i18n.str_1002', '§aPlace named: {0}'],
+                ['es', 'script.i18n.str_1892', '§aLugar llamado: {0}'],
+            ],
+        },
+        {
             file: 'bank.js', entry: 'async function askAmount(p, title, max) {', field: 'all_amount',
             langImport: '__lfmcBtaBankAmountLang', sharedDictionary: 'scripts/casino/lang.js',
             dropdown: /(\[)[\w$]+\.M\(t\(p, "all_amount", fmt\(max\)\)\)(?=, \.\.\.presets\.map\(fmt\)\], \{ defaultValueIndex: 0 \}\))/g,
@@ -5456,7 +5465,8 @@ function __lfmcBtaCombatLine(text) {
     const btaEscortRouteMarker = '/* LFMC escort routes */ {}';
 
     function btaSingleSlotSite(script, dictionary, ast, site, hud, missions) {
-        if (!script?.includes(site.entry) || (!site.chatName && !btaSingleSlotDictionary(dictionary, ast, site))) return false;
+        if (!script?.includes(site.entry) ||
+            (!site.chatName && !site.chatValue && !btaSingleSlotDictionary(dictionary, ast, site))) return false;
         if (site.dropdown) return !script.includes(site.langImport) && [...script.matchAll(site.dropdown)].length === 1;
         if (site.escort && script.includes(btaEscortRouteMarker)) return true;
         if (site.countdown) {
@@ -5570,14 +5580,16 @@ ${btaReadLocale}
         return langImport + script.replace(site.title, () => site.title.replace(`t(p, ${field}, ${site.amount})`, () => subtitle));
     }
 
-    function patchBtaAmountNotice(script, site, routes) {
+    function patchBtaChatNotice(script, site, routes) {
         const field = JSON.stringify(site.field);
         const player = site.chatPlayer || 'p';
         const name = site.chatName ? ', ' + site.chatName : '';
-        const sendSite = `send(${player}, t(${player}, ${field}, fmt(v)${name}));`;
+        const sendSite = `send(${player}, t(${player}, ${field}, ${site.chatValue || 'fmt(v)'}${name}));`;
+        const value = site.chatValue || 'amount';
         const prefix = site.langImport.replace(/Lang$/, 'Prefix');
-        const parameters = site.chatName ? `{ rawtext: [{ text: amount }, { text: ${site.chatName} }] }` : '[amount]';
-        const notice = `const amount = fmt(v);
+        const parameters = site.chatValue ? `{ rawtext: [{ text: ${value} }] }` :
+            site.chatName ? `{ rawtext: [{ text: amount }, { text: ${site.chatName} }] }` : '[amount]';
+        const notice = `${site.chatValue ? '' : 'const amount = fmt(v);'}
         const route = (${JSON.stringify(routes)})[${site.langImport}(${player})];
 ${btaReadLocale.replace('p.clientSystemInfo', player + '.clientSystemInfo')}
         if (route && (locale ? route.locales.includes(locale) : route.legacy)) {
@@ -5585,7 +5597,7 @@ ${btaReadLocale.replace('p.clientSystemInfo', player + '.clientSystemInfo')}
             { text: ${prefix} },
             { translate: route.key, with: ${parameters} },
           ] }); } catch { }
-        } else send(${player}, t(${player}, ${field}, amount${name}));`;
+        } else send(${player}, t(${player}, ${field}, ${value}${name}));`;
         const imports = `import { getLang as ${site.langImport} } from "./i18n.js";\n` +
             `import { PREFIX as ${prefix} } from "./core.js";\n`;
         return (script.startsWith(imports) ? '' : imports) + script.replace(site.chat, () =>
@@ -5714,7 +5726,7 @@ ${btaReadLocale.replace(/^/gm, '    ')}
     NS.patchBtaCountdownObjective = patchBtaCountdownObjective;
     NS.patchBtaCountdowns = patchBtaCountdowns;
     NS.patchBtaAmountSubtitle = patchBtaAmountSubtitle;
-    NS.patchBtaAmountNotice = patchBtaAmountNotice;
+    NS.patchBtaChatNotice = patchBtaChatNotice;
     NS.patchBtaBankAmount = patchBtaBankAmount;
     NS.btaBankHistoryLabels = btaBankHistoryLabels;
     NS.patchBtaBankHistory = patchBtaBankHistory;

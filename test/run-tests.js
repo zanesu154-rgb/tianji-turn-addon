@@ -3311,6 +3311,13 @@ export function show(player, item) {
     } catch (error) {
         check(btaTaxiEntry, false, error.stack);
     }
+    const btaPlaceNamed = '#199 BTA6 地点改名通知按原样显示已保存名称';
+    try {
+        await require('./bta-place-named-regressions.js').checkBtaPlaceNamed();
+        check(btaPlaceNamed, true);
+    } catch (error) {
+        check(btaPlaceNamed, false, error.stack);
+    }
     const btaOnDuty = '#199 BTA6 值班动作栏复用职业键并保留 HUD 选择';
     try {
         await require('./bta-on-duty-regressions.js').checkBtaOnDuty();
