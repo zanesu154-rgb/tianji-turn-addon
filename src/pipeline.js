@@ -1055,7 +1055,7 @@
             if (!input) continue;
             for (const site of NS.btaSingleSlotSites) {
                 const file = folder + site.file;
-                const hud = site.escort ? folder + 'hud.js' : null;
+                const hud = site.escort || site.protect ? folder + 'hud.js' : null;
                 if (!NS.btaSingleSlotSite(pending.get(file), pending.get(dictionary), scriptInfos.get(dictionary)?.ast, site, pending.get(hud))) continue;
                 const originals = new Set(site.keys.map(([, , source]) => slotTemplate(source)));
                 const templates = [];
@@ -1455,7 +1455,8 @@
                 }
                 if (!Object.keys(routes).length) continue;
                 if (hud) {
-                    const [mission, display] = NS.patchBtaEscort(pending.get(file), pending.get(hud), site, routes);
+                    const patch = site.protect ? NS.patchBtaProtect : NS.patchBtaEscort;
+                    const [mission, display] = patch(pending.get(file), pending.get(hud), site, routes);
                     pending.set(file, mission);
                     pending.set(hud, display);
                 } else pending.set(file, NS.patchBtaAmountSubtitle(pending.get(file), site, routes));

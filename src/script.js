@@ -5333,6 +5333,9 @@ function __lfmcBtaCombatLine(text) {
         '  return { text: s, prio: 3 };',
     ].join('\n');
     const btaEscortTag = 'Symbol.for("lfmc.bta.mis.escort")';
+    const btaMissionObjective = btaEscortProvider.split('\n', 1)[0];
+    const btaMissionRow = '  const row = { text: s, prio: 3 };';
+    const btaProtectSeconds = 'Math.max(0, Math.ceil((1800 - (now() - m.start)) / 20))';
     const btaSingleSlotSites = [
         {
             file: 'index.js', entry: 'on("playerRespawned", (p) => {', field: 'death.fee', amount: 'fmt(paid)',
@@ -5359,6 +5362,14 @@ function __lfmcBtaCombatLine(text) {
                 ['es', 'script.i18n.str_1560', 'Escolta al VIP a {0}'],
             ],
         },
+        {
+            file: 'missions.js', entry: `obj: (p, m) => t(p, "mis.protect", ${btaProtectSeconds})`,
+            field: 'mis.protect', langImport: '__lfmcBtaProtectLang', protect: true,
+            keys: [
+                ['en', 'script.i18n.str_632', 'Protect the VIP ({0}s)'],
+                ['es', 'script.i18n.str_1553', 'Protege al VIP ({0}s)'],
+            ],
+        },
     ];
 
     function btaSingleSlotNodes(ast, site) {
@@ -5377,6 +5388,12 @@ function __lfmcBtaCombatLine(text) {
         if (!script?.includes(site.entry) || !dictionary || !ast || btaSingleSlotNodes(ast, site).length !== 2 ||
             !site.keys.every(([, key, source]) => dictionary.includes(JSON.stringify([source, key])))) return false;
         if (site.escort && script.includes(btaEscortRouteMarker)) return true;
+        if (site.protect) {
+            const unique = anchor => script.includes(anchor) && script.indexOf(anchor) === script.lastIndexOf(anchor);
+            return !script.includes(site.langImport) && unique(site.entry) && unique(btaMissionObjective) &&
+                ((unique(btaMissionRow) && hud?.includes(btaEscortTag)) ||
+                    (unique(btaEscortProvider) && btaEscortCapture.test(hud || '')));
+        }
         const anchor = site.escort ? btaEscortProvider : site.title;
         return script.includes(anchor) && script.indexOf(anchor) === script.lastIndexOf(anchor) &&
             (!site.langImport || !script.includes(site.langImport)) && (!site.escort || btaEscortCapture.test(hud || ''));
@@ -5424,6 +5441,41 @@ ${btaReadLocale}
             script.replace(btaEscortProvider, () => provider), patchedHud];
     }
 
+    function patchBtaProtect(script, hud, site, routes) {
+        if (script.includes(btaEscortProvider)) {
+            const escort = btaSingleSlotSites.find(item => item.escort);
+            [script, hud] = patchBtaEscort(script, hud, escort, {});
+        }
+        const objective = `obj: (p, m, capture) => {
+      const seconds = ${btaProtectSeconds};
+      capture?.(seconds);
+      return t(p, "mis.protect", seconds);
+    }`;
+        const collect = `  let seconds;
+  let s = "§6► §f" + (m.def === MISSIONS.protect
+    ? m.def.obj(p, m, value => { seconds = value; }) : m.def.obj(p, m));`;
+        // The existing mission display slot is shared by mutually exclusive objectives.
+        const display = `${btaMissionRow}
+  if (seconds !== undefined) {
+        const route = (${JSON.stringify(routes)})[${site.langImport}(p)];
+${btaReadLocale}
+        if (route && (locale ? route.locales.includes(locale) : route.legacy)) {
+          row[${btaEscortTag}] = [
+            { text: "§6► §f" },
+            { translate: route.key, with: [String(seconds)] },
+            { text: s.slice(objectiveEnd) },
+          ];
+        }
+        return row;
+  }`;
+        return [
+            `import { getLang as ${site.langImport} } from "./i18n.js";\n` +
+                script.replace(site.entry, () => objective).replace(btaMissionObjective, () => collect)
+                    .replace(btaMissionRow, () => display),
+            hud,
+        ];
+    }
+
     function patchBtaAmountSubtitle(script, site, routes) {
         const field = JSON.stringify(site.field);
         const getLang = site.langImport || 'getLang';
@@ -5442,6 +5494,7 @@ ${btaReadLocale}
     NS.btaSingleSlotSites = btaSingleSlotSites;
     NS.btaSingleSlotSite = btaSingleSlotSite;
     NS.patchBtaEscort = patchBtaEscort;
+    NS.patchBtaProtect = patchBtaProtect;
     NS.patchBtaAmountSubtitle = patchBtaAmountSubtitle;
     NS.btaMapWelcomeSources = btaMapWelcomeSources;
     NS.patchBtaMapWelcome = patchBtaMapWelcome;
