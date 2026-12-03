@@ -3318,6 +3318,13 @@ export function show(player, item) {
     } catch (error) {
         check(btaPlaceNamed, false, error.stack);
     }
+    const btaPlaceAdded = '#199 BTA6 新增地点通知保留世界语言的默认名称';
+    try {
+        await require('./bta-place-added-regressions.js').checkBtaPlaceAdded();
+        check(btaPlaceAdded, true);
+    } catch (error) {
+        check(btaPlaceAdded, false, error.stack);
+    }
     const btaOnDuty = '#199 BTA6 值班动作栏复用职业键并保留 HUD 选择';
     try {
         await require('./bta-on-duty-regressions.js').checkBtaOnDuty();
