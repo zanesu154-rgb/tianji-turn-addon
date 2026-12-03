@@ -2998,7 +2998,8 @@
         const btaTemplateNodes = new Map(btaTemplates.map(rule => [
             rule.node, rule.dailyLocale || rule.reputationId ? 'bta-daily' : rule.hiredLocale || rule.walletLocale || rule.dutyLocale || rule.wantedLocale ? 'bta-hired' : true,
         ]));
-        const singleSlotNodes = new Set(injectRuntime ? (opts.btaSingleSlotSites || []).flatMap(site => btaSingleSlotNodes(ast, site)) : []);
+        const singleSlotNodes = new Set(injectRuntime ? (opts.btaSingleSlotSites || []).flatMap(site =>
+            btaSingleSlotNodes(ast, site, file === site.sharedDictionary || file.endsWith('/' + site.sharedDictionary))) : []);
         const btaRoleNodes = new Map(btaTemplates.flatMap(rule => (rule.jobs || [])
             .filter(role => role.canOwnKey).concat(rule.reasons || []).map(role => [role.node, role])));
         const btaKeys = new Map();
@@ -5366,6 +5367,15 @@ function __lfmcBtaCombatLine(text) {
             ],
         },
         {
+            file: 'bank.js', entry: 'async function askAmount(p, title, max) {', field: 'all_amount',
+            langImport: '__lfmcBtaBankAmountLang', sharedDictionary: 'scripts/casino/lang.js',
+            dropdown: /(\[)[\w$]+\.M\(t\(p, "all_amount", fmt\(max\)\)\)(?=, \.\.\.presets\.map\(fmt\)\], \{ defaultValueIndex: 0 \}\))/g,
+            keys: [
+                ['en', 'script.i18n.str_318', 'All ({0})'],
+                ['es', 'script.i18n.str_1243', 'Todo ({0})'],
+            ],
+        },
+        {
             file: 'missions.js', entry: 'obj: (p, m) => t(p, "mis.escort", m.data.dest.name)',
             field: 'mis.escort', langImport: '__lfmcBtaEscortLang', escort: true,
             keys: [
@@ -5391,21 +5401,26 @@ function __lfmcBtaCombatLine(text) {
         },
     ];
 
-    function btaSingleSlotNodes(ast, site) {
+    function btaSingleSlotNodes(ast, site, shared = false) {
         const tables = ast.body.flatMap(node => node.type === 'VariableDeclaration' ? node.declarations : []);
         return site.keys.flatMap(([lang, , source]) => {
-            const table = tables.find(node => node.id.name === lang.toUpperCase())?.init;
+            const table = tables.find(node => node.id.name === (shared ? lang : lang.toUpperCase()))?.init;
             if (table?.type !== 'ObjectExpression') return [];
             const fields = table.properties.filter(prop => propKey(prop) === site.field);
             return fields.length === 1 && fields[0].value.value === source ? [fields[0].value] : [];
         });
     }
 
+    function btaSingleSlotDictionary(dict, ast, site, shared = false) {
+        return !!dict && !!ast && btaSingleSlotNodes(ast, site, shared).length === 2 &&
+            site.keys.every(([, key, source]) => dict.includes(JSON.stringify([source, key])));
+    }
+
     const btaEscortRouteMarker = '/* LFMC escort routes */ {}';
 
     function btaSingleSlotSite(script, dictionary, ast, site, hud, missions) {
-        if (!script?.includes(site.entry) || !dictionary || !ast || btaSingleSlotNodes(ast, site).length !== 2 ||
-            !site.keys.every(([, key, source]) => dictionary.includes(JSON.stringify([source, key])))) return false;
+        if (!script?.includes(site.entry) || !btaSingleSlotDictionary(dictionary, ast, site)) return false;
+        if (site.dropdown) return !script.includes(site.langImport) && [...script.matchAll(site.dropdown)].length === 1;
         if (site.escort && script.includes(btaEscortRouteMarker)) return true;
         if (site.countdown) {
             const unique = (text, anchor) => text.includes(anchor) && text.indexOf(anchor) === text.lastIndexOf(anchor);
@@ -5534,13 +5549,32 @@ ${btaReadLocale}
             script.replace(site.chat, () => site.chat.replace(sendSite, () => notice));
     }
 
+    function patchBtaBankAmount(script, site, routes) {
+        return `import { getLang as ${site.langImport} } from "./i18n.js";\n` +
+            script.replace(site.dropdown, (original, bracket) => {
+                const fallback = original.slice(bracket.length).replace('fmt(max)', 'amount');
+                return `${bracket}(() => {
+        const amount = fmt(max);
+        const route = (${JSON.stringify(routes)})[${site.langImport}(p)];
+${btaReadLocale}
+        if (route && (locale ? route.locales.includes(locale) : route.legacy))
+          return { translate: route.key, with: [amount] };
+        return ${fallback};
+      })()`;
+            });
+    }
+
     NS.btaSingleSlotSites = btaSingleSlotSites;
     NS.btaSingleSlotSite = btaSingleSlotSite;
+    NS.btaSingleSlotDictionary = btaSingleSlotDictionary;
+    NS.btaSharedSlotDictionaries = (dictionary, shared, site) =>
+        !!dictionary && !!shared && btaSingleSlotNodes(dictionary, site).length === 2 && btaSingleSlotNodes(shared, site, true).length === 2;
     NS.patchBtaEscort = patchBtaEscort;
     NS.patchBtaCountdownObjective = patchBtaCountdownObjective;
     NS.patchBtaCountdowns = patchBtaCountdowns;
     NS.patchBtaAmountSubtitle = patchBtaAmountSubtitle;
     NS.patchBtaPackedNotice = patchBtaPackedNotice;
+    NS.patchBtaBankAmount = patchBtaBankAmount;
     NS.btaMapWelcomeSources = btaMapWelcomeSources;
     NS.patchBtaMapWelcome = patchBtaMapWelcome;
     NS.patchBtaLockedLabel = patchBtaLockedLabel;

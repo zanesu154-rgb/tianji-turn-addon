@@ -544,8 +544,15 @@
                 const r = NS.processScript(content, p, ctx, {
                     info: scriptInfos.get(p), formSinksEnabled: usesServerUi, collidingMethods,
                     btaDailySite: dailySites.get(p), btaDailyDictionary: dailyDictionaries.has(p),
-                    btaSingleSlotSites: rel === 'scripts/bta/i18n.js' && pk.manifest?.header?.version?.join?.('.') === '2.7.0'
-                        ? NS.btaSingleSlotSites.filter(site => scriptInfos.has(p.replace(/i18n\.js$/, site.file))) : [],
+                    btaSingleSlotSites: pk.manifest?.header?.version?.join?.('.') === '2.7.0'
+                        ? NS.btaSingleSlotSites.filter(site => {
+                            if (rel !== 'scripts/bta/i18n.js' && rel !== site.sharedDictionary) return false;
+                            const root = pk.root ? pk.root + '/' : '';
+                            return scriptInfos.has(root + 'scripts/bta/' + site.file) &&
+                                (!site.sharedDictionary || NS.btaSharedSlotDictionaries(
+                                    scriptInfos.get(root + 'scripts/bta/i18n.js')?.ast,
+                                    scriptInfos.get(root + site.sharedDictionary)?.ast, site));
+                        }) : [],
                     btaHiredSite: hiredSites.get(p), btaHiredDictionary: hiredDictionaries.has(p),
                     btaDutyProvider: dutyProviders.get(p), btaDutyHud: dutyHudSites.get(p),
                     btaWantedSite: wantedSites.get(p), btaWantedHud: wantedHudSites.get(p),
@@ -1059,11 +1066,13 @@
                 const missions = site.countdown ? folder + 'missions.js' : null;
                 if (!NS.btaSingleSlotSite(pending.get(file), pending.get(dictionary), scriptInfos.get(dictionary)?.ast,
                     site, pending.get(hud), pending.get(missions))) continue;
+                const shared = site.sharedDictionary && (bp ? `${bp}/${site.sharedDictionary}` : site.sharedDictionary);
+                if (shared && !NS.btaSingleSlotDictionary(pending.get(shared), scriptInfos.get(shared)?.ast, site, true)) continue;
                 const originals = new Set(site.keys.map(([, , source]) => slotTemplate(source)));
                 const templates = [];
                 for (const [lang, key, source] of site.keys) {
                     const owners = ctx.keyFiles.get(key);
-                    if (owners?.size !== 1 || !owners.has(dictionary)) continue;
+                    if (owners?.size !== (shared ? 2 : 1) || !owners.has(dictionary) || (shared && !owners.has(shared))) continue;
                     const translations = new Map();
                     for (const [locale, entry] of input) {
                         const value = entry.map.get(key);
@@ -1467,6 +1476,8 @@
                     pending.set(hud, display);
                 } else if (site.chat) {
                     pending.set(file, NS.patchBtaPackedNotice(pending.get(file), site, routes));
+                } else if (site.dropdown) {
+                    pending.set(file, NS.patchBtaBankAmount(pending.get(file), site, routes));
                 } else pending.set(file, NS.patchBtaAmountSubtitle(pending.get(file), site, routes));
             }
             for (const [file, { hud, sites }] of countdowns) {
