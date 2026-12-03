@@ -3332,7 +3332,7 @@ export function show(player, item) {
     } catch (error) {
         check(achievementReward, false, error.stack);
     }
-    const escort = '#199 BTA6 护送与保镖动作栏保留 HUD 筛选与清屏';
+    const escort = '#199 BTA6 护送、保镖及守卫动作栏保留 HUD 筛选与清屏';
     try {
         await require('./bta-escort-regressions.js').checkBtaEscort();
         check(escort, true);

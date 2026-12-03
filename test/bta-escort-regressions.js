@@ -6,20 +6,24 @@ async function checkBtaEscort() {
     const src = 'BP/scripts/bta/', en = 'RP/texts/en_US.lang', zh = 'RP/texts/zh_CN.lang';
     const enKey = 'script.i18n.str_640', esKey = 'script.i18n.str_1560';
     const protectEn = 'script.i18n.str_632', protectEs = 'script.i18n.str_1553';
+    const guardEn = 'script.i18n.str_570', guardEs = 'script.i18n.str_1492';
     const pack = (type, id) => JSON.stringify({
         format_version: 2,
         header: { name: type, description: type, uuid: `55555555-1111-4111-8111-11111111111${id}`, version: [2, 7, 0] },
         modules: [{ type, uuid: `55555555-2222-4222-8222-22222222222${id}`, version: [2, 7, 0] }],
     });
     const dictionary = `
-const EN = { "mis.escort": "Escort the VIP to {0}", "mis.protect": "Protect the VIP ({0}s)", "job.on_duty": "On duty: {0}", "job.taxi": "Taxi driver" };
-const ES = { "mis.escort": "Escolta al VIP a {0}", "mis.protect": "Protege al VIP ({0}s)", "job.on_duty": "De servicio: {0}", "job.taxi": "Taxista" };
+const EN = { "mis.escort": "Escort the VIP to {0}", "mis.protect": "Protect the VIP ({0}s)", "job.guard": "Guard the post ({0}s)", "job.on_duty": "On duty: {0}", "job.taxi": "Taxi driver" };
+const ES = { "mis.escort": "Escolta al VIP a {0}", "mis.protect": "Protege al VIP ({0}s)", "job.guard": "Vigila el puesto ({0}s)", "job.on_duty": "De servicio: {0}", "job.taxi": "Taxista" };
 export function getLang(p) { return p.lang === "es" ? "es" : "en"; }
 export function t(p, key, value) { return (getLang(p) === "es" ? ES : EN)[key].replace("{0}", () => value); }
 `;
     const jobs = `
 import { t } from "./i18n.js";
 import { addProvider } from "./hud.js";
+MISSIONS.security = {
+    obj: (p, m) => t(p, "job.guard", Math.max(0, Math.ceil((3500 - (now() - m.start)) / 20))),
+};
 function job(p) { return p.job; }
 function active(p) { return p.active; }
 addProvider((p) => {
@@ -72,7 +76,7 @@ addProvider((p) => {
     const original = new Map([
         ['BP/manifest.json', pack('data', 1)], ['RP/manifest.json', pack('resources', 2)],
         [src + 'missions.js', missions], [src + 'i18n.js', dictionary], [src + 'jobs.js', jobs], [src + 'hud.js', hud],
-        [en, `## ==== addon-i18n ====\n${enKey}=Escort the VIP to {0}\n${esKey}=Escolta al VIP a {0}\n${protectEn}=Protect the VIP ({0}s)\n${protectEs}=Protege al VIP ({0}s)\n`],
+        [en, `## ==== addon-i18n ====\n${enKey}=Escort the VIP to {0}\n${esKey}=Escolta al VIP a {0}\n${protectEn}=Protect the VIP ({0}s)\n${protectEs}=Protege al VIP ({0}s)\n${guardEn}=Guard the post ({0}s)\n${guardEs}=Vigila el puesto ({0}s)\n`],
     ]);
     const convert = async feedback => {
         const mem = new MemFS([...original, ...feedback]);
@@ -89,9 +93,9 @@ addProvider((p) => {
         if (locale) p.clientSystemInfo = { locale };
         const box = vm.createContext({ now: () => control.now ?? 40, arrowFor: () => '↓', hdist: () => 120 });
         for (const [file, tail] of [
-            ['i18n.js', 'Object.assign(globalThis, { t, __i18n_dutyLang: getLang, __lfmcBtaEscortLang: getLang, __lfmcBtaProtectLang: getLang });'],
+            ['i18n.js', 'Object.assign(globalThis, { t, __i18n_dutyLang: getLang, __lfmcBtaEscortLang: getLang, __lfmcBtaCountdownLang: getLang });'],
             ['hud.js', 'Object.assign(globalThis, { barText, tick, notes, external, addProvider });'],
-            ['jobs.js', ''], ['missions.js', 'Object.assign(globalThis, { ACTIVE, MISSIONS });'],
+            ['missions.js', 'Object.assign(globalThis, { ACTIVE, MISSIONS });'], ['jobs.js', ''],
         ]) {
             const script = files.get(src + file);
             const ast = acorn.parse(script, { ecmaVersion: 'latest', sourceType: 'module' });
@@ -100,8 +104,9 @@ addProvider((p) => {
             vm.runInContext('{\n' + body + '\n' + tail + '\n}', box, { timeout: 1000 });
         }
         const dest = { name: 'Mi Banco Personal' };
-        const mission = control.protect ? 'protect' : 'escort';
-        box.ACTIVE.set(p.id, { def: box.MISSIONS[mission], data: { dest }, marker: dest, limit: control.protect ? 2400 : 6000, start: 0 });
+        const mission = control.mission ?? (control.protect ? 'protect' : 'escort');
+        const limit = { escort: 6000, protect: 2400, security: 3600 }[mission];
+        box.ACTIVE.set(p.id, { def: box.MISSIONS[mission], data: { dest }, marker: dest, limit, start: 0 });
         const text = box.barText(p);
         if (control.dedup) box.notes.set(p.id, { text, until: (control.now ?? 40) + 40 });
         if (control.external) box.external.set(p.id, { text: 'External control', until: 80 });
@@ -118,7 +123,7 @@ addProvider((p) => {
     };
 
     const fresh = await convert([]);
-    const translated = await convert([[zh, `${enKey}=护送重要人物前往 {0}\n${esKey}=护送重要人物前往 %1$s\n${protectEn}=保护重要人物 ({0}秒)\n${protectEs}=保护重要人物 (%1$s秒)\n`]]);
+    const translated = await convert([[zh, `${enKey}=护送重要人物前往 {0}\n${esKey}=护送重要人物前往 %1$s\n${protectEn}=保护重要人物 ({0}秒)\n${protectEs}=保护重要人物 (%1$s秒)\n${guardEn}=守卫岗位 ({0}秒)\n${guardEs}=守卫岗位 (%1$s秒)\n`]]);
     const verify = files => {
         const { text, display, payload } = play(files, undefined, 'zh-CN', { clear: true });
         assert.equal(text, '§6► §fEscort the VIP to Mi Banco Personal  §b↓ §7120m  §e4:58');
@@ -141,6 +146,17 @@ addProvider((p) => {
         assert.equal(play(files, 'es', 'en_US', { protect: true }).display, play(fresh, 'es', undefined, { protect: true }).display);
         assert.equal(play(files, 'en', 'zh_CN', { protect: true, dedup: true }).display,
             play(fresh, 'en', undefined, { protect: true }).display);
+        const guard = { mission: 'security', now: 3495 };
+        const guardOne = play(files, 'en', 'zh-CN', { ...guard, clear: true });
+        assert.equal(guardOne.display, '§6► §f守卫岗位 (1秒)  §b↓ §7120m  §e0:06');
+        assert.deepEqual(guardOne.payload.rawtext[1], { translate: guardEn, with: ['1'] });
+        const guardZero = play(files, 'es', undefined, { ...guard, now: 3500 });
+        assert.equal(guardZero.display, '§6► §f守卫岗位 (0秒)  §b↓ §7120m  §e0:05');
+        assert.deepEqual(guardZero.payload.rawtext[1], { translate: guardEs, with: ['0'] });
+        assert.equal(play(files, 'es', 'en_US', guard).display, play(fresh, 'es', undefined, guard).display);
+        assert.equal(play(files, 'en', 'zh_CN', { ...guard, dedup: true }).display, guardOne.text);
+        assert.equal(play(files, 'en', 'zh_CN', { ...guard, providers: [['Higher one', 5], ['Higher two', 4]] }).display,
+            'Higher one\nHigher two');
     };
     assert.equal(play(fresh, undefined).text, play(fresh, undefined).display);
     verify(translated);
@@ -152,6 +168,7 @@ addProvider((p) => {
             const table = NS.parseLang(previous.get(zh));
             for (const key of [enKey, esKey]) assert.equal(table.get(key), '护送重要人物前往 %1$s');
             for (const key of [protectEn, protectEs]) assert.equal(table.get(key), '保护重要人物 (%1$s秒)');
+            for (const key of [guardEn, guardEs]) assert.equal(table.get(key), '守卫岗位 (%1$s秒)');
         }
     }
 }
