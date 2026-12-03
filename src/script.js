@@ -5367,6 +5367,24 @@ function __lfmcBtaCombatLine(text) {
             ],
         },
         {
+            file: 'bank.js', entry: 'export async function bankMenu(p) {', field: 'bank.deposited_bta',
+            langImport: '__lfmcBtaBankReceiptLang',
+            chat: 'if (bankDeposit(p, v)) { sound(p, "sando.coin"); send(p, t(p, "bank.deposited_bta", fmt(v))); }',
+            keys: [
+                ['en', 'script.i18n.str_499', '§aDeposited {0}.'],
+                ['es', 'script.i18n.str_1421', '§aDepositaste {0}.'],
+            ],
+        },
+        {
+            file: 'bank.js', entry: 'export async function bankMenu(p) {', field: 'bank.withdrew_bta',
+            langImport: '__lfmcBtaBankReceiptLang',
+            chat: 'if (res === "ok") { sound(p, "sando.coin"); send(p, t(p, "bank.withdrew_bta", fmt(v))); }',
+            keys: [
+                ['en', 'script.i18n.str_500', '§aWithdrew {0}.'],
+                ['es', 'script.i18n.str_1422', '§aRetiraste {0}.'],
+            ],
+        },
+        {
             file: 'bank.js', entry: 'async function askAmount(p, title, max) {', field: 'all_amount',
             langImport: '__lfmcBtaBankAmountLang', sharedDictionary: 'scripts/casino/lang.js',
             dropdown: /(\[)[\w$]+\.M\(t\(p, "all_amount", fmt\(max\)\)\)(?=, \.\.\.presets\.map\(fmt\)\], \{ defaultValueIndex: 0 \}\))/g,
@@ -5533,20 +5551,22 @@ ${btaReadLocale}
         return langImport + script.replace(site.title, () => site.title.replace(`t(p, ${field}, ${site.amount})`, () => subtitle));
     }
 
-    function patchBtaPackedNotice(script, site, routes) {
-        const sendSite = 'send(p, t(p, "wallet.packed", fmt(v)));';
+    function patchBtaAmountNotice(script, site, routes) {
+        const field = JSON.stringify(site.field);
+        const sendSite = `send(p, t(p, ${field}, fmt(v)));`;
+        const prefix = site.langImport.replace(/Lang$/, 'Prefix');
         const notice = `const amount = fmt(v);
         const route = (${JSON.stringify(routes)})[${site.langImport}(p)];
 ${btaReadLocale}
         if (route && (locale ? route.locales.includes(locale) : route.legacy)) {
           try { if (valid(p)) p.sendMessage({ rawtext: [
-            { text: __lfmcBtaPackedPrefix },
+            { text: ${prefix} },
             { translate: route.key, with: [amount] },
           ] }); } catch { }
-        } else send(p, t(p, "wallet.packed", amount));`;
-        return `import { getLang as ${site.langImport} } from "./i18n.js";\n` +
-            'import { PREFIX as __lfmcBtaPackedPrefix } from "./core.js";\n' +
-            script.replace(site.chat, () => site.chat.replace(sendSite, () => notice));
+        } else send(p, t(p, ${field}, amount));`;
+        const imports = `import { getLang as ${site.langImport} } from "./i18n.js";\n` +
+            `import { PREFIX as ${prefix} } from "./core.js";\n`;
+        return (script.startsWith(imports) ? '' : imports) + script.replace(site.chat, () => site.chat.replace(sendSite, () => notice));
     }
 
     function patchBtaBankAmount(script, site, routes) {
@@ -5623,7 +5643,7 @@ ${btaReadLocale}
     NS.patchBtaCountdownObjective = patchBtaCountdownObjective;
     NS.patchBtaCountdowns = patchBtaCountdowns;
     NS.patchBtaAmountSubtitle = patchBtaAmountSubtitle;
-    NS.patchBtaPackedNotice = patchBtaPackedNotice;
+    NS.patchBtaAmountNotice = patchBtaAmountNotice;
     NS.patchBtaBankAmount = patchBtaBankAmount;
     NS.btaBankHistoryLabels = btaBankHistoryLabels;
     NS.patchBtaBankHistory = patchBtaBankHistory;

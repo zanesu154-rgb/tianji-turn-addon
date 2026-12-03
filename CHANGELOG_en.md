@@ -4,7 +4,7 @@ Grouped by date; each day shows the last version of that day (the current versio
 
 [简体中文](CHANGELOG.md)
 
-## 2026.12.03-114 (2026-12-03)
+## 2026.12.03-115 (2026-12-03)
 
 ### Fixed
 
@@ -13,6 +13,7 @@ Grouped by date; each day shows the last version of that day (the current versio
 - The BTA6 wallet packing notice uses the existing translation and shows the total packed amount.
 - The BTA6 bank deposit and withdrawal dropdowns use the existing translation for “All” and preserve amounts and option order.
 - The BTA6 bank history uses existing transaction type translations and preserves dates, amounts, and notes.
+- BTA6 bank deposit and withdrawal notices use existing translations and preserve the requested amounts and notification order.
 
 ## 2026.12.02-109 (2026-12-02)
 
