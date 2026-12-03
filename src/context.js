@@ -405,9 +405,12 @@
             }
             const seriesI = this._seriesIdx.get(base) || [];
             if (seriesI.length > 1 || (seriesI.length === 1 && this.keyLangs.size)) {
-                const free = (k) => !this.claimed.has(k) && !this.entries.has(k) && !this.referenced.has(k);
+                const reserved = this.btaTransferKeys;
+                const owner = base === 'script.i18n.str' && reserved &&
+                    [...reserved].find(([, binding]) => binding.file === file && binding.source === text);
+                const free = (k) => !reserved?.has(k) && !this.claimed.has(k) && !this.entries.has(k) && !this.referenced.has(k);
                 const pos = this._seriesPos.get(base);
-                let hit = null, hitI = Infinity;
+                let hit = owner ? owner[0] : null, hitI = owner ? -1 : Infinity;
                 const exact = this._valIdx.get(text) || [];
                 const equivalent = numbered ? this._valIdx.get(numberedValue(text, numbered)) || [] : [];
                 for (const k of exact.concat(equivalent)) {
@@ -478,6 +481,7 @@
                 }
                 if (hit) {
                     this.claimed.add(hit);
+                    if (owner) this.entries.set(hit, { value: text, file, kind });
                     if (scope) this.dedupe.set(scope + '\u0000' + text, hit);
                     return hit;
                 }

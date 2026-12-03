@@ -48,8 +48,8 @@ export { transferMenu };
         ['BP/manifest.json', manifest('data', 1)], ['RP/manifest.json', manifest('resources', 2)],
         [dictionaryPath, dictionary], [bankPath, bank], [enPath, enLang],
     ]);
-    const convert = async feedback => {
-        const mem = new MemFS([...original, ...feedback]);
+    const convert = async (feedback, source = original) => {
+        const mem = new MemFS([...source, ...feedback]);
         await NS.runPipeline(mem, { targetLangs: ['en_US', 'zh_CN'] });
         return mem.files;
     };
@@ -132,6 +132,25 @@ export { transferMenu };
     assert.deepEqual((await replay(missing)).slice(3, 5), [
         ['chat', 'from', payload(sentEn, recipient)], untranslated[4],
     ]);
+    const zhOnly = new Map(original);
+    zhOnly.delete(enPath);
+    let sparse = languageFile([
+        ['script.i18n.str_127', '§a已与 {1} 交易 {0}。'],
+        ...zhRows.filter(([key]) => key !== receivedEs),
+    ]);
+    for (let round = 0; round < 3; round++) {
+        const files = await convert([[zhPath, sparse]], zhOnly);
+        for (const [key, source] of templates) {
+            assert.ok(files.get(dictionaryPath).includes(JSON.stringify([source, key])), key);
+        }
+        assert.deepEqual((await replay(files)).slice(3, 5), [
+            ['chat', 'from', payload(sentEn, recipient)], untranslated[4],
+        ]);
+        const table = NS.parseLang(files.get(zhPath));
+        assert.equal(table.get(sentEs), '§a已向 %2$s 转账 %1$s。');
+        assert.equal(table.get(receivedEs), templates[3][1]);
+        sparse = files.get(zhPath);
+    }
 }
 
 module.exports = { checkBtaBankTransfer };

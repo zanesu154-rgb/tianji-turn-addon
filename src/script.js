@@ -5449,14 +5449,14 @@ function __lfmcBtaCombatLine(text) {
     }
 
     function btaSingleSlotDictionary(dict, ast, site, shared = false) {
-        return !!dict && !!ast && btaSingleSlotNodes(ast, site, shared).length === 2 &&
+        return !!dict && !!ast && btaSingleSlotNodes(ast, site, shared).length === site.keys.length &&
             site.keys.every(([, key, source]) => dict.includes(JSON.stringify([source, key])));
     }
 
     const btaEscortRouteMarker = '/* LFMC escort routes */ {}';
 
     function btaSingleSlotSite(script, dictionary, ast, site, hud, missions) {
-        if (!script?.includes(site.entry) || !btaSingleSlotDictionary(dictionary, ast, site)) return false;
+        if (!script?.includes(site.entry) || (!site.chatName && !btaSingleSlotDictionary(dictionary, ast, site))) return false;
         if (site.dropdown) return !script.includes(site.langImport) && [...script.matchAll(site.dropdown)].length === 1;
         if (site.escort && script.includes(btaEscortRouteMarker)) return true;
         if (site.countdown) {
@@ -5658,6 +5658,13 @@ ${btaReadLocale}
     }
 
     NS.btaSingleSlotSites = btaSingleSlotSites;
+    NS.btaTransferFields = (bank, dictionary) => {
+        const sites = btaSingleSlotSites.filter(site => site.chatName);
+        if (!dictionary || !sites.every(site => bank.includes(site.entry) &&
+            bank.includes(site.chat) && bank.indexOf(site.chat) === bank.lastIndexOf(site.chat) &&
+            btaSingleSlotNodes(dictionary, site).length === site.keys.length)) return [];
+        return sites.flatMap(site => site.keys.map(([, key, source]) => [key, source]));
+    };
     NS.btaSingleSlotSite = btaSingleSlotSite;
     NS.btaSingleSlotDictionary = btaSingleSlotDictionary;
     NS.btaSharedSlotDictionaries = (dictionary, shared, site) =>
