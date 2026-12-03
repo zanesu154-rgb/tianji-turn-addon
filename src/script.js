@@ -5534,10 +5534,12 @@ function __lfmcBtaCombatLine(text) {
 
     NS.patchBtaNarrator = (script, routes) => script.replace(btaNarratorLine, (fallback) => `    const route = (${JSON.stringify(routes)})[type + ":" + (idx % arr.length)];
 ${btaReadLocale}
-    if (route && (locale ? route.locales.includes(locale) : route.legacy)) {
+    const translated = route && (locale ? (route.locales.includes(locale) ? route.key : null)
+      : route.fallbackKeys[n === NARR.en ? "en" : "es"]);
+    if (translated) {
       try { p.sendMessage({ rawtext: [
         { text: n.prefix },
-        { translate: route.key, with: { rawtext: [{ text: String(name ?? "?") }] } },
+        { translate: translated, with: { rawtext: [{ text: String(name ?? "?") }] } },
       ] }); } catch {}
     } else {
 ${fallback}

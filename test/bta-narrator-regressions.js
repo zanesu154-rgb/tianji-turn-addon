@@ -4,7 +4,7 @@ const { NS, MemFS } = require('./load');
 
 async function checkBtaNarrator() {
     const dictionary = 'BP/scripts/ball/i18n.js', match = 'BP/scripts/ball/match.js';
-    const enPath = 'RP/texts/en_US.lang', zhPath = 'RP/texts/zh_CN.lang';
+    const enPath = 'RP/texts/en_US.lang', esPath = 'RP/texts/es_ES.lang', zhPath = 'RP/texts/zh_CN.lang';
     const en = {
         tackle: ['Great tackle by {p}!', '{p} wins the ball back!', 'Clean tackle from {p}!'],
         handball: ['HANDBALL by {p}! The referee sees everything.', '{p} handles it! Foul.'],
@@ -54,7 +54,7 @@ export function control(p) { p.sendMessage("Commentary settings"); }
     ]);
     const convert = async feedback => {
         const mem = new MemFS([...original, ...feedback]);
-        await NS.runPipeline(mem, { targetLangs: ['en_US', 'zh_CN'] });
+        await NS.runPipeline(mem, { targetLangs: ['en_US', 'es_ES', 'zh_CN'] });
         return mem.files;
     };
     function harness(files) {
@@ -67,7 +67,12 @@ export function control(p) { p.sendMessage("Commentary settings"); }
             { id: 'default', locale: 'zh_CN' },
             { id: 'es', lang: 'es', locale: 'en_US' },
             { id: 'far', lang: 'en', locale: 'zh_CN', far: true },
-        ].map(entry => Object.assign(new Player(), entry, { clientSystemInfo: { locale: entry.locale } }));
+            { id: 'es-api26', lang: 'es' },
+            { id: 'en-api26', lang: 'en' },
+            { id: 'default-api26' },
+        ].map(entry => Object.assign(new Player(), entry, {
+            clientSystemInfo: entry.locale ? { locale: entry.locale } : { platformType: 'Desktop', memoryTier: 2 },
+        }));
         const M = { settings: { commentary: true } }, S = { tick: 60 };
         const math = Object.create(Math);
         let seed, draws = 0;
@@ -99,6 +104,9 @@ export function control(p) { p.sendMessage("Commentary settings"); }
     ] });
     const author = (table, type, index, name) => table.prefix + table[type][index].replace('{p}', name);
     const translation = (index, slot) => `解说 ${index} ${slot}！`;
+    const alias = (key, lang) => `${key}.lfmc_narrator_${lang}`;
+    const render = (message, table) => typeof message === 'string' ? message : message.rawtext.map(entry =>
+        entry.text ?? table.get(entry.translate).replace('%1$s', () => entry.with.rawtext[0].text)).join('');
     const zhLang = missingKey => section + variants.map(({ key }, i) => key === missingKey ? '' :
         `${key}=${translation(i, i % 2 ? '%1$s' : '{p}')}\n`).join('');
     const empty = harness(await convert([]));
@@ -106,6 +114,9 @@ export function control(p) { p.sendMessage("Commentary settings"); }
         ['en', author(en, 'handball', 1, 'Banco')],
         ['default', author(es, 'handball', 1, 'Banco')],
         ['es', author(es, 'handball', 1, 'Banco')],
+        ['es-api26', author(es, 'handball', 1, 'Banco')],
+        ['en-api26', author(en, 'handball', 1, 'Banco')],
+        ['default-api26', author(es, 'handball', 1, 'Banco')],
     ]);
     const modes = [
         [true, null], [false, null], [true, 'script.i18n.str_269'], [false, 'script.i18n.str_261'],
@@ -114,26 +125,44 @@ export function control(p) { p.sendMessage("Commentary settings"); }
         let feedback = [[zhPath, zhLang(missingKey)], ...(bilingual ? [[enPath, enLang]] : [])];
         for (let round = 0; round < 3; round++) {
             const files = await convert(feedback), run = harness(files);
+            const [enTable, esTable, zhTable] = [enPath, esPath, zhPath].map(file => NS.parseLang(files.get(file)));
             for (const [i, { type, index, key }] of variants.entries()) {
                 const missing = key === missingKey;
-                const value = NS.parseLang(files.get(zhPath)).get(key);
+                const value = zhTable.get(key);
                 if (!missing) assert.equal(value, translation(i, '%1$s'));
-                assert.deepEqual(run(type, index, 'Banco'), [
+                const events = run(type, index, 'Banco');
+                assert.deepEqual(events, [
                     ['en', missing ? author(en, type, index, 'Banco') : raw(en.prefix, key, 'Banco')],
                     ['default', missing ? author(es, type, index, 'Banco') : raw(es.prefix, key, 'Banco')],
                     ['es', author(es, type, index, 'Banco')],
+                    ['es-api26', missing ? author(es, type, index, 'Banco') : raw(es.prefix, alias(key, 'es'), 'Banco')],
+                    ['en-api26', missing ? author(en, type, index, 'Banco') : raw(en.prefix, alias(key, 'en'), 'Banco')],
+                    ['default-api26', missing ? author(es, type, index, 'Banco') : raw(es.prefix, alias(key, 'es'), 'Banco')],
                 ]);
+                assert.equal(render(events[3][1], enTable), author(es, type, index, 'Banco'));
+                assert.equal(render(events[4][1], esTable), author(en, type, index, 'Banco'));
+                assert.equal(render(events[5][1], zhTable), missing ? author(es, type, index, 'Banco')
+                    : es.prefix + translation(i, 'Banco'));
             }
+            const derivedRows = files.get(zhPath).split('\n').filter(line => line.includes('.lfmc_narrator_'));
+            assert.equal(derivedRows.length, missingKey ? 8 : 10);
+            assert.equal(new Set(derivedRows.map(line => line.split('=')[0])).size, derivedRows.length);
             const key = variants[0].key;
             assert.deepEqual(run('tackle', 0, '§bBanco {p} %1$s $&')[0][1], raw(en.prefix, key, '§bBanco {p} %1$s $&'));
             assert.deepEqual(run('tackle', 0, null)[0][1], raw(en.prefix, key, '?'));
             assert.deepEqual(run('tackle', 0, 'Banco', { force: false, tick: 89, expectedDraws: 0 }), []);
-            assert.equal(run('tackle', 0, 'Banco', { force: false, tick: 90 }).length, 3);
-            assert.equal(run('handball', 0, 'Banco', { tick: 91 }).length, 3);
+            assert.equal(run('tackle', 0, 'Banco', { force: false, tick: 90 }).length, 6);
+            assert.equal(run('handball', 0, 'Banco', { tick: 91 }).length, 6);
             assert.deepEqual(run('handball', 0, 'Banco', { enabled: false, expectedDraws: 0 }), []);
             feedback = (bilingual ? [enPath, zhPath] : [zhPath]).map(file => [file, files.get(file)]);
         }
     }
+    const reserved = alias(variants[0].key, 'es');
+    const conflict = await convert([[zhPath, zhLang() + `${reserved}=独立条目\n`]]);
+    assert.equal(NS.parseLang(conflict.get(zhPath)).get(reserved), '独立条目');
+    const messages = harness(conflict)('tackle', 0, 'Banco');
+    assert.deepEqual(messages[3], ['es-api26', author(es, 'tackle', 0, 'Banco')]);
+    assert.deepEqual(messages[4], ['en-api26', raw(en.prefix, alias(variants[0].key, 'en'), 'Banco')]);
 }
 
 module.exports = { checkBtaNarrator };

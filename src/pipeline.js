@@ -1101,6 +1101,8 @@
             welcomeByRp.set(resource.root, { file, patched, groups, aliases });
         }
         const singleSlotSitesByRp = new Map(), bankHistoryByRp = new Map(), taxiEntryByRp = new Map();
+        const narratorAlias = (key, language) => `${key}.lfmc_narrator_${language}`;
+        const narratorAliasesByRp = new Map();
         for (const [bp, resource] of pairOf) {
             const pack = packs.find(pk => pk.root === bp);
             if (pack?.manifest?.header?.version?.join?.('.') !== '2.7.0') continue;
@@ -1158,9 +1160,14 @@
                     templates.push({ lang, key, sources: [source, alternate].filter(Boolean).map(slotTemplate), translations });
                     ctx.numberedScriptKeys.set(key, style);
                 }
-                if (!templates.length) continue;
+                if (!templates.length && !site.narrator) continue;
                 if (!singleSlotSitesByRp.has(resource.root)) singleSlotSitesByRp.set(resource.root, []);
                 singleSlotSitesByRp.get(resource.root).push({ file, site, templates, hud, missions });
+                if (site.narrator) {
+                    if (!narratorAliasesByRp.has(resource.root)) narratorAliasesByRp.set(resource.root, new Set());
+                    const aliases = narratorAliasesByRp.get(resource.root);
+                    for (const [, key] of site.keys) for (const language of ['en', 'es']) aliases.add(narratorAlias(key, language));
+                }
             }
         }
         const walletByRp = new Map(), walletAliasesByRp = new Map();
@@ -1223,7 +1230,8 @@
                     if (!langs) continue;
                     let junk = junkByPack.get(pk.root);
                     for (const e of langs.values()) for (const k of e.map.keys()) {
-                        if (!cand.has(k) || used.has(k) || walletAliasesByRp.get(pk.root)?.has(k)) continue;
+                        if (!cand.has(k) || used.has(k) || walletAliasesByRp.get(pk.root)?.has(k) ||
+                            narratorAliasesByRp.get(pk.root)?.has(k)) continue;
                         if (!junk) { junk = new Set(); junkByPack.set(pk.root, junk); }
                         if (!junk.has(k)) { junk.add(k); n++; }
                     }
@@ -1518,6 +1526,43 @@
             }
             if (translated) pending.set(file, patched);
         };
+        const writeNarratorFallbacks = (file, aliases, templates, output) => {
+            const heading = `${MARK} BTA narrator fallback`;
+            const automatic = '\t# LFMC narrator fallback';
+            const files = output.map(({ locale, path, raw, table }) => ({
+                locale, path, raw, table, notes: NS.langNotes(raw, MARK), added: new Map(),
+            }));
+            const hasDefault = files.some(({ locale }) => locale === 'en_US');
+            const routes = {};
+            for (const { lang, key, sources, translations } of templates) {
+                const localized = files.filter(({ locale, table }) =>
+                    translations.has(locale) && translations.get(locale) === table.get(key));
+                if (!localized.length) continue;
+                const fallbackKeys = {};
+                if (hasDefault) for (const [i, language] of ['en', 'es'].entries()) {
+                    const alias = narratorAlias(key, language);
+                    if (authorKeys.has(alias) || ctx.entries.has(alias) || ctx.referenced.has(alias) ||
+                        files.some(({ table, notes }) => table.has(alias) && notes.get(alias)?.tail !== automatic)) continue;
+                    fallbackKeys[language] = alias;
+                    for (const row of files) {
+                        const value = localized.includes(row) ? row.table.get(key) : sources[i];
+                        row.added.set(alias, value);
+                    }
+                }
+                routes[lang] = { key, locales: localized.map(({ locale }) => locale.toLowerCase()), fallbackKeys };
+            }
+            for (const { path, raw, added } of files) {
+                const lines = raw.split('\n');
+                const kept = lines.filter(line => line.trim() !== heading &&
+                    !(line.trimEnd().endsWith(automatic) && aliases.has(line.split('=')[0].trim())));
+                if (!added.size && kept.length === lines.length) continue;
+                const rows = [...added].map(([key, value]) => `${key}=${value}${automatic}`);
+                const preserved = kept.join('\n');
+                pending.set(path, rows.length
+                    ? preserved.replace(/\s*$/, '\n') + `\n${heading}\n${rows.join('\n')}\n` : preserved);
+            }
+            if (Object.keys(routes).length) pending.set(file, NS.patchBtaNarrator(pending.get(file), routes));
+        };
         const writeSingleSlotSites = (pk, languages) => {
             const sites = singleSlotSitesByRp.get(pk.root);
             if (!sites) return;
@@ -1525,17 +1570,22 @@
             const output = languages.map(locale => {
                 const entry = input.get(locale);
                 const path = entry?.path ?? (pk.root ? pk.root + '/' : '') + `texts/${locale}.lang`;
-                return [locale, parseLang(pending.get(path) ?? entry?.raw ?? '')];
+                const raw = pending.get(path) ?? entry?.raw ?? '';
+                return { locale, path, raw, table: parseLang(raw) };
             });
             const countdowns = new Map();
             for (const { file, site, templates, hud, missions } of sites) {
+                if (site.narrator) {
+                    writeNarratorFallbacks(file, narratorAliasesByRp.get(pk.root), templates, output);
+                    continue;
+                }
                 const routes = {};
                 for (const { lang, key, sources, translations } of templates) {
-                    const localized = ([locale, table]) => translations.has(locale) && translations.get(locale) === table.get(key);
-                    const locales = output.filter(localized).map(([locale]) => locale.toLowerCase());
+                    const localized = ({ locale, table }) => translations.has(locale) && translations.get(locale) === table.get(key);
+                    const locales = output.filter(localized).map(({ locale }) => locale.toLowerCase());
                     if (!locales.length) continue;
-                    const legacy = output.some(([locale]) => locale === 'en_US') &&
-                        output.every(entry => localized(entry) || sources.includes(entry[1].get(key)));
+                    const legacy = output.some(({ locale }) => locale === 'en_US') &&
+                        output.every(entry => localized(entry) || sources.includes(entry.table.get(key)));
                     routes[lang] = { key, locales, legacy };
                 }
                 if (!Object.keys(routes).length) continue;
@@ -1547,8 +1597,6 @@
                     const [mission, display] = NS.patchBtaEscort(pending.get(file), pending.get(hud), site, routes);
                     pending.set(file, mission);
                     pending.set(hud, display);
-                } else if (site.narrator) {
-                    pending.set(file, NS.patchBtaNarrator(pending.get(file), routes));
                 } else if (site.chat) {
                     pending.set(file, NS.patchBtaChatNotice(pending.get(file), site, routes));
                 } else if (site.dropdown) {
