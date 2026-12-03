@@ -3290,6 +3290,13 @@ export function show(player, item) {
     } catch (error) {
         check(btaBankHistory, false, error.stack);
     }
+    const btaBankReceipts = '#199 BTA6 银行存取款成功通知复用旧译文并保留结算顺序';
+    try {
+        await require('./bta-bank-receipts-regressions.js').checkBtaBankReceipts();
+        check(btaBankReceipts, true);
+    } catch (error) {
+        check(btaBankReceipts, false, error.stack);
+    }
     const btaOnDuty = '#199 BTA6 值班动作栏复用职业键并保留 HUD 选择';
     try {
         await require('./bta-on-duty-regressions.js').checkBtaOnDuty();

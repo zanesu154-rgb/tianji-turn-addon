@@ -1482,7 +1482,7 @@
                     pending.set(file, mission);
                     pending.set(hud, display);
                 } else if (site.chat) {
-                    pending.set(file, NS.patchBtaPackedNotice(pending.get(file), site, routes));
+                    pending.set(file, NS.patchBtaAmountNotice(pending.get(file), site, routes));
                 } else if (site.dropdown) {
                     pending.set(file, NS.patchBtaBankAmount(pending.get(file), site, routes));
                 } else pending.set(file, NS.patchBtaAmountSubtitle(pending.get(file), site, routes));
