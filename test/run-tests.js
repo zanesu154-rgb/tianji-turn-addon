@@ -3276,6 +3276,13 @@ export function show(player, item) {
     } catch (error) {
         check(btaPacked, false, error.stack);
     }
+    const btaBankAll = '#199 BTA6 银行全部金额选项复用共享语言键';
+    try {
+        await require('./bta-bank-all-regressions.js').checkBtaBankAll();
+        check(btaBankAll, true);
+    } catch (error) {
+        check(btaBankAll, false, error.stack);
+    }
     const btaOnDuty = '#199 BTA6 值班动作栏复用职业键并保留 HUD 选择';
     try {
         await require('./bta-on-duty-regressions.js').checkBtaOnDuty();
