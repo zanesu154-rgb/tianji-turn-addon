@@ -4,7 +4,7 @@ Grouped by date; each day shows the last version of that day (the current versio
 
 [简体中文](CHANGELOG.md)
 
-## 2026.12.04-125 (2026-12-04)
+## 2026.12.04-126 (2026-12-04)
 
 ### Fixed
 
@@ -13,6 +13,7 @@ Grouped by date; each day shows the last version of that day (the current versio
 - The BTA6 Lucky Wheel balance line uses existing translations and preserves amounts, colors, and result text.
 - The BTA6 casino statistics net result uses existing translations and preserves its sign and color.
 - BTA6 casino statistics use existing translations for games played, wins, losses, and draws while preserving counts and colors.
+- BTA6 casino statistics use existing translations for total bets, total payouts, and the best single-game win while preserving currency formatting and colors.
 
 ## 2026.12.03-120 (2026-12-03)
 

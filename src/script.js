@@ -5352,11 +5352,14 @@ function __lfmcBtaCombatLine(text) {
         ['wins', 213, 666, 'Wins: §a{0}', 'Victorias: §a{0}', 's.wins ?? 0'],
         ['losses', 214, 667, 'Losses: §c{0}', 'Derrotas: §c{0}', 's.losses ?? 0'],
         ['pushes', 215, 668, 'Pushes: §7{0}', 'Empates: §7{0}', 's.pushes ?? 0'],
+        ['wagered', 216, 669, 'Total bet: §e{0}', 'Total apostado: §e{0}', 'fmt(s.wagered ?? 0)', true],
+        ['returned', 217, 670, 'Total paid to you: §e{0}', 'Total cobrado: §e{0}', 'fmt(s.returned ?? 0)', true],
+        ['best', 219, 672, 'Best win: §a{0}', 'Mejor premio: §a{0}', 'fmt(s.best ?? 0)', true],
         ['net', 218, 671, 'Net result: {0}', 'Resultado: {0}', "(net >= 0 ? '§a+' : '§c-') + fmt(Math.abs(net)) + '§r'"],
-    ].map(([name, enKey, esKey, en, es, statsValue]) => ({
+    ].map(([name, enKey, esKey, en, es, statsValue, statsAmount]) => ({
         directory: 'casino', dictionary: 'lang.js', file: 'stats.js',
         entry: 'export async function showStats(p) {', field: 'st.' + name,
-        statsValue, statsRow: `t(p, 'st.${name}', ${statsValue})`,
+        statsAmount, statsValue, statsRow: `t(p, 'st.${name}', ${statsValue})`,
         keys: [['en', 'script.lang.str_' + enKey, en], ['es', 'script.lang.str_' + esKey, es]],
     }));
     const btaSingleSlotSites = [
@@ -5885,6 +5888,13 @@ ${btaReadLocale.replace(/^/gm, '    ')}
         const sites = btaSingleSlotSites.filter(site => site.chatName);
         if (!dictionary || !sites.every(site => bank.includes(site.entry) &&
             bank.includes(site.chat) && bank.indexOf(site.chat) === bank.lastIndexOf(site.chat) &&
+            btaSingleSlotNodes(dictionary, site).length === site.keys.length)) return [];
+        return sites.flatMap(site => site.keys.map(([, key, source]) => [key, source]));
+    };
+    NS.btaCasinoAmountFields = (stats, dictionary) => {
+        const sites = btaCasinoStatsFields.filter(site => site.statsAmount);
+        if (!stats.includes(btaCasinoStatsSetup) || !sites.every(site => stats.includes(site.entry) &&
+            stats.includes(site.statsRow) && stats.indexOf(site.statsRow) === stats.lastIndexOf(site.statsRow) &&
             btaSingleSlotNodes(dictionary, site).length === site.keys.length)) return [];
         return sites.flatMap(site => site.keys.map(([, key, source]) => [key, source]));
     };

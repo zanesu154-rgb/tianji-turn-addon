@@ -349,6 +349,19 @@
                     normalize(historical.get(key)) !== normalize(source));
                 if (translated.length && translated.length < fields.length) reserve(bankDictionary, fields);
             }
+            const stats = folder + 'casino/stats.js', casinoDictionary = folder + 'casino/lang.js';
+            if (scriptInfos.get(stats)?.ast && scriptInfos.get(casinoDictionary)?.ast) {
+                const fields = NS.btaCasinoAmountFields(await fs.readText(stats), scriptInfos.get(casinoDictionary).ast);
+                const normalize = value => NS.numberedValue(value, true);
+                const untranslated = fields.filter(([key, source]) => {
+                    const value = normalize(historical.get(key) || '');
+                    return !value || value === normalize(source);
+                });
+                if (untranslated.length === 1 && fields.every(([key, source]) => {
+                    const value = languages.get('en_US')?.map.get(key);
+                    return !value || normalize(value) === normalize(source);
+                })) reserve(casinoDictionary, fields);
+            }
             const match = folder + 'ball/match.js', narrator = folder + 'ball/i18n.js';
             if (scriptInfos.get(match)?.ast && scriptInfos.get(narrator)?.ast) {
                 const fields = NS.btaNarratorFields(await fs.readText(match), scriptInfos.get(narrator).ast);
