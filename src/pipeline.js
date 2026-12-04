@@ -1143,7 +1143,7 @@
                 const templates = [];
                 for (const variant of site.keys) {
                     const [lang, key, source, alternate] = variant;
-                    if ((site.chatName || site.chatValue || site.narrator || site.spinButton || site.balanceBody) &&
+                    if ((site.chatName || site.chatValue || site.narrator || site.spinButton || site.balanceBody || site.netBody) &&
                         !NS.btaSingleSlotDictionary(pending.get(dictionary), scriptInfos.get(dictionary)?.ast,
                             { ...site, keys: [variant] })) continue;
                     const owners = ctx.keyFiles.get(key);
@@ -1603,6 +1603,8 @@
                     pending.set(file, NS.patchBtaSpinButton(pending.get(file), site, routes));
                 } else if (site.balanceBody) {
                     pending.set(file, NS.patchBtaLuckyBalance(pending.get(file), site, routes));
+                } else if (site.netBody) {
+                    pending.set(file, NS.patchBtaCasinoNet(pending.get(file), site, routes));
                 } else if (site.chat) {
                     pending.set(file, NS.patchBtaChatNotice(pending.get(file), site, routes));
                 } else if (site.dropdown) {

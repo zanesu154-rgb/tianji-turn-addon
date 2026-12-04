@@ -3346,6 +3346,13 @@ export function show(player, item) {
     } catch (error) {
         check(btaLuckyBalance, false, error.stack);
     }
+    const btaCasinoNet = '#199 BTA6 赌场统计净盈亏行复用作者语言旧键';
+    try {
+        await require('./bta-casino-net-regressions.js').checkBtaCasinoNet();
+        check(btaCasinoNet, true);
+    } catch (error) {
+        check(btaCasinoNet, false, error.stack);
+    }
     const btaOnDuty = '#199 BTA6 值班动作栏复用职业键并保留 HUD 选择';
     try {
         await require('./bta-on-duty-regressions.js').checkBtaOnDuty();
