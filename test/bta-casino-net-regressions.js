@@ -52,8 +52,8 @@ export async function showStats(p) {
 `],
         [enPath, authorLang], [esPath, authorLang],
     ]);
-    async function convert(feedback) {
-        const mem = new MemFS([...source, ...feedback]);
+    async function convert(feedback, sourceFiles = source) {
+        const mem = new MemFS([...sourceFiles, ...feedback]);
         await NS.runPipeline(mem, { targetLangs: ['en_US', 'es_ES', 'zh_CN'], fillMissing: true });
         return mem.files;
     }
@@ -85,6 +85,17 @@ export async function showStats(p) {
         assert.equal(box.form.back[1], 'back-icon');
         return box.form;
     }
+    const amounts = rows.filter(([, , , , , , currency]) => currency);
+    const originalScripts = new Map([...source].filter(([path]) => !path.endsWith('.lang')));
+    const partialChinese = mark + authorRows(amounts.flatMap(([, a, b, , , translated]) =>
+        [[keyOf(a), translated], [keyOf(b), translated]]).filter(([key]) => key !== keyOf(217)));
+    const partial = await convert([[zhPath, partialChinese]], originalScripts);
+    const dictionary = partial.get(scripts + 'lang.js');
+    for (const [, a, b, enSource, esSource] of amounts) {
+        assert.ok(dictionary.includes(JSON.stringify([enSource, keyOf(a)])), enSource);
+        assert.ok(dictionary.includes(JSON.stringify([esSource, keyOf(b)])), esSource);
+    }
+
     const fresh = await convert([]);
     for (const [bilingual, omitted] of [[true,null], [false,null], [false,en], [false,es], [false,keyOf(213)], [false,keyOf(667)], [false,keyOf(217)], [false,keyOf(672)]]) {
         const translations = rows.flatMap(([,a,b,,,text]) => [[keyOf(a),text],[keyOf(b),text]]);

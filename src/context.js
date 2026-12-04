@@ -407,8 +407,9 @@
             const seriesI = this._seriesIdx.get(base) || [];
             if (seriesI.length > 1 || (seriesI.length === 1 && this.keyLangs.size)) {
                 const reserved = this.btaPinnedScriptKeys;
-                const owner = base === 'script.i18n.str' && reserved &&
-                    [...reserved].find(([, binding]) => binding.file === file && binding.source === text);
+                const owner = (base === 'script.i18n.str' || base === 'script.lang.str') && reserved &&
+                    [...reserved].find(([key, binding]) =>
+                        key.startsWith(base + '_') && binding.file === file && binding.source === text);
                 const free = (k) => !reserved?.has(k) && !this.claimed.has(k) && !this.entries.has(k) && !this.referenced.has(k);
                 const pos = this._seriesPos.get(base);
                 let hit = owner ? owner[0] : null, hitI = owner ? -1 : Infinity;
