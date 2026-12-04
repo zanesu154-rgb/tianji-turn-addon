@@ -38,6 +38,16 @@ export async function playSlot(p, ent) {
 }
 export function other(p) { p.sendMessage('Slot machine balance'); }
 `],
+        [scripts+'games/dice.js', `
+import { menu } from '../ui.js';
+import { t, fmt, ICON } from '../core.js';
+export async function playLucky(p, ent) {
+  const free = ent.free, opts = [5, 50, 500], bet = ent.bet;
+  const btn = [[free ? t(p, 'lw.free_spin') : t(p, 'lw.spin', fmt(bet)), ICON.wheel], ...betButtons(p, 'lucky', opts)];
+  return menu(p, btn);
+}
+export function other(p) { p.sendMessage('Lucky wheel balance'); }
+`],
         [enPath, mark+`${en}=${english}\n${es}=${spanish}\n`],
         [esPath, mark+`${en}=${english}\n${es}=${spanish}\n`],
     ]);
@@ -46,9 +56,13 @@ export function other(p) { p.sendMessage('Slot machine balance'); }
         await NS.runPipeline(mem, { targetLangs: ['en_US', 'es_ES', 'zh_CN'], fillMissing: true });
         return mem.files;
     }
-    const render = (message, table) => typeof message === 'string' ? message
-        : table.get(message.translate).replace('%1$s', () => message.with[0]);
-    async function buttons(files, author, locale, bet = 500) {
+    const render = (message, table) => {
+        if (typeof message === 'string') return message;
+        if (message.rawtext) return message.rawtext.map(part => render(part, table)).join('');
+        return message.with ? table.get(message.translate).replace('%1$s', () => message.with[0])
+            : table.get(message.translate);
+    };
+    async function buttons(files, author, locale, bet = 500, game = 'playSlot', free = false) {
         class ActionFormData {
             constructor() { this.buttons = []; }
             title() { return this; }
@@ -56,12 +70,14 @@ export function other(p) { p.sendMessage('Slot machine balance'); }
             show() { return JSON.parse(JSON.stringify(this.buttons)); }
         }
         const getLang = p => p.author === 'es' ? 'es' : 'en';
-        const box = vm.createContext({ ActionFormData, __lfmcBtaSlotLang: getLang,
+        const box = vm.createContext({ ActionFormData, __lfmcBtaSlotLang: getLang, __lfmcBtaLuckyLang: getLang,
             t: (p, key, amount) => box.L[getLang(p)][key].replace('{0}', amount),
-            fmt: n => '$' + n, ICON: { spin: 'textures/sando_ui/spin' },
+            fmt: n => { assert.equal(free, false); return '$' + n; },
+            ICON: { spin: 'textures/sando_ui/spin', wheel: 'textures/sando_ui/wheel' },
             betButtons: () => [['Increase bet', 'bet'], ['Decrease bet', 'bet']],
         });
-        for (const [file, expose] of [['lang.js','L'], ['ui.js','menu'], ['games/slots.js','playSlot']]) {
+        const gameFile = game === 'playSlot' ? 'games/slots.js' : 'games/dice.js';
+        for (const [file, expose] of [['lang.js','L'], ['ui.js','menu'], [gameFile,game]]) {
             const content = files.get(scripts + file);
             const ast = acorn.parse(content, { sourceType: 'module', ecmaVersion: 'latest' });
             const statements = ast.body.filter(n => n.type !== 'ImportDeclaration')
@@ -69,14 +85,16 @@ export function other(p) { p.sendMessage('Slot machine balance'); }
             vm.runInContext(`{\n${statements}\nglobalThis.${expose} = ${expose};\n}`, box, { timeout: 1000 });
         }
         const player = { author, clientSystemInfo: { platformType: 'Desktop', memoryTier: 2, ...locale && {locale} } };
-        const actual = await box.playSlot(player, { kind: 'classic', bet });
+        const actual = await box[game](player, { kind: 'classic', bet, free });
         assert.deepEqual(actual.slice(1), [['Increase bet', 'bet'], ['Decrease bet', 'bet']]);
-        assert.equal(actual[0][1], 'textures/sando_ui/spin');
+        assert.equal(actual[0][1], game === 'playSlot' ? 'textures/sando_ui/spin' : 'textures/sando_ui/wheel');
         return actual[0][0];
     }
     const fresh = await convert([]);
     assert.equal(await buttons(fresh, 'es', null), 'GIRAR ($500)');
     assert.equal(await buttons(fresh, undefined, 'zh_CN', 5), 'SPIN ($5)');
+    assert.equal(await buttons(fresh, 'es', null, 500, 'playLucky'), 'GIRAR ($500)');
+    assert.equal(await buttons(fresh, undefined, 'zh_CN', 5, 'playLucky'), 'SPIN ($5)');
     for (const [bilingual, omitted] of [[true,null], [false,null], [false,en], [false,es]]) {
         const zh = mark + [[en,'旋转 ({0})'],[es,chinese]].filter(([key]) => key !== omitted)
             .map(([key,text]) => `${key}=${text}\n`).join('');
@@ -86,11 +104,16 @@ export function other(p) { p.sendMessage('Slot machine balance'); }
             const files = await convert(feedback);
             const [enTable, esTable, zhTable] = [enPath, esPath, zhPath].map(file => NS.parseLang(files.get(file)));
             for (const [key, author, client, expected] of [[en,undefined,esTable,'SPIN ($500)'],[es,'es',enTable,'GIRAR ($500)']]) {
-                const actual = await buttons(files, author, null);
-                assert.deepEqual(actual, key === omitted ? expected : { translate: key, with: ['$500'] });
-                assert.equal(render(actual, client),expected);
-                assert.equal(render(actual, zhTable),key === omitted ? expected : '旋转 ($500)');
-                assert.equal(await buttons(files, author, 'en_US'),expected);
+                for (const game of ['playSlot','playLucky']) {
+                    const actual = await buttons(files, author, null, 500, game);
+                    assert.deepEqual(actual, key === omitted ? expected : { translate: key, with: ['$500'] });
+                    assert.equal(render(actual, client),expected);
+                    assert.equal(render(actual, zhTable),key === omitted ? expected : '旋转 ($500)');
+                    assert.equal(await buttons(files, author, 'en_US', 500, game),expected);
+                }
+                const free = await buttons(files, author, null, 500, 'playLucky', true);
+                const authorTable = author === 'es' ? esTable : enTable;
+                assert.equal(render(free, authorTable), author === 'es' ? '¡GIRO GRATIS!' : 'FREE SPIN!');
             }
             feedback = paths.map(path => [path, files.get(path)]);
         }
