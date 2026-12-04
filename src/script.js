@@ -5362,7 +5362,16 @@ function __lfmcBtaCombatLine(text) {
         statsAmount, statsValue, statsRow: `t(p, 'st.${name}', ${statsValue})`,
         keys: [['en', 'script.lang.str_' + enKey, en], ['es', 'script.lang.str_' + esKey, es]],
     }));
+    const btaPaytableBonusSite = {
+        directory: 'casino', dictionary: 'lang.js', file: 'games/slots.js', field: 'slot.bonus',
+        slotStyle: 'bta-slot-bonus', paytableBonus: true,
+        keys: [
+            ['en', 'script.lang.str_229', '§e{0}§r anywhere: 2 = x{1}, 1 = x{2}'],
+            ['es', 'script.lang.str_681', '§e{0}§r en cualquier lugar: 2 = x{1}, 1 = x{2}'],
+        ],
+    };
     const btaSingleSlotSites = [
+        btaPaytableBonusSite,
         {
             directory: 'ball', file: 'match.js', slotStyle: 'bta-narrator', narrator: true,
             entry: 'export function comment(type, name, force = false) {',
@@ -5843,6 +5852,17 @@ ${btaReadLocale}
             }));
     }
 
+    const btaPaytableBonusLine = "    L.push(t(p, 'slot.bonus', symName(p, cfg.set, cfg.bonusSym), cfg.bonus2, cfg.bonus1));";
+    NS.btaPaytableBonusFields = (script, ast) => {
+        if (!ast || !script?.includes(btaPaytableStart) ||
+            [...script.matchAll(btaPaytableRowsPattern)].length !== 1 ||
+            !script.includes(btaPaytableBonusLine) ||
+            script.indexOf(btaPaytableBonusLine) !== script.lastIndexOf(btaPaytableBonusLine)) return [];
+        return btaPaytableBonusSite.keys.flatMap(([lang, key, source]) =>
+            btaSingleSlotNodes(ast, { ...btaPaytableBonusSite, keys: [[lang, key, source]] }).length === 1
+                ? [{ lang, key, source }] : []);
+    };
+
     NS.btaPaytablePinnedFields = (script, ast) => {
         if (!script?.includes(btaPaytableStart) || !script.includes(btaPaytableInfo) ||
             [...script.matchAll(btaPaytableRowsPattern)].length !== 1) return [];
@@ -5860,11 +5880,13 @@ ${btaReadLocale}
             dictionary.includes(JSON.stringify([source, key]))) : [];
     };
 
-    NS.patchBtaPaytable = (script, core, routes) => {
-        const patched = script.replace(btaPaytableStart, () => btaPaytableStart + `
-  const routes = (${JSON.stringify(routes)})[__lfmcBtaPaytableLang(p)];
+    NS.patchBtaPaytable = (script, core, routes, bonus) => {
+        let patched = script.replace(btaPaytableStart, () => btaPaytableStart + `
+  const lang = __lfmcBtaPaytableLang(p);
+  const routes = (${JSON.stringify(routes)})[lang];
   const labels = new Map();
-${btaReadLocale}`)
+${btaReadLocale}
+  const canDisplay = route => route && (locale ? route.locales.includes(locale) : route.legacy);`)
             .replace(btaPaytableRowsPattern, () => `    SYMBOLS[cfg.set].forEach((s, i) => {
       const source = symName(p, cfg.set, i);
       const suffix = cfg.jackpotSym === i
@@ -5873,7 +5895,7 @@ ${btaReadLocale}`)
       const row = '§e' + source + suffix;
       L.push(row);
       const route = routes?.[s];
-      if (route && (locale ? route.locales.includes(locale) : route.legacy)) {
+      if (canDisplay(route)) {
         labels.set(row, [{ text: '§e' }, { translate: route.key }, { text: suffix }]);
       }
     });`)
@@ -5886,6 +5908,19 @@ ${btaReadLocale}`)
       ? { rawtext: parts.flatMap(part => labels.get(part.text) || [part]) }
       : body;
   } : undefined);`);
+        if (Object.keys(bonus).length) patched = patched.replace(btaPaytableBonusLine, () => `    {
+      const source = symName(p, cfg.set, cfg.bonusSym);
+      const row = t(p, 'slot.bonus', source, cfg.bonus2, cfg.bonus1);
+      L.push(row);
+      const route = (${JSON.stringify(bonus)})[lang];
+      if (canDisplay(route)) {
+        const symbol = routes?.[SYMBOLS[cfg.set][cfg.bonusSym]];
+        const label = canDisplay(symbol) ? { translate: symbol.key } : { text: source };
+        labels.set(row, [{ translate: route.key, with: { rawtext: [
+          label, { text: String(cfg.bonus2) }, { text: String(cfg.bonus1) },
+        ] } }]);
+      }
+    }`);
         return ["import { getLang as __lfmcBtaPaytableLang } from '../core.js';\n" + patched,
             core.replace(btaInfoBody, (_, head, body, mapped) =>
                 `${head}, mapBody)${body}typeof mapBody === "function" ? mapBody(${mapped}) : ${mapped}`)];
