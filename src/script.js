@@ -5461,6 +5461,15 @@ function __lfmcBtaCombatLine(text) {
             ],
         },
         {
+            directory: 'casino', dictionary: 'lang.js', file: 'stats.js',
+            entry: 'export async function showStats(p) {', field: 'st.net',
+            netBody: /(\.title\(\w+\.M\(t\(p, 'st\.title'\)\)\)\.body\()(\w+\.M\(lines\.join\('\\n'\)\))(?=\)\.button\()/g,
+            keys: [
+                ['en', 'script.lang.str_218', 'Net result: {0}'],
+                ['es', 'script.lang.str_671', 'Resultado: {0}'],
+            ],
+        },
+        {
             file: 'bank.js', entry: 'async function askAmount(p, title, max) {', field: 'all_amount',
             langImport: '__lfmcBtaBankAmountLang', sharedDictionary: 'scripts/casino/lang.js',
             dropdown: /(\[)[\w$]+\.M\(t\(p, "all_amount", fmt\(max\)\)\)(?=, \.\.\.presets\.map\(fmt\)\], \{ defaultValueIndex: 0 \}\))/g,
@@ -5540,10 +5549,16 @@ function __lfmcBtaCombatLine(text) {
             btaSingleSlotNodes(ast, site).length === 2 * site.keys.length ? site.keys.map(row => row.slice(1)) : [];
     };
 
+    const btaCasinoNetAmount = "(net >= 0 ? '§a+' : '§c-') + fmt(Math.abs(net)) + '§r'";
+    const btaCasinoNetRow = "t(p, 'st.net', " + btaCasinoNetAmount + ")";
+    const btaCasinoNetDeclaration = "const net = (s.returned ?? 0) - (s.wagered ?? 0);";
+
     function btaSingleSlotSite(script, dictionary, ast, site, hud, missions) {
         if (site.narrator) return !!script?.includes(site.entry) && [...script.matchAll(btaNarratorLine)].length === 1;
         if (site.spinButton) return !!script?.includes(site.entry) && [...script.matchAll(site.spinButton)].length === 1;
         if (site.balanceBody) return !!script?.includes(site.entry) && [...script.matchAll(site.balanceBody)].length === 1;
+        if (site.netBody) return !!script?.includes(site.entry) && script.includes(btaCasinoNetDeclaration) &&
+            script.includes(btaCasinoNetRow) && [...script.matchAll(site.netBody)].length === 1;
         if (!script?.includes(site.entry) ||
             (!site.chatName && !site.chatValue && !btaSingleSlotDictionary(dictionary, ast, site))) return false;
         if (site.dropdown) return !script.includes(site.langImport) && [...script.matchAll(site.dropdown)].length === 1;
@@ -5588,6 +5603,29 @@ ${btaReadLocale}
           ] };
         }
         return ${original.slice(prefix.length)};
+      })()`);
+
+    NS.patchBtaCasinoNet = (script, site, routes) =>
+        "import { getLang as __lfmcBtaNetLang } from './core.js';\n" +
+        script.replace(btaCasinoNetDeclaration, () => `${btaCasinoNetDeclaration}
+  const __lfmcBtaNetAmount = ${btaCasinoNetAmount};
+  let __lfmcBtaNetLine;`)
+            .replace(btaCasinoNetRow, "(__lfmcBtaNetLine = t(p, 'st.net', __lfmcBtaNetAmount))")
+            .replace(site.netBody, (_, prefix, mapped) => `${prefix}(() => {
+        const body = ${mapped};
+        const route = (${JSON.stringify(routes)})[__lfmcBtaNetLang(p)];
+${btaReadLocale}
+        if (!route || !(locale ? route.locales.includes(locale) : route.legacy) || !Array.isArray(body.rawtext)) return body;
+        // The line mapper can move the row's final reset code onto its following newline.
+        const line = __lfmcBtaNetLine;
+        const parts = body.rawtext;
+        const index = parts.findIndex((part, i) => part.text === line ||
+          (part.text === line.slice(0, -2) && parts[i + 1]?.text === '§r\\n'));
+        if (index < 0) return body;
+        const rawtext = parts.slice();
+        rawtext[index] = { translate: route.key, with: [__lfmcBtaNetAmount] };
+        if (parts[index].text !== line) rawtext[index + 1] = { text: '\\n' };
+        return { ...body, rawtext };
       })()`);
 
     NS.patchBtaNarrator = (script, routes) => script.replace(btaNarratorLine, (fallback) => `    const route = (${JSON.stringify(routes)})[type + ":" + (idx % arr.length)];

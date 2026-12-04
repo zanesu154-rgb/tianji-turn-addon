@@ -1,0 +1,110 @@
+const assert = require('node:assert/strict');
+const vm = require('node:vm');
+const { NS, MemFS } = require('./load');
+
+async function checkBtaCasinoNet() {
+    const scripts = 'BP/scripts/casino/';
+    const [enPath, esPath, zhPath] = ['en_US', 'es_ES', 'zh_CN'].map(locale => `RP/texts/${locale}.lang`);
+    const en = 'script.lang.str_218', es = 'script.lang.str_671';
+    const mark = '## ==== addon-i18n ====\n', english = 'Net result: {0}', spanish = 'Resultado: {0}';
+    const manifest = (type, id) => JSON.stringify({
+        format_version: 2,
+        header: { name: type, description: type, uuid: `00112233-4455-4677-8899-0123456789${id}`, version: [2, 7, 0] },
+        modules: [{ type, uuid: `10112233-4455-4677-8899-0123456789${id}`, version: [2, 7, 0] }],
+        dependencies: type === 'data' ? [{ module_name: '@minecraft/server-ui', version: '2.0.0' }] : [],
+    });
+    const source = new Map([
+        ['BP/manifest.json', manifest('data', '01')], ['RP/manifest.json', manifest('resources', '02')],
+        [scripts+'lang.js', `
+const en = {'st.net': '${english}', 'st.title': 'Personal statistics', 'st.by_game': '§6Games:', back: 'Go back'};
+const es = {'st.net': '${spanish}', 'st.title': 'Estadísticas personales', 'st.by_game': '§6Juegos:', back: 'Volver'};
+export const L = { en, es };
+`],
+        [scripts+'stats.js', `
+import { ActionFormData } from '@minecraft/server-ui';
+export async function showStats(p) {
+  const s = load(p);
+  const net = (s.returned ?? 0) - (s.wagered ?? 0);
+  const lines = [
+    'Games played: ' + (s.played ?? 0), 'Wins: 0', 'Losses: 0', 'Pushes: 0', 'Total wager: 0', 'Total payout: 0',
+    t(p, 'st.net', (net >= 0 ? '§a+' : '§c-') + fmt(Math.abs(net)) + '§r'), 'Best win: 0', '',
+    t(p, 'st.by_game'),
+  ];
+  const f = new ActionFormData().title(t(p, 'st.title')).body(lines.join('\\n')).button(t(p, 'back'), ICON.exit);
+  await show(p, f);
+}
+`],
+        [enPath, mark+`${en}=${english}\n${es}=${spanish}\n`],
+        [esPath, mark+`${en}=${english}\n${es}=${spanish}\n`],
+    ]);
+    async function convert(feedback) {
+        const mem = new MemFS([...source, ...feedback]);
+        await NS.runPipeline(mem, { targetLangs: ['en_US', 'es_ES', 'zh_CN'], fillMissing: true });
+        return mem.files;
+    }
+    const render = (message, table) => {
+        if (typeof message === 'string') return message;
+        if (message.rawtext) return message.rawtext.map(part => render(part, table)).join('');
+        return message.text ?? table.get(message.translate).replace('%1$s', () => message.with?.[0] ?? '');
+    };
+    async function stats(files, author, locale, record) {
+        class ActionFormData {
+            title(value) { this.heading = value; return this; }
+            body(value) { this.content = value; return this; }
+            button(value, icon) { this.back = [value,icon]; return this; }
+        }
+        const getLang = p => p.author === 'es' ? 'es' : 'en';
+        const box = vm.createContext({ ActionFormData, __lfmcBtaNetLang: getLang, ICON: { exit: 'back-icon' },
+            load: () => record ?? {}, fmt: n => '$' + n.toLocaleString('en-US'),
+            t: (p, key, amount) => box.L[getLang(p)][key].replace('{0}', amount),
+            show: (_p, form) => { box.form = JSON.parse(JSON.stringify(form)); },
+        });
+        for (const [file, expose] of [['lang.js', 'L'], ['stats.js', 'showStats']]) {
+            const content = files.get(scripts + file);
+            const ast = acorn.parse(content, { sourceType: 'module', ecmaVersion: 'latest' });
+            const statements = ast.body.filter(n => n.type !== 'ImportDeclaration')
+                .map(n => content.slice(n.declaration?.start ?? n.start, n.end)).join('\n');
+            vm.runInContext(`{\n${statements}\nglobalThis.${expose} = ${expose};\n}`, box, {timeout:1000});
+        }
+        await box.showStats({ author, clientSystemInfo: { platformType: 'Desktop', memoryTier: 2, ...(locale ? {locale} : {}) } });
+        assert.equal(box.form.back[1], 'back-icon');
+        return box.form;
+    }
+    const fresh = await convert([]);
+    for (const [bilingual, omitted] of [[true,null], [false,null], [false,en], [false,es]]) {
+        const zh = mark + [[en,'净盈亏：{0}'],[es,'净盈亏：%1$s']].filter(([key]) => key !== omitted)
+            .map(([key,text]) => `${key}=${text}\n`).join('');
+        const paths = bilingual ? [enPath,esPath,zhPath] : [zhPath];
+        let feedback = [[zhPath,zh]];
+        for (let round = 0; round < 3; round++) {
+            const files = await convert(feedback);
+            const [enTable, esTable, zhTable] = [enPath,esPath,zhPath].map(file => NS.parseLang(files.get(file)));
+            for (const [key, author, client, pattern] of [[en,undefined,esTable,english],[es,'es',enTable,spanish]]) {
+                for (const [entry, amount] of [
+                    [{returned:3500,wagered:1000},'§a+$2,500§r'], [{wagered:1200},'§c-$1,200§r'], [undefined,'§a+$0§r'],
+                ]) {
+                    const form = await stats(files, author, undefined, entry);
+                    const baseline = await stats(fresh, author, undefined, entry);
+                    const previous = pattern.replace('{0}', amount);
+                    const original = render(baseline.content, client);
+                    assert.ok(original.includes(previous));
+                    assert.deepEqual(form.back, baseline.back);
+                    assert.deepEqual(form.heading, baseline.heading);
+                    assert.equal(render(form.content, client), original);
+                    assert.deepEqual((await stats(files, author, 'en_US', entry)).content, baseline.content);
+                    if (key === omitted) assert.deepEqual(form.content, baseline.content);
+                    else {
+                        assert.deepEqual(form.content.rawtext.find(part => part.translate === key), { translate:key, with:[amount] });
+                        assert.equal(render(form.content, zhTable), original.replace(previous, '净盈亏：'+amount));
+                    }
+                }
+            }
+            feedback = paths.map(path => [path,files.get(path)]);
+        }
+    }
+}
+module.exports = { checkBtaCasinoNet };
+if (require.main === module) checkBtaCasinoNet().then(() => console.log('BTA casino net: PASS')).catch(error => {
+    console.error(error);
+    process.exitCode = 1;
+});
