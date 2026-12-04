@@ -5434,6 +5434,15 @@ function __lfmcBtaCombatLine(text) {
             ],
         },
         {
+            directory: 'casino', dictionary: 'lang.js', file: 'games/slots.js',
+            entry: 'export async function playSlot(p, ent) {', field: 'slot.spin', pairedField: 'lw.spin',
+            slotButton: /t\(p, 'slot\.spin', fmt\(bet\)\)(?=, ICON\.spin\], \.\.\.betButtons\(p, 'slot' \+ kind, opts\))/g,
+            keys: [
+                ['en', 'script.lang.str_225', 'SPIN ({0})'],
+                ['es', 'script.lang.str_678', 'GIRAR ({0})'],
+            ],
+        },
+        {
             file: 'bank.js', entry: 'async function askAmount(p, title, max) {', field: 'all_amount',
             langImport: '__lfmcBtaBankAmountLang', sharedDictionary: 'scripts/casino/lang.js',
             dropdown: /(\[)[\w$]+\.M\(t\(p, "all_amount", fmt\(max\)\)\)(?=, \.\.\.presets\.map\(fmt\)\], \{ defaultValueIndex: 0 \}\))/g,
@@ -5486,17 +5495,21 @@ function __lfmcBtaCombatLine(text) {
         }
         const tables = ast.body.flatMap(node => node.type === 'VariableDeclaration' ? node.declarations : []);
         return site.keys.flatMap(([lang, , source]) => {
-            const table = tables.find(node => node.id.name === (shared ? lang : lang.toUpperCase()))?.init;
+            const table = tables.find(node => node.id.name === (shared || site.pairedField ? lang : lang.toUpperCase()))?.init;
             if (table?.type !== 'ObjectExpression') return [];
-            const fields = table.properties.filter(prop => propKey(prop) === site.field);
-            return fields.length === 1 && fields[0].value.value === source ? [fields[0].value] : [];
+            const names = site.pairedField ? [site.field, site.pairedField] : [site.field];
+            const nodes = names.map(name => {
+                const fields = table.properties.filter(prop => propKey(prop) === name);
+                return fields.length === 1 && fields[0].value.value === source ? fields[0].value : null;
+            });
+            return nodes.every(Boolean) ? nodes : [];
         });
     }
 
     function btaSingleSlotDictionary(dict, ast, site, shared = false) {
         if (site.narrator) return !!dict && !!ast && btaSingleSlotNodes(ast, site).length === 2 * site.keys.length &&
             site.keys.every(([, key, en, es]) => [en, es].every(source => dict.includes(JSON.stringify([source, key]))));
-        return !!dict && !!ast && btaSingleSlotNodes(ast, site, shared).length === site.keys.length &&
+        return !!dict && !!ast && btaSingleSlotNodes(ast, site, shared).length === site.keys.length * (site.pairedField ? 2 : 1) &&
             site.keys.every(([, key, source]) => dict.includes(JSON.stringify([source, key])));
     }
 
@@ -5511,6 +5524,7 @@ function __lfmcBtaCombatLine(text) {
 
     function btaSingleSlotSite(script, dictionary, ast, site, hud, missions) {
         if (site.narrator) return !!script?.includes(site.entry) && [...script.matchAll(btaNarratorLine)].length === 1;
+        if (site.slotButton) return !!script?.includes(site.entry) && [...script.matchAll(site.slotButton)].length === 1;
         if (!script?.includes(site.entry) ||
             (!site.chatName && !site.chatValue && !btaSingleSlotDictionary(dictionary, ast, site))) return false;
         if (site.dropdown) return !script.includes(site.langImport) && [...script.matchAll(site.dropdown)].length === 1;
@@ -5531,6 +5545,16 @@ function __lfmcBtaCombatLine(text) {
 
     const btaReadLocale = `        let locale = "";
         try { locale = String(p.clientSystemInfo?.locale || "").toLowerCase().replace(/-/g, "_"); } catch { }`;
+
+    NS.patchBtaSlotSpin = (script, site, routes) => `import { getLang as __lfmcBtaSlotLang } from '../core.js';\n` +
+        script.replace(site.slotButton, () => `(() => {
+        const amount = fmt(bet);
+        const route = (${JSON.stringify(routes)})[__lfmcBtaSlotLang(p)];
+${btaReadLocale}
+        if (route && (locale ? route.locales.includes(locale) : route.legacy))
+          return { translate: route.key, with: [amount] };
+        return t(p, 'slot.spin', amount);
+      })()`);
 
     NS.patchBtaNarrator = (script, routes) => script.replace(btaNarratorLine, (fallback) => `    const route = (${JSON.stringify(routes)})[type + ":" + (idx % arr.length)];
 ${btaReadLocale}
