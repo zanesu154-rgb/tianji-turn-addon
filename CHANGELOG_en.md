@@ -4,12 +4,13 @@ Grouped by date; each day shows the last version of that day (the current versio
 
 [简体中文](CHANGELOG.md)
 
-## 2026.12.04-122 (2026-12-04)
+## 2026.12.04-123 (2026-12-04)
 
 ### Fixed
 
 - The BTA6 slot machine spin button uses existing translations and preserves the bet amount and button icon.
 - The BTA6 Lucky Wheel paid spin button uses existing translations and preserves free spins and daily rewards.
+- The BTA6 Lucky Wheel balance line uses existing translations and preserves amounts, colors, and result text.
 
 ## 2026.12.03-120 (2026-12-03)
 

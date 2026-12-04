@@ -1132,6 +1132,8 @@
                 const missions = site.countdown ? folder + 'missions.js' : null;
                 if (!NS.btaSingleSlotSite(pending.get(file), pending.get(dictionary), scriptInfos.get(dictionary)?.ast,
                     site, pending.get(hud), pending.get(missions))) continue;
+                if (site.balanceBody && !pending.get(siteFolder + 'ui.js')?.includes(
+                    "export function balanceLine(p) { return t(p, 'balance', fmt(chips(p)), fmt(cash(p))); }")) continue;
                 const shared = site.sharedDictionary && (bp ? `${bp}/${site.sharedDictionary}` : site.sharedDictionary);
                 if (shared && !NS.btaSingleSlotDictionary(pending.get(shared), scriptInfos.get(shared)?.ast, site, true)) continue;
                 const style = site.slotStyle || site.numbered || true;
@@ -1141,7 +1143,7 @@
                 const templates = [];
                 for (const variant of site.keys) {
                     const [lang, key, source, alternate] = variant;
-                    if ((site.chatName || site.chatValue || site.narrator || site.spinButton) &&
+                    if ((site.chatName || site.chatValue || site.narrator || site.spinButton || site.balanceBody) &&
                         !NS.btaSingleSlotDictionary(pending.get(dictionary), scriptInfos.get(dictionary)?.ast,
                             { ...site, keys: [variant] })) continue;
                     const owners = ctx.keyFiles.get(key);
@@ -1599,6 +1601,8 @@
                     pending.set(hud, display);
                 } else if (site.spinButton) {
                     pending.set(file, NS.patchBtaSpinButton(pending.get(file), site, routes));
+                } else if (site.balanceBody) {
+                    pending.set(file, NS.patchBtaLuckyBalance(pending.get(file), site, routes));
                 } else if (site.chat) {
                     pending.set(file, NS.patchBtaChatNotice(pending.get(file), site, routes));
                 } else if (site.dropdown) {

@@ -3339,6 +3339,13 @@ export function show(player, item) {
     } catch (error) {
         check(btaSlotSpin, false, error.stack);
     }
+    const btaLuckyBalance = '#199 BTA6 幸运轮盘正文首行按作者语言复用余额旧键';
+    try {
+        await require('./bta-lucky-balance-regressions.js').checkBtaLuckyBalance();
+        check(btaLuckyBalance, true);
+    } catch (error) {
+        check(btaLuckyBalance, false, error.stack);
+    }
     const btaOnDuty = '#199 BTA6 值班动作栏复用职业键并保留 HUD 选择';
     try {
         await require('./bta-on-duty-regressions.js').checkBtaOnDuty();
