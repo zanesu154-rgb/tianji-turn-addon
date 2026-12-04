@@ -5465,6 +5465,15 @@ function __lfmcBtaCombatLine(text) {
             spinButton: /(?<=\[\[free \? t\(p, 'lw\.free_spin'\) : )t\(p, 'lw\.spin', fmt\(bet\)\)(?=, ICON\.wheel\], \.\.\.betButtons\(p, 'lucky', opts\))/g,
             keys: btaCasinoSpinKeys,
         },
+        {
+            directory: 'casino', dictionary: 'lang.js', file: 'games/dice.js',
+            entry: 'export async function playLucky(p, ent) {', field: 'balance', numbered: 'bta-daily',
+            balanceBody: /(menu\(p, t\(p, 'game\.lucky_wheel'\), )balanceLine\(p\) \+ '\\n\\n' \+ last(?=, btn\))/g,
+            keys: [
+                ['en', 'script.lang.str_161', 'Chips: §a{0}§r   Cash: §2{1}§r'],
+                ['es', 'script.lang.str_620', 'Fichas: §a{0}§r   Efectivo: §2{1}§r'],
+            ],
+        },
         ...btaCasinoStatsFields,
         {
             file: 'bank.js', entry: 'async function askAmount(p, title, max) {', field: 'all_amount',
