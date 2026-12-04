@@ -376,11 +376,15 @@
                 const slotScript = await fs.readText(slots), casinoAst = scriptInfos.get(casinoDictionary).ast;
                 const bonus = NS.btaPaytableBonusFields(slotScript, casinoAst);
                 const normalize = value => NS.numberedValue(value, 'bta-slot-bonus');
-                const translated = bonus.some(({ key, source }) => {
+                const translated = bonus.filter(({ key, source }) => {
                     const value = historical.get(key);
                     return value && validPaytableBonus(value) && normalize(value) !== normalize(source);
                 });
-                if (bonus.length === 2 && translated && bonus.every(({ key, source }) => {
+                // A changed order of parameters or literal counts can defeat ordinal alignment.
+                const order = value => (normalize(value).match(/%[123]\$s|\d+/g) || []).join(',');
+                const needsPin = translated.length === 1 || translated.some(({ key, source }) =>
+                    order(historical.get(key)) !== order(source));
+                if (bonus.length === 2 && needsPin && bonus.every(({ key, source }) => {
                     const value = languages.get('en_US')?.map.get(key);
                     return !value || normalize(value) === normalize(source);
                 })) reserve(casinoDictionary, bonus.map(({ key, source }) => [key, source]));
