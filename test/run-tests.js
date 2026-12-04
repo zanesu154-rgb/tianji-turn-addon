@@ -3339,6 +3339,13 @@ export function show(player, item) {
     } catch (error) {
         check(btaSlotSpin, false, error.stack);
     }
+    const btaCasinoRaise = '#199 BTA6 赌场加注按钮复用作者语言旧键';
+    try {
+        await require('./bta-casino-raise-regressions.js').checkBtaCasinoRaise();
+        check(btaCasinoRaise, true);
+    } catch (error) {
+        check(btaCasinoRaise, false, error.stack);
+    }
     const btaLuckyBalance = '#199 BTA6 幸运轮盘正文首行按作者语言复用余额旧键';
     try {
         await require('./bta-lucky-balance-regressions.js').checkBtaLuckyBalance();
