@@ -3332,7 +3332,7 @@ export function show(player, item) {
     } catch (error) {
         check(btaNarrator, false, error.stack);
     }
-    const btaSlotSpin = '#199 BTA6 老虎机旋转按钮按作者语言复用旧键';
+    const btaSlotSpin = '#199 BTA6 老虎机和幸运轮盘旋转按钮按作者语言复用旧键';
     try {
         await require('./bta-slot-spin-regressions.js').checkBtaSlotSpin();
         check(btaSlotSpin, true);
