@@ -4,6 +4,12 @@ Grouped by date; each day shows the last version of that day (the current versio
 
 [简体中文](CHANGELOG.md)
 
+## 2026.12.04-121 (2026-12-04)
+
+### Fixed
+
+- The BTA6 slot machine spin button uses existing translations and preserves the bet amount and button icon.
+
 ## 2026.12.03-120 (2026-12-03)
 
 ### Fixed

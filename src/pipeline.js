@@ -595,7 +595,7 @@
                     btaSingleSlotSites: pk.manifest?.header?.version?.join?.('.') === '2.7.0'
                         ? NS.btaSingleSlotSites.filter(site => {
                             const folder = 'scripts/' + (site.directory || 'bta') + '/';
-                            if (rel !== folder + 'i18n.js' && rel !== site.sharedDictionary) return false;
+                            if (rel !== folder + (site.dictionary || 'i18n.js') && rel !== site.sharedDictionary) return false;
                             const root = pk.root ? pk.root + '/' : '';
                             return scriptInfos.has(root + folder + site.file) &&
                                 (!site.sharedDictionary || NS.btaSharedSlotDictionaries(
@@ -1127,7 +1127,7 @@
             for (const site of NS.btaSingleSlotSites) {
                 const siteFolder = site.directory ? folder.replace(/bta\/$/, site.directory + '/') : folder;
                 const file = siteFolder + site.file;
-                const dictionary = siteFolder + 'i18n.js';
+                const dictionary = siteFolder + (site.dictionary || 'i18n.js');
                 const hud = site.escort || site.countdown ? folder + 'hud.js' : null;
                 const missions = site.countdown ? folder + 'missions.js' : null;
                 if (!NS.btaSingleSlotSite(pending.get(file), pending.get(dictionary), scriptInfos.get(dictionary)?.ast,
@@ -1141,7 +1141,7 @@
                 const templates = [];
                 for (const variant of site.keys) {
                     const [lang, key, source, alternate] = variant;
-                    if ((site.chatName || site.chatValue || site.narrator) &&
+                    if ((site.chatName || site.chatValue || site.narrator || site.slotButton) &&
                         !NS.btaSingleSlotDictionary(pending.get(dictionary), scriptInfos.get(dictionary)?.ast,
                             { ...site, keys: [variant] })) continue;
                     const owners = ctx.keyFiles.get(key);
@@ -1597,6 +1597,8 @@
                     const [mission, display] = NS.patchBtaEscort(pending.get(file), pending.get(hud), site, routes);
                     pending.set(file, mission);
                     pending.set(hud, display);
+                } else if (site.slotButton) {
+                    pending.set(file, NS.patchBtaSlotSpin(pending.get(file), site, routes));
                 } else if (site.chat) {
                     pending.set(file, NS.patchBtaChatNotice(pending.get(file), site, routes));
                 } else if (site.dropdown) {
