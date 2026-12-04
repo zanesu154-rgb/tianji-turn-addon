@@ -3346,7 +3346,7 @@ export function show(player, item) {
     } catch (error) {
         check(btaLuckyBalance, false, error.stack);
     }
-    const btaCasinoNet = '#199 BTA6 赌场统计净盈亏行复用作者语言旧键';
+    const btaCasinoNet = '#199 BTA6 赌场统计局数和净盈亏按字段复用作者语言旧键';
     try {
         await require('./bta-casino-net-regressions.js').checkBtaCasinoNet();
         check(btaCasinoNet, true);

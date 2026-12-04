@@ -7,6 +7,16 @@ async function checkBtaCasinoNet() {
     const [enPath, esPath, zhPath] = ['en_US', 'es_ES', 'zh_CN'].map(locale => `RP/texts/${locale}.lang`);
     const en = 'script.lang.str_218', es = 'script.lang.str_671';
     const mark = '## ==== addon-i18n ====\n', english = 'Net result: {0}', spanish = 'Resultado: {0}';
+    const rows = [
+        ['played', 212, 665, 'Games played: §e{0}', 'Partidas: §e{0}', '游玩局数：§e{0}'],
+        ['wins', 213, 666, 'Wins: §a{0}', 'Victorias: §a{0}', '胜场：§a{0}'],
+        ['losses', 214, 667, 'Losses: §c{0}', 'Derrotas: §c{0}', '负场：§c{0}'],
+        ['pushes', 215, 668, 'Pushes: §7{0}', 'Empates: §7{0}', '平局：§7{0}'],
+    ];
+    const keyOf = id => 'script.lang.str_' + id;
+    const countSource = rows.flatMap(([, a, b, enText, esText]) => [[keyOf(a),enText],[keyOf(b),esText]]);
+    const authorRows = rows => rows.map(([key, value]) => key + '=' + value + '\n').join('');
+    const authorLang = mark + authorRows([...countSource, [en,english], [es,spanish]]);
     const manifest = (type, id) => JSON.stringify({
         format_version: 2,
         header: { name: type, description: type, uuid: `00112233-4455-4677-8899-0123456789${id}`, version: [2, 7, 0] },
@@ -16,8 +26,10 @@ async function checkBtaCasinoNet() {
     const source = new Map([
         ['BP/manifest.json', manifest('data', '01')], ['RP/manifest.json', manifest('resources', '02')],
         [scripts+'lang.js', `
-const en = {'st.net': '${english}', 'st.title': 'Personal statistics', 'st.by_game': '§6Games:', back: 'Go back'};
-const es = {'st.net': '${spanish}', 'st.title': 'Estadísticas personales', 'st.by_game': '§6Juegos:', back: 'Volver'};
+const en = ${JSON.stringify(Object.fromEntries([...rows.map(([f,,,text]) => ['st.'+f,text]),
+    ['st.net',english],['st.title','Personal statistics'],['st.by_game','§6Games:'],['back','Go back']]))};
+const es = ${JSON.stringify(Object.fromEntries([...rows.map(([f,,,,text]) => ['st.'+f,text]),
+    ['st.net',spanish],['st.title','Estadísticas personales'],['st.by_game','§6Juegos:'],['back','Volver']]))};
 export const L = { en, es };
 `],
         [scripts+'stats.js', `
@@ -26,7 +38,8 @@ export async function showStats(p) {
   const s = load(p);
   const net = (s.returned ?? 0) - (s.wagered ?? 0);
   const lines = [
-    'Games played: ' + (s.played ?? 0), 'Wins: 0', 'Losses: 0', 'Pushes: 0', 'Total wager: 0', 'Total payout: 0',
+    t(p, 'st.played', s.played ?? 0), t(p, 'st.wins', s.wins ?? 0), t(p, 'st.losses', s.losses ?? 0), t(p, 'st.pushes', s.pushes ?? 0),
+    'Total wager: 0', 'Total payout: 0',
     t(p, 'st.net', (net >= 0 ? '§a+' : '§c-') + fmt(Math.abs(net)) + '§r'), 'Best win: 0', '',
     t(p, 'st.by_game'),
   ];
@@ -34,8 +47,7 @@ export async function showStats(p) {
   await show(p, f);
 }
 `],
-        [enPath, mark+`${en}=${english}\n${es}=${spanish}\n`],
-        [esPath, mark+`${en}=${english}\n${es}=${spanish}\n`],
+        [enPath, authorLang], [esPath, authorLang],
     ]);
     async function convert(feedback) {
         const mem = new MemFS([...source, ...feedback]);
@@ -54,7 +66,7 @@ export async function showStats(p) {
             button(value, icon) { this.back = [value,icon]; return this; }
         }
         const getLang = p => p.author === 'es' ? 'es' : 'en';
-        const box = vm.createContext({ ActionFormData, __lfmcBtaNetLang: getLang, ICON: { exit: 'back-icon' },
+        const box = vm.createContext({ ActionFormData, __lfmcBtaStatsLang: getLang, ICON: { exit: 'back-icon' },
             load: () => record ?? {}, fmt: n => '$' + n.toLocaleString('en-US'),
             t: (p, key, amount) => box.L[getLang(p)][key].replace('{0}', amount),
             show: (_p, form) => { box.form = JSON.parse(JSON.stringify(form)); },
@@ -71,9 +83,9 @@ export async function showStats(p) {
         return box.form;
     }
     const fresh = await convert([]);
-    for (const [bilingual, omitted] of [[true,null], [false,null], [false,en], [false,es]]) {
-        const zh = mark + [[en,'净盈亏：{0}'],[es,'净盈亏：%1$s']].filter(([key]) => key !== omitted)
-            .map(([key,text]) => `${key}=${text}\n`).join('');
+    for (const [bilingual, omitted] of [[true,null], [false,null], [false,en], [false,es], [false,keyOf(213)], [false,keyOf(667)]]) {
+        const translations = rows.flatMap(([,a,b,,,text]) => [[keyOf(a),text],[keyOf(b),text]]);
+        const zh = mark + authorRows([...translations,[en,'净盈亏：{0}'],[es,'净盈亏：%1$s']].filter(([key]) => key !== omitted));
         const paths = bilingual ? [enPath,esPath,zhPath] : [zhPath];
         let feedback = [[zhPath,zh]];
         for (let round = 0; round < 3; round++) {
@@ -81,7 +93,7 @@ export async function showStats(p) {
             const [enTable, esTable, zhTable] = [enPath,esPath,zhPath].map(file => NS.parseLang(files.get(file)));
             for (const [key, author, client, pattern] of [[en,undefined,esTable,english],[es,'es',enTable,spanish]]) {
                 for (const [entry, amount] of [
-                    [{returned:3500,wagered:1000},'§a+$2,500§r'], [{wagered:1200},'§c-$1,200§r'], [undefined,'§a+$0§r'],
+                    [{returned:3500,wagered:1000,played:8,wins:3,losses:4,pushes:1},'§a+$2,500§r'], [{wagered:1200},'§c-$1,200§r'], [undefined,'§a+$0§r'],
                 ]) {
                     const form = await stats(files, author, undefined, entry);
                     const baseline = await stats(fresh, author, undefined, entry);
@@ -92,11 +104,25 @@ export async function showStats(p) {
                     assert.deepEqual(form.heading, baseline.heading);
                     assert.equal(render(form.content, client), original);
                     assert.deepEqual((await stats(files, author, 'en_US', entry)).content, baseline.content);
-                    if (key === omitted) assert.deepEqual(form.content, baseline.content);
-                    else {
-                        assert.deepEqual(form.content.rawtext.find(part => part.translate === key), { translate:key, with:[amount] });
-                        assert.equal(render(form.content, zhTable), original.replace(previous, '净盈亏：'+amount));
+                    let expected = original;
+                    for (const [field, a, b, enSource, esSource, zhSource] of rows) {
+                        const countKey = keyOf(author === 'es' ? b : a);
+                        const amount = String(entry?.[field] ?? 0);
+                        const part = form.content.rawtext.find(part => part.translate === countKey);
+                        if (omitted === countKey) assert.equal(part, undefined);
+                        else {
+                            assert.deepEqual(part, {translate:countKey, with:[amount]});
+                            expected = expected.replace((author === 'es' ? esSource : enSource).replace('{0}', amount),
+                                zhSource.replace('{0}', amount));
+                        }
                     }
+                    const netPart = form.content.rawtext.find(part => part.translate === key);
+                    if (key === omitted) assert.equal(netPart, undefined);
+                    else {
+                        assert.deepEqual(netPart, { translate:key, with:[amount] });
+                        expected = expected.replace(previous, '净盈亏：'+amount);
+                    }
+                    assert.equal(render(form.content, zhTable), expected);
                 }
             }
             feedback = paths.map(path => [path,files.get(path)]);
