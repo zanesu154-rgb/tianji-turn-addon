@@ -362,6 +362,18 @@
                     return !value || normalize(value) === normalize(source);
                 })) reserve(casinoDictionary, fields);
             }
+            const slots = folder + 'casino/games/slots.js';
+            if (scriptInfos.get(slots)?.ast && scriptInfos.get(casinoDictionary)?.ast) {
+                const fields = NS.btaPaytablePinnedFields(await fs.readText(slots), scriptInfos.get(casinoDictionary).ast);
+                const untranslated = fields.filter(([key, source]) => {
+                    const value = historical.get(key)?.trim();
+                    return !value || value === source;
+                });
+                if (untranslated.length === 1 && fields.every(([key, source]) => {
+                    const value = languages.get('en_US')?.map.get(key);
+                    return !value || value === source;
+                })) reserve(casinoDictionary, fields);
+            }
             const match = folder + 'ball/match.js', narrator = folder + 'ball/i18n.js';
             if (scriptInfos.get(match)?.ast && scriptInfos.get(narrator)?.ast) {
                 const fields = NS.btaNarratorFields(await fs.readText(match), scriptInfos.get(narrator).ast);
@@ -1114,6 +1126,7 @@
             welcomeByRp.set(resource.root, { file, patched, groups, aliases });
         }
         const singleSlotSitesByRp = new Map(), bankHistoryByRp = new Map(), taxiEntryByRp = new Map();
+        const paytableByRp = new Map();
         const narratorAlias = (key, language) => `${key}.lfmc_narrator_${language}`;
         const narratorAliasesByRp = new Map();
         for (const [bp, resource] of pairOf) {
@@ -1136,6 +1149,15 @@
             if (history.length) {
                 if (!bankHistoryByRp.has(resource.root)) bankHistoryByRp.set(resource.root, []);
                 bankHistoryByRp.get(resource.root).push({ bank, history });
+            }
+            const casino = folder.replace(/bta\/$/, 'casino/');
+            const slots = casino + 'games/slots.js', casinoCore = casino + 'core.js', casinoDict = casino + 'lang.js';
+            const symbols = NS.btaPaytableRoutes(pending.get(slots), pending.get(casinoCore), pending.get(casinoDict),
+                scriptInfos.get(casinoDict)?.ast).filter(({ key }) =>
+                    ctx.keyFiles.get(key)?.size === 1 && ctx.keyFiles.get(key).has(casinoDict));
+            if (symbols.length) {
+                if (!paytableByRp.has(resource.root)) paytableByRp.set(resource.root, []);
+                paytableByRp.get(resource.root).push({ slots, casinoCore, symbols });
             }
             for (const site of NS.btaSingleSlotSites) {
                 const siteFolder = site.directory ? folder.replace(/bta\/$/, site.directory + '/') : folder;
@@ -1658,6 +1680,35 @@
                 if (routes.en.length || routes.es.length) pending.set(bank, NS.patchBtaBankHistory(pending.get(bank), routes));
             }
         };
+        const writePaytable = (pk, languages) => {
+            const sites = paytableByRp.get(pk.root);
+            if (!sites) return;
+            const input = packLangs.get(pk.root);
+            const tables = languages.map(locale => {
+                const entry = input.get(locale);
+                const path = entry?.path ?? (pk.root ? pk.root + '/' : '') + `texts/${locale}.lang`;
+                return [locale, parseLang(pending.get(path) ?? entry?.raw ?? '')];
+            });
+            for (const { slots, casinoCore, symbols } of sites) {
+                const routes = { en: {}, es: {} };
+                for (const { lang, id, key, source } of symbols) {
+                    const localized = ([locale, table]) => {
+                        const value = input.get(locale)?.map.get(key);
+                        return value?.trim() && value !== source && !/[\r\n]|\\n|~LINEBREAK~/.test(value) &&
+                            value === table.get(key);
+                    };
+                    const locales = tables.filter(localized).map(([locale]) => locale.toLowerCase());
+                    if (!locales.length) continue;
+                    const legacy = languages.includes('en_US') &&
+                        tables.every(entry => localized(entry) || entry[1].get(key) === source);
+                    routes[lang][id] = { key, locales, legacy };
+                }
+                if (!Object.keys(routes.en).length && !Object.keys(routes.es).length) continue;
+                const [patchedSlots, patchedCore] = NS.patchBtaPaytable(pending.get(slots), pending.get(casinoCore), routes);
+                pending.set(slots, patchedSlots);
+                pending.set(casinoCore, patchedCore);
+            }
+        };
         const writeTaxiEntry = (pk, languages) => {
             const sites = taxiEntryByRp.get(pk.root);
             if (!sites) return;
@@ -1916,6 +1967,7 @@
                 writeSingleSlotSites(pk, written);
                 writeBankHistory(pk, written);
                 writeTaxiEntry(pk, written);
+                writePaytable(pk, written);
             }
             if (written.length) await writeLanguagesJson(pk, written);
         }

@@ -3346,6 +3346,13 @@ export function show(player, item) {
     } catch (error) {
         check(btaCasinoRaise, false, error.stack);
     }
+    const btaSlotPaytable = '#199 BTA6 三滚轮老虎机赔率表复用图案名称旧键';
+    try {
+        await require('./bta-slot-paytable-regressions.js').checkBtaSlotPaytable();
+        check(btaSlotPaytable, true);
+    } catch (error) {
+        check(btaSlotPaytable, false, error.stack);
+    }
     const btaLuckyBalance = '#199 BTA6 幸运轮盘正文首行按作者语言复用余额旧键';
     try {
         await require('./bta-lucky-balance-regressions.js').checkBtaLuckyBalance();
