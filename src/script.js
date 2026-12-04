@@ -5802,6 +5802,95 @@ ${btaReadLocale}
             });
     }
 
+    const btaPaytableLabels = [
+        ['cherry', 232, 684, 'Cherry', 'Cereza'],
+        ['lemon', 233, 685, 'Lemon', 'Limón'],
+        ['bell', 234, 686, 'Bell', 'Campana'],
+        ['diamond', 235, 687, 'Diamond', 'Diamante'],
+        ['star', 236, 688, 'Star', 'Estrella'],
+        ['crown', 237, 689, 'Crown', 'Corona'],
+        ['plum', 238, 690, 'Plum', 'Ciruela'],
+        ['grape', 239, 691, 'Grape', 'Uva'],
+        ['melon', 240, 692, 'Melon', 'Sandía'],
+        ['strawberry', 241, 693, 'Strawberry', 'Fresa'],
+        ['zombie', 242, 694, 'Zombie', 'Zombi'],
+        ['creeper', 243, 243, 'Creeper', 'Creeper'],
+        ['pig', 244, 695, 'Pig', 'Cerdo'],
+        ['enderman', 245, 245, 'Enderman', 'Enderman'],
+        ['skeleton', 246, 696, 'Skeleton', 'Esqueleto'],
+        ['cow', 247, 697, 'Cow', 'Vaca'],
+        ['chicken', 248, 698, 'Chicken', 'Gallina'],
+        ['villager', 249, 699, 'Villager', 'Aldeano'],
+    ];
+    const btaPaytableStart = 'async function paytable(p, kind, cfg) {';
+    const btaPaytableRows = [
+        "    SYMBOLS[cfg.set].forEach((s, i) => {",
+        "      if (cfg.jackpotSym === i) L.push(`§e${symName(p, cfg.set, i)} x3§r  = §6${t(p, 'slot.mega')} (${fmt(jackpot(cfg.seed))})`);",
+        "      else L.push(`§e${symName(p, cfg.set, i)} x3§r  = x${cfg.pay3[i]}`);",
+        "    });",
+    ];
+    const btaPaytableRowsPattern = new RegExp(btaPaytableRows.map(line => line.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('\\r?\\n'), 'g');
+    const btaPaytableInfo = "  await info(p, t(p, 'paytable'), L.join('\\n'));";
+    const btaInfoBody = /(export async function info\(p, titleText, body)\)(\s*\{\s*const f = new ActionFormData\(\)\.title\(\w+\.M\(titleText\)\)\.body\()(\w+\.M\(body\))(?=\)\.button\()/g;
+
+    function btaPaytableFields(ast) {
+        if (!ast) return [];
+        return btaPaytableLabels.flatMap(([id, enKey, esKey, en, es]) =>
+            [['en', enKey, en], ['es', esKey, es]].flatMap(([lang, number, source]) => {
+                const key = 'script.lang.str_' + number;
+                const site = { dictionary: 'lang.js', field: 'sym.' + id, keys: [[lang, key, source]] };
+                return btaSingleSlotNodes(ast, site).length === 1 ? [{ lang, id, key, source }] : [];
+            }));
+    }
+
+    NS.btaPaytablePinnedFields = (script, ast) => {
+        if (!script?.includes(btaPaytableStart) || !script.includes(btaPaytableInfo) ||
+            [...script.matchAll(btaPaytableRowsPattern)].length !== 1) return [];
+        const fields = btaPaytableFields(ast);
+        if (fields.length !== btaPaytableLabels.length * 2) return [];
+        return [...new Map(fields.map(({ key, source }) => [key, source]))];
+    };
+
+    NS.btaPaytableRoutes = (script, core, dictionary, ast) => {
+        if (!script?.includes(btaPaytableStart) || !script.includes(btaPaytableInfo) ||
+            [...script.matchAll(btaPaytableRowsPattern)].length !== 1 ||
+            script.indexOf(btaPaytableInfo) !== script.lastIndexOf(btaPaytableInfo) ||
+            !core || [...core.matchAll(btaInfoBody)].length !== 1) return [];
+        return dictionary ? btaPaytableFields(ast).filter(({ key, source }) =>
+            dictionary.includes(JSON.stringify([source, key]))) : [];
+    };
+
+    NS.patchBtaPaytable = (script, core, routes) => {
+        const patched = script.replace(btaPaytableStart, () => btaPaytableStart + `
+  const routes = (${JSON.stringify(routes)})[__lfmcBtaPaytableLang(p)];
+  const labels = new Map();
+${btaReadLocale}`)
+            .replace(btaPaytableRowsPattern, () => `    SYMBOLS[cfg.set].forEach((s, i) => {
+      const source = symName(p, cfg.set, i);
+      const suffix = cfg.jackpotSym === i
+        ? \` x3§r  = §6\${t(p, 'slot.mega')} (\${fmt(jackpot(cfg.seed))})\`
+        : \` x3§r  = x\${cfg.pay3[i]}\`;
+      const row = '§e' + source + suffix;
+      L.push(row);
+      const route = routes?.[s];
+      if (route && (locale ? route.locales.includes(locale) : route.legacy)) {
+        labels.set(row, [{ text: '§e' }, { translate: route.key }, { text: suffix }]);
+      }
+    });`)
+            .replace(btaPaytableInfo, () => `  await info(p, t(p, 'paytable'), L.join('\\n'), labels.size ? body => {
+    // Adapt the mapped body once. Author labels outside the confirmed rows remain literal.
+    const parts = typeof body === 'string'
+      ? body.split(/(\\n)/).map(text => ({ text }))
+      : body.rawtext;
+    return Array.isArray(parts)
+      ? { rawtext: parts.flatMap(part => labels.get(part.text) || [part]) }
+      : body;
+  } : undefined);`);
+        return ["import { getLang as __lfmcBtaPaytableLang } from '../core.js';\n" + patched,
+            core.replace(btaInfoBody, (_, head, body, mapped) =>
+                `${head}, mapBody)${body}typeof mapBody === "function" ? mapBody(${mapped}) : ${mapped}`)];
+    };
+
     const btaHistoryLine = '  const lines = h.slice(0, 20).map(([day, kind, amt, note]) => `§7D${day} §f${t(p, "hist." + kind)} §e${fmt(amt)} §8${note}`);';
     const btaHistoryBody = /\.body\(([\w$]+)\.M\(lines\.join\("\\n"\) \|\| t\(p, "hist\.empty"\)\)\)/g;
 
