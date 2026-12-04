@@ -5352,6 +5352,9 @@ function __lfmcBtaCombatLine(text) {
         ['wins', 213, 666, 'Wins: §a{0}', 'Victorias: §a{0}', 's.wins ?? 0'],
         ['losses', 214, 667, 'Losses: §c{0}', 'Derrotas: §c{0}', 's.losses ?? 0'],
         ['pushes', 215, 668, 'Pushes: §7{0}', 'Empates: §7{0}', 's.pushes ?? 0'],
+        ['wagered', 216, 669, 'Total bet: §e{0}', 'Total apostado: §e{0}', 'fmt(s.wagered ?? 0)'],
+        ['returned', 217, 670, 'Total paid to you: §e{0}', 'Total cobrado: §e{0}', 'fmt(s.returned ?? 0)'],
+        ['best', 219, 672, 'Best win: §a{0}', 'Mejor premio: §a{0}', 'fmt(s.best ?? 0)'],
         ['net', 218, 671, 'Net result: {0}', 'Resultado: {0}', "(net >= 0 ? '§a+' : '§c-') + fmt(Math.abs(net)) + '§r'"],
     ].map(([name, enKey, esKey, en, es, statsValue]) => ({
         directory: 'casino', dictionary: 'lang.js', file: 'stats.js',
