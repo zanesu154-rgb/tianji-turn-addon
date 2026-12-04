@@ -4,7 +4,7 @@ Grouped by date; each day shows the last version of that day (the current versio
 
 [简体中文](CHANGELOG.md)
 
-## 2026.12.04-126 (2026-12-04)
+## 2026.12.04-127 (2026-12-04)
 
 ### Fixed
 
@@ -14,6 +14,7 @@ Grouped by date; each day shows the last version of that day (the current versio
 - The BTA6 casino statistics net result uses existing translations and preserves its sign and color.
 - BTA6 casino statistics use existing translations for games played, wins, losses, and draws while preserving counts and colors.
 - BTA6 casino statistics use existing translations for total bets, total payouts, and the best single-game win while preserving currency formatting and colors.
+- BTA6 casino raise buttons use existing translations and preserve the current bet, formatting, and icon.
 
 ## 2026.12.03-120 (2026-12-03)
 

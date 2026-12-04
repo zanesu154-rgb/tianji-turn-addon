@@ -5458,14 +5458,14 @@ function __lfmcBtaCombatLine(text) {
             directory: 'casino', dictionary: 'lang.js', file: 'games/slots.js',
             entry: 'export async function playSlot(p, ent) {', field: 'slot.spin', pairedField: 'lw.spin',
             langImport: '__lfmcBtaSlotLang',
-            spinButton: /t\(p, 'slot\.spin', fmt\(bet\)\)(?=, ICON\.spin\], \.\.\.betButtons\(p, 'slot' \+ kind, opts\))/g,
+            casinoButton: /t\(p, 'slot\.spin', fmt\(bet\)\)(?=, ICON\.spin\], \.\.\.betButtons\(p, 'slot' \+ kind, opts\))/g,
             keys: btaCasinoSpinKeys,
         },
         {
             directory: 'casino', dictionary: 'lang.js', file: 'games/dice.js',
             entry: 'export async function playLucky(p, ent) {', field: 'lw.spin', pairedField: 'slot.spin',
             langImport: '__lfmcBtaLuckyLang',
-            spinButton: /(?<=\[\[free \? t\(p, 'lw\.free_spin'\) : )t\(p, 'lw\.spin', fmt\(bet\)\)(?=, ICON\.wheel\], \.\.\.betButtons\(p, 'lucky', opts\))/g,
+            casinoButton: /(?<=\[\[free \? t\(p, 'lw\.free_spin'\) : )t\(p, 'lw\.spin', fmt\(bet\)\)(?=, ICON\.wheel\], \.\.\.betButtons\(p, 'lucky', opts\))/g,
             keys: btaCasinoSpinKeys,
         },
         {
@@ -5475,6 +5475,16 @@ function __lfmcBtaCombatLine(text) {
             keys: [
                 ['en', 'script.lang.str_161', 'Chips: §a{0}§r   Cash: §2{1}§r'],
                 ['es', 'script.lang.str_620', 'Fichas: §a{0}§r   Efectivo: §2{1}§r'],
+            ],
+        },
+        {
+            directory: 'casino', dictionary: 'lang.js', file: 'ui.js',
+            entry: 'export function betButtons(p, game, options) {', field: 'bet.up',
+            langImport: '__lfmcBtaRaiseLang', buttonCore: './core.js', buttonAmount: 'fmt(cur)',
+            casinoButton: /t\(p, 'bet\.up', fmt\(cur\)\)(?=, ICON\.bet\], \[t\(p, 'bet\.down'\), ICON\.bet\]\])/g,
+            keys: [
+                ['en', 'script.lang.str_109', 'Bet: §l{0}§r  (raise)'],
+                ['es', 'script.lang.str_575', 'Apuesta: §l{0}§r  (subir)'],
             ],
         },
         ...btaCasinoStatsFields,
@@ -5560,7 +5570,7 @@ function __lfmcBtaCombatLine(text) {
 
     function btaSingleSlotSite(script, dictionary, ast, site, hud, missions) {
         if (site.narrator) return !!script?.includes(site.entry) && [...script.matchAll(btaNarratorLine)].length === 1;
-        if (site.spinButton) return !!script?.includes(site.entry) && [...script.matchAll(site.spinButton)].length === 1;
+        if (site.casinoButton) return !!script?.includes(site.entry) && [...script.matchAll(site.casinoButton)].length === 1;
         if (site.balanceBody) return !!script?.includes(site.entry) && [...script.matchAll(site.balanceBody)].length === 1;
         if (site.statsRow) return !!script?.includes(site.entry) && script.includes(btaCasinoStatsSetup) &&
             script.includes(site.statsRow) && script.indexOf(site.statsRow) === script.lastIndexOf(site.statsRow) &&
@@ -5586,9 +5596,9 @@ function __lfmcBtaCombatLine(text) {
     const btaReadLocale = `        let locale = "";
         try { locale = String(p.clientSystemInfo?.locale || "").toLowerCase().replace(/-/g, "_"); } catch { }`;
 
-    NS.patchBtaSpinButton = (script, site, routes) => `import { getLang as ${site.langImport} } from '../core.js';\n` +
-        script.replace(site.spinButton, () => `(() => {
-        const amount = fmt(bet);
+    NS.patchBtaCasinoButton = (script, site, routes) => `import { getLang as ${site.langImport} } from '${site.buttonCore ?? '../core.js'}';\n` +
+        script.replace(site.casinoButton, () => `(() => {
+        const amount = ${site.buttonAmount ?? 'fmt(bet)'};
         const route = (${JSON.stringify(routes)})[${site.langImport}(p)];
 ${btaReadLocale}
         if (route && (locale ? route.locales.includes(locale) : route.legacy))
