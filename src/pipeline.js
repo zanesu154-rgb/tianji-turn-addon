@@ -317,6 +317,15 @@
             log(msg, 'warn');
             ctx.warn(msg);
         }
+        const validPaytableBonus = value => {
+            const normalized = NS.numberedValue(value, 'bta-slot-bonus');
+            let rest = normalized;
+            for (const slot of ['%1$s', '%2$s', '%3$s']) {
+                if (rest.split(slot).length !== 2) return false;
+                rest = rest.replace(slot, '');
+            }
+            return !/%|\{\d+\}|[\r\n]|\\n|~LINEBREAK~/.test(rest);
+        };
         // Pin verified BTA display fields when a partial history cannot establish their order.
         // Keep the regular series ordinals so surrounding fields still use the alignment plan.
         if (opt.injectRuntime) for (const bp of packs.filter(pk => pk.type === 'BP' &&
@@ -367,9 +376,11 @@
                 const slotScript = await fs.readText(slots), casinoAst = scriptInfos.get(casinoDictionary).ast;
                 const bonus = NS.btaPaytableBonusFields(slotScript, casinoAst);
                 const normalize = value => NS.numberedValue(value, 'bta-slot-bonus');
-                const translated = bonus.filter(({ key, source }) => historical.get(key)?.trim() &&
-                    normalize(historical.get(key)) !== normalize(source));
-                if (bonus.length === 2 && translated.length === 1 && bonus.every(({ key, source }) => {
+                const translated = bonus.some(({ key, source }) => {
+                    const value = historical.get(key);
+                    return value && validPaytableBonus(value) && normalize(value) !== normalize(source);
+                });
+                if (bonus.length === 2 && translated && bonus.every(({ key, source }) => {
                     const value = languages.get('en_US')?.map.get(key);
                     return !value || normalize(value) === normalize(source);
                 })) reserve(casinoDictionary, bonus.map(({ key, source }) => [key, source]));
@@ -1136,15 +1147,7 @@
         }
         const singleSlotSitesByRp = new Map(), bankHistoryByRp = new Map(), taxiEntryByRp = new Map();
         const paytableByRp = new Map();
-        const validPaytableBonus = value => {
-            const normalized = NS.numberedValue(value, 'bta-slot-bonus');
-            let rest = normalized;
-            for (const slot of ['%1$s', '%2$s', '%3$s']) {
-                if (rest.split(slot).length !== 2) return false;
-                rest = rest.replace(slot, '');
-            }
-            return !/%|\{\d+\}|[\r\n]|\\n|~LINEBREAK~/.test(rest);
-        };
+
         const narratorAlias = (key, language) => `${key}.lfmc_narrator_${language}`;
         const narratorAliasesByRp = new Map();
         for (const [bp, resource] of pairOf) {

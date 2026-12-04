@@ -181,6 +181,11 @@ async function paytable(p, kind, cfg) {
             backfill = [[langPaths[2], files.get(langPaths[2])]];
         }
     }
+    const reordered = await convert([[langPaths[2], lang(translations) + bonusLang(bonusTranslations)]], sourceOnly);
+    const reorderedBody = (await form(reordered, 'en')).content;
+    const reorderedNote = reorderedBody.rawtext.find(part => part.translate === bonusKeys[0]);
+    assert.deepEqual(reorderedNote.with.rawtext.slice(1), [{ text: '6' }, { text: '1' }]);
+    assert.ok(render(reorderedNote, NS.parseLang(reordered.get(langPaths[2]))).startsWith('一图案 x1，二图案 x6，目标 §e'));
     const incomplete = await convert([[langPaths[2], lang(translations) +
         bonusLang(['只显示 %1$s 和 %2$s', bonusTranslations[1]])]]);
     assert.ok(!(await form(incomplete, 'en')).content.rawtext.some(part => part.translate === bonusKeys[0]));
