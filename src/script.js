@@ -5345,6 +5345,20 @@ function __lfmcBtaCombatLine(text) {
         ['en', 'script.lang.str_225', 'SPIN ({0})'],
         ['es', 'script.lang.str_678', 'GIRAR ({0})'],
     ];
+    const btaCasinoStatsBody = /(\.title\(\w+\.M\(t\(p, 'st\.title'\)\)\)\.body\()(\w+\.M\(lines\.join\('\\n'\)\))(?=\)\.button\()/g;
+    const btaCasinoStatsSetup = "const net = (s.returned ?? 0) - (s.wagered ?? 0);";
+    const btaCasinoStatsFields = [
+        ['played', 212, 665, 'Games played: §e{0}', 'Partidas: §e{0}', 's.played ?? 0'],
+        ['wins', 213, 666, 'Wins: §a{0}', 'Victorias: §a{0}', 's.wins ?? 0'],
+        ['losses', 214, 667, 'Losses: §c{0}', 'Derrotas: §c{0}', 's.losses ?? 0'],
+        ['pushes', 215, 668, 'Pushes: §7{0}', 'Empates: §7{0}', 's.pushes ?? 0'],
+        ['net', 218, 671, 'Net result: {0}', 'Resultado: {0}', "(net >= 0 ? '§a+' : '§c-') + fmt(Math.abs(net)) + '§r'"],
+    ].map(([name, enKey, esKey, en, es, statsValue]) => ({
+        directory: 'casino', dictionary: 'lang.js', file: 'stats.js',
+        entry: 'export async function showStats(p) {', field: 'st.' + name,
+        statsValue, statsRow: `t(p, 'st.${name}', ${statsValue})`,
+        keys: [['en', 'script.lang.str_' + enKey, en], ['es', 'script.lang.str_' + esKey, es]],
+    }));
     const btaSingleSlotSites = [
         {
             directory: 'ball', file: 'match.js', slotStyle: 'bta-narrator', narrator: true,
@@ -5451,24 +5465,7 @@ function __lfmcBtaCombatLine(text) {
             spinButton: /(?<=\[\[free \? t\(p, 'lw\.free_spin'\) : )t\(p, 'lw\.spin', fmt\(bet\)\)(?=, ICON\.wheel\], \.\.\.betButtons\(p, 'lucky', opts\))/g,
             keys: btaCasinoSpinKeys,
         },
-        {
-            directory: 'casino', dictionary: 'lang.js', file: 'games/dice.js',
-            entry: 'export async function playLucky(p, ent) {', field: 'balance', numbered: 'bta-daily',
-            balanceBody: /(menu\(p, t\(p, 'game\.lucky_wheel'\), )balanceLine\(p\) \+ '\\n\\n' \+ last(?=, btn\))/g,
-            keys: [
-                ['en', 'script.lang.str_161', 'Chips: §a{0}§r   Cash: §2{1}§r'],
-                ['es', 'script.lang.str_620', 'Fichas: §a{0}§r   Efectivo: §2{1}§r'],
-            ],
-        },
-        {
-            directory: 'casino', dictionary: 'lang.js', file: 'stats.js',
-            entry: 'export async function showStats(p) {', field: 'st.net',
-            netBody: /(\.title\(\w+\.M\(t\(p, 'st\.title'\)\)\)\.body\()(\w+\.M\(lines\.join\('\\n'\)\))(?=\)\.button\()/g,
-            keys: [
-                ['en', 'script.lang.str_218', 'Net result: {0}'],
-                ['es', 'script.lang.str_671', 'Resultado: {0}'],
-            ],
-        },
+        ...btaCasinoStatsFields,
         {
             file: 'bank.js', entry: 'async function askAmount(p, title, max) {', field: 'all_amount',
             langImport: '__lfmcBtaBankAmountLang', sharedDictionary: 'scripts/casino/lang.js',
@@ -5549,16 +5546,13 @@ function __lfmcBtaCombatLine(text) {
             btaSingleSlotNodes(ast, site).length === 2 * site.keys.length ? site.keys.map(row => row.slice(1)) : [];
     };
 
-    const btaCasinoNetAmount = "(net >= 0 ? '§a+' : '§c-') + fmt(Math.abs(net)) + '§r'";
-    const btaCasinoNetRow = "t(p, 'st.net', " + btaCasinoNetAmount + ")";
-    const btaCasinoNetDeclaration = "const net = (s.returned ?? 0) - (s.wagered ?? 0);";
-
     function btaSingleSlotSite(script, dictionary, ast, site, hud, missions) {
         if (site.narrator) return !!script?.includes(site.entry) && [...script.matchAll(btaNarratorLine)].length === 1;
         if (site.spinButton) return !!script?.includes(site.entry) && [...script.matchAll(site.spinButton)].length === 1;
         if (site.balanceBody) return !!script?.includes(site.entry) && [...script.matchAll(site.balanceBody)].length === 1;
-        if (site.netBody) return !!script?.includes(site.entry) && script.includes(btaCasinoNetDeclaration) &&
-            script.includes(btaCasinoNetRow) && [...script.matchAll(site.netBody)].length === 1;
+        if (site.statsRow) return !!script?.includes(site.entry) && script.includes(btaCasinoStatsSetup) &&
+            script.includes(site.statsRow) && script.indexOf(site.statsRow) === script.lastIndexOf(site.statsRow) &&
+            [...script.matchAll(btaCasinoStatsBody)].length === 1;
         if (!script?.includes(site.entry) ||
             (!site.chatName && !site.chatValue && !btaSingleSlotDictionary(dictionary, ast, site))) return false;
         if (site.dropdown) return !script.includes(site.langImport) && [...script.matchAll(site.dropdown)].length === 1;
@@ -5605,28 +5599,40 @@ ${btaReadLocale}
         return ${original.slice(prefix.length)};
       })()`);
 
-    NS.patchBtaCasinoNet = (script, site, routes) =>
-        "import { getLang as __lfmcBtaNetLang } from './core.js';\n" +
-        script.replace(btaCasinoNetDeclaration, () => `${btaCasinoNetDeclaration}
-  const __lfmcBtaNetAmount = ${btaCasinoNetAmount};
-  let __lfmcBtaNetLine;`)
-            .replace(btaCasinoNetRow, "(__lfmcBtaNetLine = t(p, 'st.net', __lfmcBtaNetAmount))")
-            .replace(site.netBody, (_, prefix, mapped) => `${prefix}(() => {
+    NS.patchBtaCasinoStats = (script, fields) => {
+        const routes = {};
+        for (const [site, entries] of fields) {
+            routes[site.field] = entries;
+            script = script.replace(site.statsRow, () => `__lfmcBtaStatsLine('${site.field}', ${site.statsValue})`);
+        }
+        return "import { getLang as __lfmcBtaStatsLang } from './core.js';\n" +
+            script.replace(btaCasinoStatsSetup, () => `${btaCasinoStatsSetup}
+  const __lfmcBtaStatsLines = [];
+  const __lfmcBtaStatsLine = (field, value) => {
+    const line = t(p, field, value);
+    __lfmcBtaStatsLines.push([field, line, String(value)]);
+    return line;
+  };`)
+            .replace(btaCasinoStatsBody, (_, prefix, mapped) => `${prefix}(() => {
         const body = ${mapped};
-        const route = (${JSON.stringify(routes)})[__lfmcBtaNetLang(p)];
+        if (!Array.isArray(body.rawtext)) return body;
+        const routes = ${JSON.stringify(routes)};
+        const lang = __lfmcBtaStatsLang(p);
 ${btaReadLocale}
-        if (!route || !(locale ? route.locales.includes(locale) : route.legacy) || !Array.isArray(body.rawtext)) return body;
-        // The line mapper can move the row's final reset code onto its following newline.
-        const line = __lfmcBtaNetLine;
-        const parts = body.rawtext;
-        const index = parts.findIndex((part, i) => part.text === line ||
-          (part.text === line.slice(0, -2) && parts[i + 1]?.text === '§r\\n'));
-        if (index < 0) return body;
-        const rawtext = parts.slice();
-        rawtext[index] = { translate: route.key, with: [__lfmcBtaNetAmount] };
-        if (parts[index].text !== line) rawtext[index + 1] = { text: '\\n' };
+        const rawtext = body.rawtext.slice();
+        for (const [field, line, value] of __lfmcBtaStatsLines) {
+          const route = routes[field][lang];
+          if (!route || !(locale ? route.locales.includes(locale) : route.legacy)) continue;
+          // The line mapper can move the row's final reset code onto its following newline.
+          const index = rawtext.findIndex((part, i) => part.text === line ||
+            (line.endsWith('§r') && part.text === line.slice(0, -2) && rawtext[i + 1]?.text === '§r\\n'));
+          if (index < 0) continue;
+          if (rawtext[index].text !== line) rawtext[index + 1] = { text: '\\n' };
+          rawtext[index] = { translate: route.key, with: [value] };
+        }
         return { ...body, rawtext };
       })()`);
+    };
 
     NS.patchBtaNarrator = (script, routes) => script.replace(btaNarratorLine, (fallback) => `    const route = (${JSON.stringify(routes)})[type + ":" + (idx % arr.length)];
 ${btaReadLocale}

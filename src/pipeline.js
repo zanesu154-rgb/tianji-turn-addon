@@ -1143,7 +1143,7 @@
                 const templates = [];
                 for (const variant of site.keys) {
                     const [lang, key, source, alternate] = variant;
-                    if ((site.chatName || site.chatValue || site.narrator || site.spinButton || site.balanceBody || site.netBody) &&
+                    if ((site.chatName || site.chatValue || site.narrator || site.spinButton || site.balanceBody || site.statsRow) &&
                         !NS.btaSingleSlotDictionary(pending.get(dictionary), scriptInfos.get(dictionary)?.ast,
                             { ...site, keys: [variant] })) continue;
                     const owners = ctx.keyFiles.get(key);
@@ -1576,6 +1576,7 @@
                 return { locale, path, raw, table: parseLang(raw) };
             });
             const countdowns = new Map();
+            const statsForms = new Map();
             for (const { file, site, templates, hud, missions } of sites) {
                 if (site.narrator) {
                     writeNarratorFallbacks(file, narratorAliasesByRp.get(pk.root), templates, output);
@@ -1603,14 +1604,16 @@
                     pending.set(file, NS.patchBtaSpinButton(pending.get(file), site, routes));
                 } else if (site.balanceBody) {
                     pending.set(file, NS.patchBtaLuckyBalance(pending.get(file), site, routes));
-                } else if (site.netBody) {
-                    pending.set(file, NS.patchBtaCasinoNet(pending.get(file), site, routes));
+                } else if (site.statsRow) {
+                    if (!statsForms.has(file)) statsForms.set(file, []);
+                    statsForms.get(file).push([site, routes]);
                 } else if (site.chat) {
                     pending.set(file, NS.patchBtaChatNotice(pending.get(file), site, routes));
                 } else if (site.dropdown) {
                     pending.set(file, NS.patchBtaBankAmount(pending.get(file), site, routes));
                 } else pending.set(file, NS.patchBtaAmountSubtitle(pending.get(file), site, routes));
             }
+            for (const [file, fields] of statsForms) pending.set(file, NS.patchBtaCasinoStats(pending.get(file), fields));
             for (const [file, { hud, sites }] of countdowns) {
                 const [mission, display] = NS.patchBtaCountdowns(pending.get(file), pending.get(hud), sites);
                 pending.set(file, mission);
