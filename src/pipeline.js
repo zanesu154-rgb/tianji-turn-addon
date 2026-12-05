@@ -1252,7 +1252,7 @@
                 const siteFolder = site.directory ? folder.replace(/bta\/$/, site.directory + '/') : folder;
                 const file = siteFolder + site.file;
                 const dictionary = siteFolder + (site.dictionary || 'i18n.js');
-                const ui = site.currentBet || site.slotBalance || site.slotWin ? siteFolder + 'ui.js' : null;
+                const ui = site.currentBet || site.slotBalance || site.slotWin || site.luckyWin ? siteFolder + 'ui.js' : null;
                 if (ui && !NS.btaSlotBetUi(pending.get(ui))) continue;
                 const hud = site.escort || site.countdown ? folder + 'hud.js' : null;
                 const missions = site.countdown ? folder + 'missions.js' : null;
@@ -1279,7 +1279,7 @@
                         if (!value) continue;
                         const normalized = slotTemplate(value);
                         if (site.slotBalance && (!normalized.endsWith('§r') || /[\r\n]|\\n|~LINEBREAK~/.test(normalized))) continue;
-                        if (site.slotWin && /[\r\n]|\\n|~LINEBREAK~/.test(normalized)) continue;
+                        if ((site.slotWin || site.luckyWin) && /[\r\n]|\\n|~LINEBREAK~/.test(normalized)) continue;
                         if (!originals.has(normalized) && slots.every(slot => normalized.split(slot).length === 2) &&
                             !/%|\{\d+\}/.test(slots.reduce((rest, slot) => rest.replace(slot, ''), normalized))) {
                             translations.set(locale, normalized);
@@ -1705,6 +1705,7 @@
             const countdowns = new Map();
             const statsForms = new Map();
             const slotMenus = new Map();
+            const luckyWins = new Map();
             for (const { file, site, templates, hud, missions, ui } of sites) {
                 if (site.narrator) {
                     writeNarratorFallbacks(file, narratorAliasesByRp.get(pk.root), templates, output);
@@ -1730,6 +1731,8 @@
                     pending.set(hud, display);
                 } else if (site.casinoButton) {
                     pending.set(file, NS.patchBtaCasinoButton(pending.get(file), site, routes));
+                } else if (site.luckyWin) {
+                    luckyWins.set(file, { ui, routes });
                 } else if (ui) {
                     if (!slotMenus.has(file)) slotMenus.set(file, { ui });
                     slotMenus.get(file)[site.slotWin ? 'win' : site.slotBalance ? 'balance' : 'bet'] = routes;
@@ -1748,6 +1751,10 @@
                 const [slotScript, casinoUi] = NS.patchBtaSlotMenu(pending.get(file), pending.get(ui), routes);
                 pending.set(file, slotScript);
                 pending.set(ui, casinoUi);
+            }
+            for (const [file, { ui, routes }] of luckyWins) {
+                pending.set(file, NS.patchBtaLuckyWin(pending.get(file), routes));
+                pending.set(ui, NS.patchBtaCasinoMenuBody(pending.get(ui)));
             }
             for (const [file, fields] of statsForms) pending.set(file, NS.patchBtaCasinoStats(pending.get(file), fields));
             for (const [file, { hud, sites }] of countdowns) {
