@@ -9,7 +9,12 @@ async function checkBtaLuckyBalance() {
     const english = 'Chips: §a{0}§r   Cash: §2{1}§r';
     const spanish = 'Fichas: §a{0}§r   Efectivo: §2{1}§r';
     const chinese = '筹码：§a%1$s§r   现金：§2%2$s§r';
+    const winKeys = ['script.lang.str_171', 'script.lang.str_631'];
+    const winSources = ['§a§lYOU WIN {0}!', '§a§l¡GANAS {0}!'];
+    const winZh = '§a§l你赢得了 %1$s！';
     const mark = '## ==== addon-i18n ====\n';
+    const sourceLang = mark + `${en}=${english}\n${es}=${spanish}\n` +
+        winKeys.map((key, i) => `${key}=${winSources[i]}\n`).join('');
     const manifest = (type, id) => JSON.stringify({
         format_version: 2,
         header: { name: type, description: type, uuid: `00112233-4455-4677-8899-0123456789${id}`, version: [2, 7, 0] },
@@ -19,28 +24,51 @@ async function checkBtaLuckyBalance() {
     const source = new Map([
         ['BP/manifest.json', manifest('data', '01')], ['RP/manifest.json', manifest('resources', '02')],
         [scripts+'lang.js', `
-const en = { balance: '${english}' };
-const es = { balance: '${spanish}' };
+const en = { balance: '${english}', you_win: '${winSources[0]}' };
+const es = { balance: '${spanish}', you_win: '${winSources[1]}' };
 export const L = { en, es };
 `],
         [scripts+'ui.js', `
 import { ActionFormData } from '@minecraft/server-ui';
 export function balanceLine(p) { return t(p, 'balance', fmt(chips(p)), fmt(cash(p))); }
-export function menu(p, title, body) {
-  return new ActionFormData().title(title).body(body).show(p);
+export async function menu(p, titleText, body, buttons) {
+  const f = new ActionFormData().title(titleText).body(body);
+  return f.show(p);
 }
 `],
         [scripts+'games/dice.js', `
 import { menu, balanceLine } from '../ui.js';
 export async function playLucky(p, ent) {
-  const last = ent.last, btn = [];
-  return menu(p, t(p, 'game.lucky_wheel'), balanceLine(p) + '\\n\\n' + last, btn);
+  const btn = [];
+  const act = ['spin', 'up', 'daily'];
+  let last = t(p, 'lw.ready'), free = false;
+  while (true) {
+    const c = await menu(p, t(p, 'game.lucky_wheel'), balanceLine(p) + '\\n\\n' + last, btn);
+    const a = act[c];
+    if (!a) return;
+    if (a === 'spin' || a === 'daily') {
+      if (a === 'spin' && !free && !p.paid.shift()) continue;
+      const usedFree = a === 'spin' && free;
+      free = false;
+      if (a === 'daily') {
+        last = t(p, 'lw.daily_won');
+      } else {
+        const ret = p.payouts.shift();
+        free = ret === -1;
+        last = t(p, free ? 'lw.got_free' : ret ? 'lw.mult' : 'no_win');
+        if (free) {
+          last += '\\n';
+          continue;
+        }
+        last += '\\n' + (ret ? t(p, 'you_win', fmt(ret)) : '');
+      }
+    }
+  }
 }
 export function playOther(p) { return balanceLine(p); }
 export function other(p) { p.sendMessage('Lucky wheel balance'); }
 `],
-        [enPath, mark+`${en}=${english}\n${es}=${spanish}\n`],
-        [esPath, mark+`${en}=${english}\n${es}=${spanish}\n`],
+        [enPath, sourceLang], [esPath, sourceLang],
     ]);
     async function convert(feedback) {
         const mem = new MemFS([...source, ...feedback]);
@@ -56,17 +84,22 @@ export function other(p) { p.sendMessage('Lucky wheel balance'); }
     const last = '§rCurrent result\n';
     const formatBalance = (pattern, chips, cash) => pattern.replace(/\{([01])\}|%(\d)\$s/g,
         (_, zero, one) => [fmt(chips), fmt(cash)][zero ?? Number(one) - 1]);
-    async function body(files, author, locale, chipAmount = 995, cashAmount = 200) {
+    async function bodies(files, author, locale, { chipAmount = 995, cashAmount = 200, choices = [], paid = [], payouts = [] } = {}) {
+        const views = [];
         class ActionFormData {
             title() { return this; }
             body(value) { this.value = value; return this; }
-            show() { return JSON.parse(JSON.stringify(this.value)); }
+            show() {
+                views.push(JSON.parse(JSON.stringify(this.value)));
+                return choices.shift();
+            }
         }
         const getLang = p => p.author === 'es' ? 'es' : 'en';
         const chips = () => chipAmount, cash = () => cashAmount;
-        const box = vm.createContext({ ActionFormData, __lfmcBtaBalanceLang: getLang,
+        const box = vm.createContext({ ActionFormData, __lfmcBtaBalanceLang: getLang, __lfmcBtaLuckyWinLang: getLang,
             __lfmcBtaChips: chips, __lfmcBtaCash: cash, chips, cash, fmt,
-            t: (p, key, ...args) => (box.L[getLang(p)][key] ?? key).replace(/\{([01])\}/g, (_, i) => args[i]),
+            t: (p, key, ...args) => (key === 'lw.ready' ? last : box.L[getLang(p)][key] ?? key)
+                .replace(/\{([01])\}/g, (_, i) => args[i]),
         });
         for (const [file, expose] of [
             ['lang.js', '{ L }'], ['ui.js', '{ menu, balanceLine }'], ['games/dice.js', '{ playLucky, playOther }'],
@@ -77,10 +110,12 @@ export function other(p) { p.sendMessage('Lucky wheel balance'); }
                 .map(n => content.slice(n.declaration?.start ?? n.start, n.end)).join('\n');
             vm.runInContext(`{\n${statements}\nObject.assign(globalThis, ${expose});\n}`, box, {timeout:1000});
         }
-        const player = { author, clientSystemInfo: { platformType: 'Desktop', memoryTier: 2, ...(locale ? {locale} : {}) } };
+        const player = { author, paid, payouts, clientSystemInfo: { platformType: 'Desktop', memoryTier: 2, ...(locale ? {locale} : {}) } };
         assert.equal(box.playOther(player), formatBalance(author === 'es' ? spanish : english, chipAmount, cashAmount));
-        return box.playLucky(player, { last });
+        await box.playLucky(player, {});
+        return views;
     }
+    const body = async (...args) => (await bodies(...args))[0];
     assert.equal(await body(await convert([]), 'es'), formatBalance(spanish, 995, 200) + '\n\n' + last);
     for (const [bilingual, omitted] of [[true,null], [false,null], [false,en], [false,es]]) {
         const zh = mark + [[en,chinese.replace('%1$s','{0}').replace('%2$s','{1}')],[es,chinese]]
@@ -100,6 +135,37 @@ export function other(p) { p.sendMessage('Lucky wheel balance'); }
                 assert.equal(await body(files, author, 'en_US'), fallback);
             }
             feedback = paths.map(path => [path, files.get(path)]);
+        }
+    }
+    for (const omitted of [null, en, es, ...winKeys]) {
+        const rows = [[en, chinese], [es, chinese], [winKeys[0], winZh.replace('%1$s', '{0}')], [winKeys[1], winZh]];
+        let feedback = [[zhPath, mark + rows.filter(([key]) => key !== omitted).map(([key, text]) => `${key}=${text}\n`).join('')]];
+        for (let round = 0; round < 3; round++) {
+            const files = await convert(feedback);
+            const zhTable = NS.parseLang(files.get(zhPath));
+            for (const [i, author] of [undefined, 'es'].entries()) {
+                const otherLang = NS.parseLang(files.get(i ? enPath : esPath));
+                const views = await bodies(files, author, undefined,
+                    { choices: [0, 1, 0, 0, 0, 2, 0], paid: [true, false, true, true], payouts: [20, -1, 20, 0] });
+                const original = winSources[i].replace('{0}', '$20');
+                const expected = omitted === winKeys[i] ? original : winZh.replace('%1$s', '$20');
+                for (const index of [1, 2, 3, 5]) {
+                    const lines = render(views[index], zhTable).split('\n');
+                    assert.equal(lines.at(-1), expected);
+                    assert.equal(lines.at(-2), 'lw.mult');
+                    assert.equal(lines.at(-3), '');
+                    const balance = omitted === [en, es][i] ? [english, spanish][i] : chinese;
+                    assert.equal(lines[0], formatBalance(balance, 995, 200));
+                    assert.equal(render(views[index], otherLang).split('\n').at(-1), original);
+                    const route = views[index].rawtext?.at(-1);
+                    if (omitted !== winKeys[i]) assert.deepEqual(route, { translate: winKeys[i], with: ['$20'] });
+                }
+                for (const [index, result] of [[4, 'lw.got_free\n'], [6, 'lw.daily_won'], [7, 'no_win\n']]) {
+                    assert.ok(render(views[index], zhTable).endsWith('\n\n' + result));
+                    assert.ok(!views[index].rawtext?.some(part => part.translate === winKeys[i]));
+                }
+            }
+            feedback = [[zhPath, files.get(zhPath)]];
         }
     }
 }
