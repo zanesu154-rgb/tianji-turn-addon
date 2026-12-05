@@ -317,10 +317,11 @@
             log(msg, 'warn');
             ctx.warn(msg);
         }
-        const validPaytableBonus = value => {
-            const normalized = NS.numberedValue(value, 'bta-slot-bonus');
+        const validPaytableNote = (value, { style, slots }) => {
+            const normalized = NS.numberedValue(value, style);
             let rest = normalized;
-            for (const slot of ['%1$s', '%2$s', '%3$s']) {
+            for (let i = 1; i <= slots; i++) {
+                const slot = `%${i}$s`;
                 if (rest.split(slot).length !== 2) return false;
                 rest = rest.replace(slot, '');
             }
@@ -374,20 +375,22 @@
             const slots = folder + 'casino/games/slots.js';
             if (scriptInfos.get(slots)?.ast && scriptInfos.get(casinoDictionary)?.ast) {
                 const slotScript = await fs.readText(slots), casinoAst = scriptInfos.get(casinoDictionary).ast;
-                const bonus = NS.btaPaytableBonusFields(slotScript, casinoAst);
-                const normalize = value => NS.numberedValue(value, 'bta-slot-bonus');
-                const translated = bonus.filter(({ key, source }) => {
-                    const value = historical.get(key);
-                    return value && validPaytableBonus(value) && normalize(value) !== normalize(source);
-                });
-                // A changed order of parameters or literal counts can defeat ordinal alignment.
-                const order = value => (normalize(value).match(/%[123]\$s|\d+/g) || []).join(',');
-                const needsPin = translated.length === 1 || translated.some(({ key, source }) =>
-                    order(historical.get(key)) !== order(source));
-                if (bonus.length === 2 && needsPin && bonus.every(({ key, source }) => {
-                    const value = languages.get('en_US')?.map.get(key);
-                    return !value || normalize(value) === normalize(source);
-                })) reserve(casinoDictionary, bonus.map(({ key, source }) => [key, source]));
+                for (const notes of NS.btaPaytableNoteGroups(slotScript, casinoAst)) {
+                    if (notes.length !== 2) continue;
+                    const normalize = value => NS.numberedValue(value, notes[0].style);
+                    const translated = notes.filter(note => {
+                        const value = historical.get(note.key);
+                        return value && validPaytableNote(value, note) && normalize(value) !== normalize(note.source);
+                    });
+                    // A changed order of parameters or literal counts can defeat ordinal alignment.
+                    const order = value => (normalize(value).match(/%[123]\$s|\d+/g) || []).join(',');
+                    const needsPin = translated.length === 1 || translated.some(({ key, source }) =>
+                        order(historical.get(key)) !== order(source));
+                    if (needsPin && notes.every(({ key, source }) => {
+                        const value = languages.get('en_US')?.map.get(key);
+                        return !value || normalize(value) === normalize(source);
+                    })) reserve(casinoDictionary, notes.map(({ key, source }) => [key, source]));
+                }
                 const fields = NS.btaPaytablePinnedFields(slotScript, casinoAst);
                 const untranslated = fields.filter(([key, source]) => {
                     const value = historical.get(key)?.trim();
@@ -1181,20 +1184,21 @@
             const ownsCasinoKey = ({ key }) => ctx.keyFiles.get(key)?.size === 1 && ctx.keyFiles.get(key).has(casinoDict);
             const symbols = NS.btaPaytableRoutes(slotScript, pending.get(casinoCore), casinoLang, casinoAst).filter(ownsCasinoKey);
             if (symbols.length) {
-                const bonus = NS.btaPaytableBonusFields(slotScript, casinoAst).filter(({ key, source }) =>
+                const notes = NS.btaPaytableNoteGroups(slotScript, casinoAst).flat().filter(({ key, source }) =>
                     ownsCasinoKey({ key }) && casinoLang?.includes(JSON.stringify([source, key])));
-                for (const { key, source } of bonus) {
-                    const normalize = value => NS.numberedValue(value, 'bta-slot-bonus');
+                for (const note of notes) {
+                    const { key, source, style } = note;
+                    const normalize = value => NS.numberedValue(value, style);
                     if ([...input.values()].some(({ map }) => {
                         const value = map.get(key);
-                        return value && normalize(value) !== normalize(source) && validPaytableBonus(value);
-                    })) ctx.numberedScriptKeys.set(key, 'bta-slot-bonus');
+                        return value && normalize(value) !== normalize(source) && validPaytableNote(value, note);
+                    })) ctx.numberedScriptKeys.set(key, style);
                 }
                 if (!paytableByRp.has(resource.root)) paytableByRp.set(resource.root, []);
-                paytableByRp.get(resource.root).push({ slots, casinoCore, symbols, bonus });
+                paytableByRp.get(resource.root).push({ slots, casinoCore, symbols, notes });
             }
             for (const site of NS.btaSingleSlotSites) {
-                if (site.paytableBonus) continue;
+                if (site.paytableNote) continue;
                 const siteFolder = site.directory ? folder.replace(/bta\/$/, site.directory + '/') : folder;
                 const file = siteFolder + site.file;
                 const dictionary = siteFolder + (site.dictionary || 'i18n.js');
@@ -1724,7 +1728,7 @@
                 const path = entry?.path ?? (pk.root ? pk.root + '/' : '') + `texts/${locale}.lang`;
                 return [locale, parseLang(pending.get(path) ?? entry?.raw ?? '')];
             });
-            for (const { slots, casinoCore, symbols, bonus } of sites) {
+            for (const { slots, casinoCore, symbols, notes } of sites) {
                 const routes = { en: {}, es: {} };
                 for (const { lang, id, key, source } of symbols) {
                     const localized = ([locale, table]) => {
@@ -1738,23 +1742,24 @@
                         tables.every(entry => localized(entry) || entry[1].get(key) === source);
                     routes[lang][id] = { key, locales, legacy };
                 }
-                const bonusRoutes = {};
-                for (const { lang, key, source } of bonus) {
-                    const normalize = value => NS.numberedValue(value, 'bta-slot-bonus');
+                const noteRoutes = { bonus: {}, wild: {} };
+                for (const note of notes) {
+                    const { lang, key, source, kind, style } = note;
+                    const normalize = value => NS.numberedValue(value, style);
                     const author = normalize(source);
                     const localized = ([locale, table]) => {
                         const value = input.get(locale)?.map.get(key);
-                        return value && validPaytableBonus(value) && normalize(value) !== author &&
+                        return value && validPaytableNote(value, note) && normalize(value) !== author &&
                             normalize(value) === table.get(key);
                     };
                     const locales = tables.filter(localized).map(([locale]) => locale.toLowerCase());
                     if (!locales.length) continue;
                     const legacy = languages.includes('en_US') && tables.every(entry => localized(entry) ||
                         normalize(entry[1].get(key) || '') === author);
-                    bonusRoutes[lang] = { key, locales, legacy };
+                    noteRoutes[kind][lang] = { key, locales, legacy };
                 }
-                if (!Object.keys(routes.en).length && !Object.keys(routes.es).length && !Object.keys(bonusRoutes).length) continue;
-                const [patchedSlots, patchedCore] = NS.patchBtaPaytable(pending.get(slots), pending.get(casinoCore), routes, bonusRoutes);
+                if (!Object.keys(routes.en).length && !Object.keys(routes.es).length && Object.values(noteRoutes).every(group => !Object.keys(group).length)) continue;
+                const [patchedSlots, patchedCore] = NS.patchBtaPaytable(pending.get(slots), pending.get(casinoCore), routes, noteRoutes);
                 pending.set(slots, patchedSlots);
                 pending.set(casinoCore, patchedCore);
             }

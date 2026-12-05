@@ -38,6 +38,13 @@ async function checkBtaSlotPaytable() {
     const bonusTranslations = ['一图案 x%3$s，二图案 x%2$s，目标 §e%1$s§r', '任意 §e{0}§r：2 个 x{1}，1 个 x{2}'];
     const bonusLang = (values, missing) => bonusKeys.map((key, i) =>
         key === missing ? '' : `${key}=${values[i]}\n`).join('');
+    const wildKeys = ['script.lang.str_231', 'script.lang.str_683'];
+    const wildSources = ['Match 3, 4 or 5 symbols from the left. §e{0}§r is WILD.',
+        'Junta 3, 4 o 5 símbolos desde la izquierda. §e{0}§r es COMODÍN.'];
+    const wildTranslations = ['从左起匹配 3、4 或 5 个图案。§e{0}§r 为百搭图案。',
+        '从左起匹配 3、4 或 5 个图案。§e%1$s§r 为百搭图案。'];
+    const wildLang = (values, missing) => wildKeys.map((key, i) =>
+        key === missing ? '' : `${key}=${values[i]}\n`).join('');
     const marker = '## ==== addon-i18n ====\n';
     const lang = (values, omitted) => marker + keys.map((key, i) => key === omitted ? '' : `${key}=${values[i]}\n`).join('');
     const manifest = (type, id) => JSON.stringify({
@@ -49,8 +56,8 @@ async function checkBtaSlotPaytable() {
     const original = [
         ['BP/manifest.json', manifest('data', '01')], ['RP/manifest.json', manifest('resources', '02')],
         [prefix + 'lang.js', `
-const en = {'slot.bonus': '${bonusSources[0]}', 'sym.cherry': 'Cherry', 'sym.creeper': 'Creeper', 'sym.enderman': 'Enderman', 'col.orange': 'Orange', 'sym.orange': 'Orange', ${JSON.stringify(otherLabels(3)).slice(1,-1)}};
-const es = {'slot.bonus': '${bonusSources[1]}', 'sym.cherry': 'Cereza', 'sym.creeper': 'Creeper', 'sym.enderman': 'Enderman', 'col.orange': 'Naranja', 'sym.orange': 'Naranja', ${JSON.stringify(otherLabels(4)).slice(1,-1)}};
+const en = {'slot.video_rules': '${wildSources[0]}', 'slot.bonus': '${bonusSources[0]}', 'sym.cherry': 'Cherry', 'sym.creeper': 'Creeper', 'sym.enderman': 'Enderman', 'col.orange': 'Orange', 'sym.orange': 'Orange', ${JSON.stringify(otherLabels(3)).slice(1,-1)}};
+const es = {'slot.video_rules': '${wildSources[1]}', 'slot.bonus': '${bonusSources[1]}', 'sym.cherry': 'Cereza', 'sym.creeper': 'Creeper', 'sym.enderman': 'Enderman', 'col.orange': 'Naranja', 'sym.orange': 'Naranja', ${JSON.stringify(otherLabels(4)).slice(1,-1)}};
 export const L = {en, es};
 `],
         [prefix + 'core.js', `
@@ -67,6 +74,7 @@ function symName(p, set, i) { return t(p, 'sym.' + SYMBOLS[set][i]); }
 async function paytable(p, kind, cfg) {
   const L = [];
   if (kind === 'video') {
+    L.push(t(p, 'slot.video_rules', symName(p, cfg.set, cfg.wild)));
     L.push('VIDEO');
   } else {
     L.push(t(p, 'slot.rules3'));
@@ -79,7 +87,8 @@ async function paytable(p, kind, cfg) {
   await info(p, t(p, 'paytable'), L.join('\\n'));
 }
 `],
-        [langPaths[0], lang(source) + bonusLang(bonusSources)], [langPaths[1], lang(source) + bonusLang(bonusSources)],
+        [langPaths[0], lang(source) + bonusLang(bonusSources) + wildLang(wildSources)],
+        [langPaths[1], lang(source) + bonusLang(bonusSources) + wildLang(wildSources)],
     ];
     async function convert(feedback, files = original) {
         const mem = new MemFS([...files, ...feedback]);
@@ -96,7 +105,7 @@ async function paytable(p, kind, cfg) {
             paytable: 'Paytable', 'slot.rules3': 'Three equal symbols', 'slot.mega': 'MEGA JACKPOT', ok: 'OK',
         };
         const box = vm.createContext({
-            ActionFormData, SYMBOLS: { mixed: ['cherry', 'orange', 'creeper', 'enderman'] },
+            ActionFormData, SYMBOLS: { mixed: ['cherry', 'orange', 'creeper', 'enderman'], video: ['cherry', 'star'] },
             __lfmcBtaPaytableLang: p => p.author === 'es' ? 'es' : 'en',
             t: (p, key, ...args) => (box.L[p.author === 'es' ? 'es' : 'en'][key] ?? rows[key])
                 .replace(/\{(\d+)\}/g, (match, index) => args[index] ?? match),
@@ -111,7 +120,7 @@ async function paytable(p, kind, cfg) {
             vm.runInContext(`{\n${statements}\nglobalThis.${expose} = ${expose};\n}`, box, { timeout: 1000 });
         }
         await box.paytable({ author, clientSystemInfo: { platformType: 'Desktop', ...locale && { locale } } },
-            kind, { set: 'mixed', pay3: [12, 18, 20, 35], jackpotSym: 3, bonusSym: 0, bonus2: 6, bonus1: 1 });
+            kind, { set: kind === 'video' ? 'video' : 'mixed', wild: 1, pay3: [12, 18, 20, 35], jackpotSym: 3, bonusSym: 0, bonus2: 6, bonus1: 1 });
         return box.form;
     }
     function render(part, table) {
@@ -190,6 +199,36 @@ async function paytable(p, kind, cfg) {
         bonusLang(['只显示 %1$s 和 %2$s', bonusTranslations[1]])]]);
     assert.ok(!(await form(incomplete, 'en')).content.rawtext.some(part => part.translate === bonusKeys[0]));
     assert.ok((await form(incomplete, 'es')).content.rawtext.some(part => part.translate === bonusKeys[1]));
+    const starKeys = ['script.lang.str_236', 'script.lang.str_688'];
+    for (const missing of [null, ...wildKeys, ...starKeys]) {
+        const historical = lang(translations, missing) + wildLang(wildTranslations, missing);
+        if (wildKeys.includes(missing)) {
+            const partial = await convert([[langPaths[2], historical]], sourceOnly);
+            const dictionary = partial.get(prefix + 'lang.js');
+            wildKeys.forEach((key, i) => assert.ok(dictionary.includes(JSON.stringify([wildSources[i], key])), key));
+        }
+        let backfill = [[langPaths[2], historical]];
+        for (let round = 0; round < 3; round++) {
+            const files = await convert(backfill);
+            const zh = NS.parseLang(files.get(langPaths[2]));
+            for (const [i, author] of ['en', 'es'].entries()) {
+                const actual = await form(files, author, undefined, 'video');
+                const original = await form(fresh, author, undefined, 'video');
+                const cross = NS.parseLang(files.get(langPaths[1 - i]));
+                assert.equal(render(actual.content, cross), render(original.content, cross));
+                assert.deepEqual(actual.back, original.back);
+                if (missing === wildKeys[i]) {
+                    assert.deepEqual(actual.content, original.content);
+                    continue;
+                }
+                const label = missing === starKeys[i] ? { text: i === 0 ? 'Star' : 'Estrella' } : { translate: starKeys[i] };
+                assert.deepEqual(actual.content.rawtext[0], { translate: wildKeys[i], with: { rawtext: [label] } });
+                assert.equal(render(actual.content, zh).split('\n')[0],
+                    `从左起匹配 3、4 或 5 个图案。§e${label.text ?? '星星'}§r 为百搭图案。`);
+            }
+            backfill = [[langPaths[2], files.get(langPaths[2])]];
+        }
+    }
 }
 module.exports = { checkBtaSlotPaytable };
 if (require.main === module) checkBtaSlotPaytable().then(() => console.log('BTA slot paytable: PASS')).catch(error => {
