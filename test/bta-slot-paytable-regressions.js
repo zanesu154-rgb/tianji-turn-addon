@@ -45,6 +45,13 @@ async function checkBtaSlotPaytable() {
         '从左起匹配 3、4 或 5 个图案。§e%1$s§r 为百搭图案。'];
     const wildLang = (values, missing) => wildKeys.map((key, i) =>
         key === missing ? '' : `${key}=${values[i]}\n`).join('');
+    const jackpotKeys = ['script.lang.str_230', 'script.lang.str_682'];
+    const jackpotSources = ['{0}% of every bet goes to the Mega Jackpot. 3 crowns win it all!',
+        'El {0}% de cada apuesta va al Mega Jackpot. ¡3 coronas se lo llevan todo!'];
+    const jackpotText = '每次下注的 {0}% 将注入超级头奖池。凑齐 3 顶皇冠即可独揽全部奖池！';
+    const escapedJackpot = jackpotText.replace('{0}%', '%1$s%%');
+    const jackpotLang = (values, missing) => jackpotKeys.map((key, i) =>
+        key === missing ? '' : `${key}=${values[i]}\n`).join('');
     const marker = '## ==== addon-i18n ====\n';
     const lang = (values, omitted) => marker + keys.map((key, i) => key === omitted ? '' : `${key}=${values[i]}\n`).join('');
     const manifest = (type, id) => JSON.stringify({
@@ -56,8 +63,8 @@ async function checkBtaSlotPaytable() {
     const original = [
         ['BP/manifest.json', manifest('data', '01')], ['RP/manifest.json', manifest('resources', '02')],
         [prefix + 'lang.js', `
-const en = {'slot.video_rules': '${wildSources[0]}', 'slot.bonus': '${bonusSources[0]}', 'sym.cherry': 'Cherry', 'sym.creeper': 'Creeper', 'sym.enderman': 'Enderman', 'col.orange': 'Orange', 'sym.orange': 'Orange', ${JSON.stringify(otherLabels(3)).slice(1,-1)}};
-const es = {'slot.video_rules': '${wildSources[1]}', 'slot.bonus': '${bonusSources[1]}', 'sym.cherry': 'Cereza', 'sym.creeper': 'Creeper', 'sym.enderman': 'Enderman', 'col.orange': 'Naranja', 'sym.orange': 'Naranja', ${JSON.stringify(otherLabels(4)).slice(1,-1)}};
+const en = {'slot.jackpot_rules': '${jackpotSources[0]}', 'slot.video_rules': '${wildSources[0]}', 'slot.bonus': '${bonusSources[0]}', 'sym.cherry': 'Cherry', 'sym.creeper': 'Creeper', 'sym.enderman': 'Enderman', 'col.orange': 'Orange', 'sym.orange': 'Orange', ${JSON.stringify(otherLabels(3)).slice(1,-1)}};
+const es = {'slot.jackpot_rules': '${jackpotSources[1]}', 'slot.video_rules': '${wildSources[1]}', 'slot.bonus': '${bonusSources[1]}', 'sym.cherry': 'Cereza', 'sym.creeper': 'Creeper', 'sym.enderman': 'Enderman', 'col.orange': 'Naranja', 'sym.orange': 'Naranja', ${JSON.stringify(otherLabels(4)).slice(1,-1)}};
 export const L = {en, es};
 `],
         [prefix + 'core.js', `
@@ -83,12 +90,13 @@ async function paytable(p, kind, cfg) {
       else L.push(\`§e\${symName(p, cfg.set, i)} x3§r  = x\${cfg.pay3[i]}\`);
     });
     L.push(t(p, 'slot.bonus', symName(p, cfg.set, cfg.bonusSym), cfg.bonus2, cfg.bonus1));
+    if (kind === 'jackpot') L.push(t(p, 'slot.jackpot_rules', Math.round(cfg.contrib * 100)));
   }
   await info(p, t(p, 'paytable'), L.join('\\n'));
 }
 `],
-        [langPaths[0], lang(source) + bonusLang(bonusSources) + wildLang(wildSources)],
-        [langPaths[1], lang(source) + bonusLang(bonusSources) + wildLang(wildSources)],
+        [langPaths[0], lang(source) + bonusLang(bonusSources) + wildLang(wildSources) + jackpotLang(jackpotSources)],
+        [langPaths[1], lang(source) + bonusLang(bonusSources) + wildLang(wildSources) + jackpotLang(jackpotSources)],
     ];
     async function convert(feedback, files = original) {
         const mem = new MemFS([...files, ...feedback]);
@@ -120,15 +128,15 @@ async function paytable(p, kind, cfg) {
             vm.runInContext(`{\n${statements}\nglobalThis.${expose} = ${expose};\n}`, box, { timeout: 1000 });
         }
         await box.paytable({ author, clientSystemInfo: { platformType: 'Desktop', ...locale && { locale } } },
-            kind, { set: kind === 'video' ? 'video' : 'mixed', wild: 1, pay3: [12, 18, 20, 35], jackpotSym: 3, bonusSym: 0, bonus2: 6, bonus1: 1 });
+            kind, { set: kind === 'video' ? 'video' : 'mixed', wild: 1, pay3: [12, 18, 20, 35], jackpotSym: 3, bonusSym: 0, bonus2: 6, bonus1: 1, contrib: 0.10 });
         return box.form;
     }
     function render(part, table) {
         if (typeof part === 'string') return part;
         if (part.text !== undefined) return part.text;
         if (part.rawtext) return part.rawtext.map(node => render(node, table)).join('');
-        return table.get(part.translate).replace(/%(\d+)\$s/g, (match, index) =>
-            part.with?.rawtext ? render(part.with.rawtext[Number(index) - 1], table) : match);
+        return table.get(part.translate).replace(/%(\d+)\$s|%%/g, (match, index) =>
+            match === '%%' ? '%' : part.with?.rawtext ? render(part.with.rawtext[Number(index) - 1], table) : match);
     }
     const sourceOnly = original.filter(([path]) => !path.endsWith('.lang'));
     const partial = await convert([[langPaths[2], lang(translations, keys[0])]], sourceOnly);
@@ -225,6 +233,37 @@ async function paytable(p, kind, cfg) {
                 assert.deepEqual(actual.content.rawtext[0], { translate: wildKeys[i], with: { rawtext: [label] } });
                 assert.equal(render(actual.content, zh).split('\n')[0],
                     `从左起匹配 3、4 或 5 个图案。§e${label.text ?? '星星'}§r 为百搭图案。`);
+            }
+            backfill = [[langPaths[2], files.get(langPaths[2])]];
+        }
+    }
+    for (const missing of [null, ...jackpotKeys]) {
+        const historical = lang(translations) + jackpotLang([jackpotText, escapedJackpot], missing);
+        if (missing) {
+            const partial = await convert([[langPaths[2], historical]], sourceOnly);
+            const dict = partial.get(prefix + 'lang.js');
+            jackpotKeys.forEach((key, i) => assert.ok(dict.includes(JSON.stringify([jackpotSources[i], key])), key));
+        }
+        let backfill = [[langPaths[2], historical]];
+        for (let round = 0; round < 3; round++) {
+            const files = await convert(backfill);
+            const zh = NS.parseLang(files.get(langPaths[2]));
+            for (const [i, author] of ['en', 'es'].entries()) {
+                const actual = await form(files, author, undefined, 'jackpot');
+                const original = await form(fresh, author, undefined, 'jackpot');
+                const cross = NS.parseLang(files.get(langPaths[1 - i]));
+                assert.equal(render(actual.content, cross), render(original.content, cross));
+                assert.deepEqual(actual.back, original.back);
+                const displayed = render(actual.content, zh).split('\n').at(-1);
+                if (missing === jackpotKeys[i]) {
+                    assert.equal(displayed, jackpotSources[i].replace('{0}', '10'));
+                    continue;
+                }
+                assert.deepEqual(actual.content.rawtext.at(-1), {
+                    translate: jackpotKeys[i], with: { rawtext: [{ text: '10' }] },
+                });
+                assert.equal(zh.get(jackpotKeys[i]), escapedJackpot);
+                assert.equal(displayed, jackpotText.replace('{0}', '10'));
             }
             backfill = [[langPaths[2], files.get(langPaths[2])]];
         }
