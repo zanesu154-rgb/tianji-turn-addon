@@ -5353,6 +5353,15 @@ function __lfmcBtaCombatLine(text) {
             ['es', 'script.lang.str_629', 'Apuesta: §e{0}'],
         ],
     };
+    const btaCasinoBalanceKeys = [
+        ['en', 'script.lang.str_161', 'Chips: §a{0}§r   Cash: §2{1}§r'],
+        ['es', 'script.lang.str_620', 'Fichas: §a{0}§r   Efectivo: §2{1}§r'],
+    ];
+    const btaSlotBalance = {
+        ...btaSlotCurrentBet, currentBet: false, slotBalance: true, field: 'balance', numbered: 'bta-daily',
+        keys: btaCasinoBalanceKeys,
+    };
+    const btaBalanceLine = "export function balanceLine(p) { return t(p, 'balance', fmt(chips(p)), fmt(cash(p))); }";
     const btaSlotBetLine = "let body = balanceLine(p) + '\\n' + t(p, 'bet.current', fmt(bet)) + '\\n';";
     const btaSlotBetMenu = /const c = await menu\(p, t\(p, 'game\.slot_' \+ kind\), body, \[[\s\S]*?\[t\(p, 'exit'\), ICON\.exit\]\]\);/g;
     const btaSlotBetBody = /(export async function menu\(p, titleText, body, buttons)\) \{(\r?\n  const f = new ActionFormData\(\)\.title\(\w+\.M\(titleText\)\)\.body\()(\w+\.M\(body\))(?=\);)/g;
@@ -5405,6 +5414,7 @@ function __lfmcBtaCombatLine(text) {
     const btaSingleSlotSites = [
         btaPaytableBonusSite, btaPaytableWildSite, btaPaytableJackpotSite,
         btaSlotCurrentBet,
+        btaSlotBalance,
         {
             directory: 'ball', file: 'match.js', slotStyle: 'bta-narrator', narrator: true,
             entry: 'export function comment(type, name, force = false) {',
@@ -5514,10 +5524,7 @@ function __lfmcBtaCombatLine(text) {
             directory: 'casino', dictionary: 'lang.js', file: 'games/dice.js',
             entry: 'export async function playLucky(p, ent) {', field: 'balance', numbered: 'bta-daily',
             balanceBody: /(menu\(p, t\(p, 'game\.lucky_wheel'\), )balanceLine\(p\) \+ '\\n\\n' \+ last(?=, btn\))/g,
-            keys: [
-                ['en', 'script.lang.str_161', 'Chips: §a{0}§r   Cash: §2{1}§r'],
-                ['es', 'script.lang.str_620', 'Fichas: §a{0}§r   Efectivo: §2{1}§r'],
-            ],
+            keys: btaCasinoBalanceKeys,
         },
         {
             directory: 'casino', dictionary: 'lang.js', file: 'ui.js',
@@ -5611,7 +5618,7 @@ function __lfmcBtaCombatLine(text) {
     };
 
     function btaSingleSlotSite(script, dictionary, ast, site, hud, missions) {
-        if (site.currentBet) return btaSlotBetCall(script);
+        if (site.currentBet || site.slotBalance) return btaSlotBetCall(script);
         if (site.narrator) return !!script?.includes(site.entry) && [...script.matchAll(btaNarratorLine)].length === 1;
         if (site.casinoButton) return !!script?.includes(site.entry) && [...script.matchAll(site.casinoButton)].length === 1;
         if (site.balanceBody) return !!script?.includes(site.entry) && [...script.matchAll(site.balanceBody)].length === 1;
@@ -5644,37 +5651,58 @@ function __lfmcBtaCombatLine(text) {
         ? btaSlotCurrentBet.keys.map(([, key, source]) => [key, source]) : [];
 
     NS.btaSlotBetUi = ui => [...(ui || '').matchAll(btaSlotBetBody)].length === 1;
+    NS.btaBalanceLine = ui => !!ui?.includes(btaBalanceLine);
+    NS.btaSlotBalanceFields = (script, ui, ast) => ast && btaSlotBetCall(script) && NS.btaBalanceLine(ui) &&
+        btaSingleSlotNodes(ast, btaSlotBalance).length === btaCasinoBalanceKeys.length
+        ? btaCasinoBalanceKeys.map(([, key, source]) => [key, source]) : [];
 
-    NS.patchBtaSlotBet = (script, ui, routes) => [
+    NS.patchBtaSlotMenu = (script, ui, { bet = {}, balance }) => [
         "import { getLang as __lfmcBtaSlotBetLang } from '../core.js';\n" +
-        script.replace(btaSlotBetLine, () => `const __lfmcBalance = balanceLine(p);
+        (balance ? "import { chips as __lfmcSlotChips, cash as __lfmcSlotCash } from '../economy.js';\n" : '') +
+        script.replace(btaSlotBetLine, () => `${balance ? `const __lfmcBalances = [fmt(__lfmcSlotChips(p)), fmt(__lfmcSlotCash(p))];
+      const __lfmcBalance = t(p, 'balance', ...__lfmcBalances);` : 'const __lfmcBalance = balanceLine(p);'}
       const __lfmcBetAmount = fmt(bet);
       const __lfmcBetLine = t(p, 'bet.current', __lfmcBetAmount);
       let body = __lfmcBalance + '\\n' + __lfmcBetLine + '\\n';`)
             .replace(btaSlotBetMenu, original => `${original.slice(0, -2)}, mapped => {
-        const route = (${JSON.stringify(routes)})[__lfmcBtaSlotBetLang(p)];
+        const lang = __lfmcBtaSlotBetLang(p);
 ${btaReadLocale}
-        if (!route || !(locale ? route.locales.includes(locale) : route.legacy)) return mapped;
-        // Locate the second line after the normal mapper has processed the full body.
+        const usable = route => route && (locale ? route.locales.includes(locale) : route.legacy);
         const parts = typeof mapped === 'string' ? [{ text: mapped }] : mapped.rawtext;
         if (!Array.isArray(parts)) return mapped;
-        let line = 0;
-        for (const [i, part] of parts.entries()) {
-          if (typeof part.text !== 'string') continue;
-          const rows = part.text.split('\\n');
-          const index = 1 - line;
-          if (rows[index] === __lfmcBetLine) {
-            const before = rows.slice(0, index).join('\\n') + (index > 0 ? '\\n' : '');
-            const after = index < rows.length - 1 ? '\\n' + rows.slice(index + 1).join('\\n') : '';
-            const rawtext = parts.slice();
-            rawtext.splice(i, 1, ...before ? [{ text: before }] : [],
-              { translate: route.key, with: [__lfmcBetAmount] }, ...after ? [{ text: after }] : []);
-            return { rawtext };
+        const rawtext = parts.slice();
+        let changed = false;
+        const replaceLine = (position, original, route, values) => {
+          if (!usable(route)) return;
+          let line = 0;
+          for (const [i, part] of rawtext.entries()) {
+            if (typeof part.text !== 'string') continue;
+            const rows = part.text.split('\\n');
+            const index = position - line;
+            if (rows[index] === original) {
+              const before = rows.slice(0, index).join('\\n') + (index > 0 ? '\\n' : '');
+              const after = index < rows.length - 1 ? '\\n' + rows.slice(index + 1).join('\\n') : '';
+              rawtext.splice(i, 1, ...before ? [{ text: before }] : [],
+                { translate: route.key, with: values }, ...after ? [{ text: after }] : []);
+              changed = true;
+              return;
+            }
+            line += rows.length - 1;
+            if (line > position) return;
           }
-          line += rows.length - 1;
-          if (line > 1) break;
-        }
-        return mapped;
+        };
+        replaceLine(1, __lfmcBetLine, (${JSON.stringify(bet)})[lang], [__lfmcBetAmount]);${balance ? `
+        const balance = (${JSON.stringify(balance)})[lang];
+        // The mapper can attach the original balance reset to the following newline.
+        if (usable(balance) && rawtext[0]?.text === __lfmcBalance.slice(0, -2) &&
+            rawtext[1]?.text === '§r\\n' && __lfmcBalance.endsWith('§r')) {
+          rawtext[0] = { translate: balance.key, with: __lfmcBalances };
+          rawtext[1] = { text: '\\n' };
+          changed = true;
+        } else {
+          replaceLine(0, __lfmcBalance, balance, __lfmcBalances);
+        }` : ''}
+        return changed ? { rawtext } : mapped;
       });`),
         ui.replace(btaSlotBetBody, (_, head, body, mapped) =>
             `${head}, mapBody) {${body}typeof mapBody === 'function' ? mapBody(${mapped}) : ${mapped}`),
