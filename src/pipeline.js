@@ -321,7 +321,7 @@
             const normalized = NS.numberedValue(value, style);
             let rest = normalized;
             for (let i = 1; i <= slots; i++) {
-                const slot = `%${i}$s`;
+                const slot = style === 'bta-slot-jackpot' ? '%1$s%%' : `%${i}$s`;
                 if (rest.split(slot).length !== 2) return false;
                 rest = rest.replace(slot, '');
             }
@@ -1742,7 +1742,7 @@
                         tables.every(entry => localized(entry) || entry[1].get(key) === source);
                     routes[lang][id] = { key, locales, legacy };
                 }
-                const noteRoutes = { bonus: {}, wild: {} };
+                const noteRoutes = { bonus: {}, wild: {}, jackpot: {} };
                 for (const note of notes) {
                     const { lang, key, source, kind, style } = note;
                     const normalize = value => NS.numberedValue(value, style);

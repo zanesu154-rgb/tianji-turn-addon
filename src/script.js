@@ -5378,8 +5378,16 @@ function __lfmcBtaCombatLine(text) {
             ['es', 'script.lang.str_683', 'Junta 3, 4 o 5 símbolos desde la izquierda. §e{0}§r es COMODÍN.'],
         ],
     };
+    const btaPaytableJackpotSite = {
+        directory: 'casino', dictionary: 'lang.js', file: 'games/slots.js', field: 'slot.jackpot_rules',
+        slotStyle: 'bta-slot-jackpot', paytableNote: 'jackpot', slots: 1,
+        keys: [
+            ['en', 'script.lang.str_230', '{0}% of every bet goes to the Mega Jackpot. 3 crowns win it all!'],
+            ['es', 'script.lang.str_682', 'El {0}% de cada apuesta va al Mega Jackpot. ¡3 coronas se lo llevan todo!'],
+        ],
+    };
     const btaSingleSlotSites = [
-        btaPaytableBonusSite, btaPaytableWildSite,
+        btaPaytableBonusSite, btaPaytableWildSite, btaPaytableJackpotSite,
         {
             directory: 'ball', file: 'match.js', slotStyle: 'bta-narrator', narrator: true,
             entry: 'export function comment(type, name, force = false) {',
@@ -5862,10 +5870,15 @@ ${btaReadLocale}
 
     const btaPaytableBonusLine = "    L.push(t(p, 'slot.bonus', symName(p, cfg.set, cfg.bonusSym), cfg.bonus2, cfg.bonus1));";
     const btaPaytableWildLine = "    L.push(t(p, 'slot.video_rules', symName(p, cfg.set, cfg.wild)));";
+    const btaPaytableJackpotLine = "    if (kind === 'jackpot') L.push(t(p, 'slot.jackpot_rules', Math.round(cfg.contrib * 100)));";
     NS.btaPaytableNoteGroups = (script, ast) => {
         if (!ast || !script?.includes(btaPaytableStart) ||
             [...script.matchAll(btaPaytableRowsPattern)].length !== 1) return [];
-        return [[btaPaytableBonusSite, btaPaytableBonusLine], [btaPaytableWildSite, btaPaytableWildLine]]
+        return [
+            [btaPaytableBonusSite, btaPaytableBonusLine],
+            [btaPaytableWildSite, btaPaytableWildLine],
+            [btaPaytableJackpotSite, btaPaytableJackpotLine],
+        ]
             .filter(([, line]) => script.includes(line) && script.indexOf(line) === script.lastIndexOf(line))
             .map(([site]) => site.keys.flatMap(([lang, key, source]) =>
                 btaSingleSlotNodes(ast, { ...site, keys: [[lang, key, source]] }).length === 1
@@ -5889,7 +5902,7 @@ ${btaReadLocale}
             dictionary.includes(JSON.stringify([source, key]))) : [];
     };
 
-    NS.patchBtaPaytable = (script, core, routes, { bonus, wild }) => {
+    NS.patchBtaPaytable = (script, core, routes, { bonus, wild, jackpot }) => {
         let patched = script.replace(btaPaytableStart, () => btaPaytableStart + `
   const lang = __lfmcBtaPaytableLang(p);
   const routes = (${JSON.stringify(routes)})[lang];
@@ -5939,6 +5952,15 @@ ${btaReadLocale}
         const symbol = routes?.[SYMBOLS[cfg.set][cfg.wild]];
         const label = canDisplay(symbol) ? { translate: symbol.key } : { text: source };
         labels.set(row, [{ translate: route.key, with: { rawtext: [label] } }]);
+      }
+    }`);
+        if (Object.keys(jackpot).length) patched = patched.replace(btaPaytableJackpotLine, () => `    if (kind === 'jackpot') {
+      const rate = Math.round(cfg.contrib * 100);
+      const row = t(p, 'slot.jackpot_rules', rate);
+      L.push(row);
+      const route = (${JSON.stringify(jackpot)})[lang];
+      if (canDisplay(route)) {
+        labels.set(row, [{ translate: route.key, with: { rawtext: [{ text: String(rate) }] } }]);
       }
     }`);
         return ["import { getLang as __lfmcBtaPaytableLang } from '../core.js';\n" + patched,

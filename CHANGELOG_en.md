@@ -4,11 +4,12 @@ Grouped by date; each day shows the last version of that day (the current versio
 
 [简体中文](CHANGELOG.md)
 
-## 2026.12.05-130 (2026-12-05)
+## 2026.12.05-131 (2026-12-05)
 
 ### Fixed
 
 - The BTA6 video slot wild-symbol instructions use existing translations and preserve the symbol name and matching rules.
+- The BTA6 jackpot paytable uses existing translations for the contribution rule and preserves the percentage and three-crown requirement.
 
 ## 2026.12.04-129 (2026-12-04)
 
