@@ -12,9 +12,12 @@ async function checkBtaLuckyBalance() {
     const winKeys = ['script.lang.str_171', 'script.lang.str_631'];
     const winSources = ['§a§lYOU WIN {0}!', '§a§l¡GANAS {0}!'];
     const winZh = '§a§l你赢得了 %1$s！';
+    const multKeys = ['script.lang.str_389', 'script.lang.str_833'];
+    const multSources = ['Multiplier §ex{0}', 'Multiplicador §ex{0}'];
+    const multZh = '倍率 §ex%1$s';
     const mark = '## ==== addon-i18n ====\n';
     const sourceLang = mark + `${en}=${english}\n${es}=${spanish}\n` +
-        winKeys.map((key, i) => `${key}=${winSources[i]}\n`).join('');
+        winKeys.map((key, i) => `${key}=${winSources[i]}\n${multKeys[i]}=${multSources[i]}\n`).join('');
     const manifest = (type, id) => JSON.stringify({
         format_version: 2,
         header: { name: type, description: type, uuid: `00112233-4455-4677-8899-0123456789${id}`, version: [2, 7, 0] },
@@ -24,8 +27,8 @@ async function checkBtaLuckyBalance() {
     const source = new Map([
         ['BP/manifest.json', manifest('data', '01')], ['RP/manifest.json', manifest('resources', '02')],
         [scripts+'lang.js', `
-const en = { balance: '${english}', you_win: '${winSources[0]}' };
-const es = { balance: '${spanish}', you_win: '${winSources[1]}' };
+const en = { balance: '${english}', you_win: '${winSources[0]}', 'lw.mult': '${multSources[0]}' };
+const es = { balance: '${spanish}', you_win: '${winSources[1]}', 'lw.mult': '${multSources[1]}' };
 export const L = { en, es };
 `],
         [scripts+'ui.js', `
@@ -55,11 +58,12 @@ export async function playLucky(p, ent) {
       } else {
         const ret = p.payouts.shift();
         free = ret === -1;
-        last = t(p, free ? 'lw.got_free' : ret ? 'lw.mult' : 'no_win');
         if (free) {
-          last += '\\n';
+          last = t(p, 'lw.got_free') + '\\n';
           continue;
         }
+        const m = ret / 5;
+        last = m ? t(p, 'lw.mult', m) : t(p, 'no_win');
         last += '\\n' + (ret ? t(p, 'you_win', fmt(ret)) : '');
       }
     }
@@ -137,8 +141,9 @@ export function other(p) { p.sendMessage('Lucky wheel balance'); }
             feedback = paths.map(path => [path, files.get(path)]);
         }
     }
-    for (const omitted of [null, en, es, ...winKeys]) {
-        const rows = [[en, chinese], [es, chinese], [winKeys[0], winZh.replace('%1$s', '{0}')], [winKeys[1], winZh]];
+    for (const omitted of [null, en, es, ...winKeys, ...multKeys]) {
+        const rows = [[en, chinese], [es, chinese], [winKeys[0], winZh.replace('%1$s', '{0}')], [winKeys[1], winZh],
+            [multKeys[0], multZh.replace('%1$s', '{0}')], [multKeys[1], multZh]];
         let feedback = [[zhPath, mark + rows.filter(([key]) => key !== omitted).map(([key, text]) => `${key}=${text}\n`).join('')]];
         for (let round = 0; round < 3; round++) {
             const files = await convert(feedback);
@@ -149,20 +154,26 @@ export function other(p) { p.sendMessage('Lucky wheel balance'); }
                     { choices: [0, 1, 0, 0, 0, 2, 0], paid: [true, false, true, true], payouts: [20, -1, 20, 0] });
                 const original = winSources[i].replace('{0}', '$20');
                 const expected = omitted === winKeys[i] ? original : winZh.replace('%1$s', '$20');
+                const originalMult = multSources[i].replace('{0}', '4');
+                const expectedMult = omitted === multKeys[i] ? originalMult : multZh.replace('%1$s', '4');
                 for (const index of [1, 2, 3, 5]) {
                     const lines = render(views[index], zhTable).split('\n');
                     assert.equal(lines.at(-1), expected);
-                    assert.equal(lines.at(-2), 'lw.mult');
+                    assert.equal(lines.at(-2), expectedMult);
                     assert.equal(lines.at(-3), '');
                     const balance = omitted === [en, es][i] ? [english, spanish][i] : chinese;
                     assert.equal(lines[0], formatBalance(balance, 995, 200));
                     assert.equal(render(views[index], otherLang).split('\n').at(-1), original);
+                    assert.equal(render(views[index], otherLang).split('\n').at(-2), originalMult);
                     const route = views[index].rawtext?.at(-1);
                     if (omitted !== winKeys[i]) assert.deepEqual(route, { translate: winKeys[i], with: ['$20'] });
+                    const mult = views[index].rawtext?.find(part => part.translate === multKeys[i]);
+                    assert.deepEqual(mult, omitted === multKeys[i] ? undefined : { translate: multKeys[i], with: ['4'] });
                 }
                 for (const [index, result] of [[4, 'lw.got_free\n'], [6, 'lw.daily_won'], [7, 'no_win\n']]) {
                     assert.ok(render(views[index], zhTable).endsWith('\n\n' + result));
                     assert.ok(!views[index].rawtext?.some(part => part.translate === winKeys[i]));
+                    assert.ok(!views[index].rawtext?.some(part => part.translate === multKeys[i]));
                 }
             }
             feedback = [[zhPath, files.get(zhPath)]];
