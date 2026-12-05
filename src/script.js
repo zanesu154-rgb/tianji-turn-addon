@@ -5361,6 +5361,21 @@ function __lfmcBtaCombatLine(text) {
         ...btaSlotCurrentBet, currentBet: false, slotBalance: true, field: 'balance', numbered: 'bta-daily',
         keys: btaCasinoBalanceKeys,
     };
+    const btaSlotWin = {
+        ...btaSlotCurrentBet, currentBet: false, slotWin: true, field: 'you_win',
+        keys: [
+            ['en', 'script.lang.str_171', '§a§lYOU WIN {0}!'],
+            ['es', 'script.lang.str_631', '§a§l¡GANAS {0}!'],
+        ],
+    };
+    const btaSlotWinAnchors = [
+        "let last = t(p, 'slot.ready');",
+        'if (c === 0) last = await spin(p, ent, kind, cfg, bet);',
+        'async function spin(p, ent, kind, cfg, bet) {',
+        "return line + '\\n\\n' + t(p, 'you_win', fmt(win));",
+    ];
+    const btaSlotWinCall = script => btaSlotBetCall(script) && btaSlotWinAnchors.every(anchor =>
+        script.includes(anchor) && script.indexOf(anchor) === script.lastIndexOf(anchor));
     const btaBalanceLine = "export function balanceLine(p) { return t(p, 'balance', fmt(chips(p)), fmt(cash(p))); }";
     const btaSlotBetLine = "let body = balanceLine(p) + '\\n' + t(p, 'bet.current', fmt(bet)) + '\\n';";
     const btaSlotBetMenu = /const c = await menu\(p, t\(p, 'game\.slot_' \+ kind\), body, \[[\s\S]*?\[t\(p, 'exit'\), ICON\.exit\]\]\);/g;
@@ -5415,6 +5430,7 @@ function __lfmcBtaCombatLine(text) {
         btaPaytableBonusSite, btaPaytableWildSite, btaPaytableJackpotSite,
         btaSlotCurrentBet,
         btaSlotBalance,
+        btaSlotWin,
         {
             directory: 'ball', file: 'match.js', slotStyle: 'bta-narrator', narrator: true,
             entry: 'export function comment(type, name, force = false) {',
@@ -5618,6 +5634,7 @@ function __lfmcBtaCombatLine(text) {
     };
 
     function btaSingleSlotSite(script, dictionary, ast, site, hud, missions) {
+        if (site.slotWin) return btaSlotWinCall(script);
         if (site.currentBet || site.slotBalance) return btaSlotBetCall(script);
         if (site.narrator) return !!script?.includes(site.entry) && [...script.matchAll(btaNarratorLine)].length === 1;
         if (site.casinoButton) return !!script?.includes(site.entry) && [...script.matchAll(site.casinoButton)].length === 1;
@@ -5655,8 +5672,27 @@ function __lfmcBtaCombatLine(text) {
     NS.btaSlotBalanceFields = (script, ui, ast) => ast && btaSlotBetCall(script) && NS.btaBalanceLine(ui) &&
         btaSingleSlotNodes(ast, btaSlotBalance).length === btaCasinoBalanceKeys.length
         ? btaCasinoBalanceKeys.map(([, key, source]) => [key, source]) : [];
+    NS.btaSlotWinFields = (script, ast) => ast && btaSlotWinCall(script) &&
+        btaSingleSlotNodes(ast, btaSlotWin).length === btaSlotWin.keys.length
+        ? btaSlotWin.keys.map(([, key, source]) => [key, source]) : [];
 
-    NS.patchBtaSlotMenu = (script, ui, { bet = {}, balance }) => [
+    NS.patchBtaSlotMenu = (script, ui, { bet = {}, balance, win }) => {
+        if (win) {
+            const [initial, attempt, spin, result] = btaSlotWinAnchors;
+            script = script.replace(initial, () => `${initial}
+    let __lfmcSlotWin;
+    const __lfmcCaptureSlotWin = (text, amount) => { __lfmcSlotWin = { text, amount }; };`)
+                .replace(attempt, () => `if (c === 0) {
+        __lfmcSlotWin = undefined;
+        last = await spin(p, ent, kind, cfg, bet, __lfmcCaptureSlotWin);
+      }`)
+                .replace(spin, () => 'async function spin(p, ent, kind, cfg, bet, captureWin) {')
+                .replace(result, () => `const amount = fmt(win);
+    const message = t(p, 'you_win', amount);
+    captureWin(message, amount);
+    return line + '\\n\\n' + message;`);
+        }
+        return [
         "import { getLang as __lfmcBtaSlotBetLang } from '../core.js';\n" +
         (balance ? "import { chips as __lfmcSlotChips, cash as __lfmcSlotCash } from '../economy.js';\n" : '') +
         script.replace(btaSlotBetLine, () => `${balance ? `const __lfmcBalances = [fmt(__lfmcSlotChips(p)), fmt(__lfmcSlotCash(p))];
@@ -5701,12 +5737,24 @@ ${btaReadLocale}
           changed = true;
         } else {
           replaceLine(0, __lfmcBalance, balance, __lfmcBalances);
+        }` : ''}${win ? `
+        const win = (${JSON.stringify(win)})[lang];
+        const lastPart = rawtext.at(-1);
+        if (__lfmcSlotWin && usable(win) && typeof lastPart?.text === 'string') {
+          const { text, amount } = __lfmcSlotWin;
+          if (lastPart.text === text || lastPart.text.endsWith('\\n' + text)) {
+            const prefix = lastPart.text.slice(0, -text.length);
+            rawtext.splice(-1, 1, ...prefix ? [{ text: prefix }] : [],
+              { translate: win.key, with: [amount] });
+            changed = true;
+          }
         }` : ''}
         return changed ? { rawtext } : mapped;
       });`),
         ui.replace(btaSlotBetBody, (_, head, body, mapped) =>
             `${head}, mapBody) {${body}typeof mapBody === 'function' ? mapBody(${mapped}) : ${mapped}`),
-    ];
+        ];
+    };
 
     NS.patchBtaCasinoButton = (script, site, routes) => `import { getLang as ${site.langImport} } from '${site.buttonCore ?? '../core.js'}';\n` +
         script.replace(site.casinoButton, () => `(() => {

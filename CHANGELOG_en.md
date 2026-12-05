@@ -4,6 +4,12 @@ Grouped by date; each day shows the last version of that day (the current versio
 
 [简体中文](CHANGELOG.md)
 
+## 2026.12.06-135 (2026-12-06)
+
+### Fixed
+
+- BTA6 slot menus reuse the payout result translation while preserving the settled amount, symbols, and layout.
+
 ## 2026.12.05-134 (2026-12-05)
 
 ### Fixed

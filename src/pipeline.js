@@ -385,6 +385,17 @@
                     const value = languages.get('en_US')?.map.get(key);
                     return !value || normalizeBet(value) === normalizeBet(source);
                 })) reserve(casinoDictionary, betFields);
+                const winFields = NS.btaSlotWinFields(slotScript, casinoAst);
+                const normalizeWin = value => NS.numberedValue(value, true);
+                const translatedWin = winFields.filter(([key, source]) => {
+                    const value = historical.get(key);
+                    return value && normalizeWin(value) !== normalizeWin(source) &&
+                        validNumberedLine(value, { style: true, slots: 1 });
+                });
+                if (winFields.length === 2 && translatedWin.length === 1 && winFields.every(([key, source]) => {
+                    const value = languages.get('en_US')?.map.get(key);
+                    return !value || normalizeWin(value) === normalizeWin(source);
+                })) reserve(casinoDictionary, winFields);
                 const casinoUi = folder + 'casino/ui.js';
                 const balanceFields = scriptInfos.has(casinoUi)
                     ? NS.btaSlotBalanceFields(slotScript, await fs.readText(casinoUi), casinoAst) : [];
@@ -1241,7 +1252,7 @@
                 const siteFolder = site.directory ? folder.replace(/bta\/$/, site.directory + '/') : folder;
                 const file = siteFolder + site.file;
                 const dictionary = siteFolder + (site.dictionary || 'i18n.js');
-                const ui = site.currentBet || site.slotBalance ? siteFolder + 'ui.js' : null;
+                const ui = site.currentBet || site.slotBalance || site.slotWin ? siteFolder + 'ui.js' : null;
                 if (ui && !NS.btaSlotBetUi(pending.get(ui))) continue;
                 const hud = site.escort || site.countdown ? folder + 'hud.js' : null;
                 const missions = site.countdown ? folder + 'missions.js' : null;
@@ -1268,6 +1279,7 @@
                         if (!value) continue;
                         const normalized = slotTemplate(value);
                         if (site.slotBalance && (!normalized.endsWith('§r') || /[\r\n]|\\n|~LINEBREAK~/.test(normalized))) continue;
+                        if (site.slotWin && /[\r\n]|\\n|~LINEBREAK~/.test(normalized)) continue;
                         if (!originals.has(normalized) && slots.every(slot => normalized.split(slot).length === 2) &&
                             !/%|\{\d+\}/.test(slots.reduce((rest, slot) => rest.replace(slot, ''), normalized))) {
                             translations.set(locale, normalized);
@@ -1720,7 +1732,7 @@
                     pending.set(file, NS.patchBtaCasinoButton(pending.get(file), site, routes));
                 } else if (ui) {
                     if (!slotMenus.has(file)) slotMenus.set(file, { ui });
-                    slotMenus.get(file)[site.slotBalance ? 'balance' : 'bet'] = routes;
+                    slotMenus.get(file)[site.slotWin ? 'win' : site.slotBalance ? 'balance' : 'bet'] = routes;
                 } else if (site.balanceBody) {
                     pending.set(file, NS.patchBtaLuckyBalance(pending.get(file), site, routes));
                 } else if (site.statsRow) {
