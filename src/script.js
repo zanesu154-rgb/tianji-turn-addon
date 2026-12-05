@@ -5885,6 +5885,15 @@ ${btaReadLocale}
                     ? [{ lang, key, source, kind: site.paytableNote, style: site.slotStyle, slots: site.slots }] : []));
     };
 
+    NS.btaPaytableMegaField = (script, ast) => {
+        if (!ast || !script?.includes(btaPaytableStart) ||
+            [...script.matchAll(btaPaytableRowsPattern)].length !== 1) return null;
+        const field = { key: 'script.lang.str_226', source: 'MEGA JACKPOT' };
+        const keys = ['en', 'es'].map(lang => [lang, field.key, field.source]);
+        return btaSingleSlotNodes(ast, { dictionary: 'lang.js', field: 'slot.mega', keys }).length === keys.length
+            ? field : null;
+    };
+
     NS.btaPaytablePinnedFields = (script, ast) => {
         if (!script?.includes(btaPaytableStart) || !script.includes(btaPaytableInfo) ||
             [...script.matchAll(btaPaytableRowsPattern)].length !== 1) return [];
@@ -5902,14 +5911,32 @@ ${btaReadLocale}
             dictionary.includes(JSON.stringify([source, key]))) : [];
     };
 
-    NS.patchBtaPaytable = (script, core, routes, { bonus, wild, jackpot }) => {
+    NS.patchBtaPaytable = (script, core, routes, { bonus, wild, jackpot }, mega) => {
         let patched = script.replace(btaPaytableStart, () => btaPaytableStart + `
   const lang = __lfmcBtaPaytableLang(p);
   const routes = (${JSON.stringify(routes)})[lang];
   const labels = new Map();
 ${btaReadLocale}
   const canDisplay = route => route && (locale ? route.locales.includes(locale) : route.legacy);`)
-            .replace(btaPaytableRowsPattern, () => `    SYMBOLS[cfg.set].forEach((s, i) => {
+            .replace(btaPaytableRowsPattern, () => mega ? `    SYMBOLS[cfg.set].forEach((s, i) => {
+      const source = symName(p, cfg.set, i);
+      const isJackpotRow = cfg.jackpotSym === i;
+      const name = isJackpotRow ? t(p, 'slot.mega') : '';
+      const amount = isJackpotRow ? ' (' + fmt(jackpot(cfg.seed)) + ')' : '';
+      const marker = ' x3§r  = §6';
+      const suffix = isJackpotRow ? marker + name + amount : \` x3§r  = x\${cfg.pay3[i]}\`;
+      const row = '§e' + source + suffix;
+      L.push(row);
+      const route = routes?.[s];
+      const showSymbol = canDisplay(route);
+      const showMega = isJackpotRow && kind === 'jackpot' && canDisplay(${JSON.stringify(mega)});
+      if (showSymbol || showMega) {
+        const parts = showSymbol ? [{ text: '§e' }, { translate: route.key }] : [{ text: '§e' + source }];
+        labels.set(row, showMega
+          ? [...parts, { text: marker }, { translate: ${JSON.stringify(mega.key)} }, { text: amount }]
+          : [...parts, { text: suffix }]);
+      }
+    });` : `    SYMBOLS[cfg.set].forEach((s, i) => {
       const source = symName(p, cfg.set, i);
       const suffix = cfg.jackpotSym === i
         ? \` x3§r  = §6\${t(p, 'slot.mega')} (\${fmt(jackpot(cfg.seed))})\`

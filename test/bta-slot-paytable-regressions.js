@@ -52,6 +52,9 @@ async function checkBtaSlotPaytable() {
     const escapedJackpot = jackpotText.replace('{0}%', '%1$s%%');
     const jackpotLang = (values, missing) => jackpotKeys.map((key, i) =>
         key === missing ? '' : `${key}=${values[i]}\n`).join('');
+    const megaKey = 'script.lang.str_226';
+    const megaSource = 'MEGA JACKPOT';
+    const megaLang = value => `${megaKey}=${value}\n`;
     const marker = '## ==== addon-i18n ====\n';
     const lang = (values, omitted) => marker + keys.map((key, i) => key === omitted ? '' : `${key}=${values[i]}\n`).join('');
     const manifest = (type, id) => JSON.stringify({
@@ -63,8 +66,8 @@ async function checkBtaSlotPaytable() {
     const original = [
         ['BP/manifest.json', manifest('data', '01')], ['RP/manifest.json', manifest('resources', '02')],
         [prefix + 'lang.js', `
-const en = {'slot.jackpot_rules': '${jackpotSources[0]}', 'slot.video_rules': '${wildSources[0]}', 'slot.bonus': '${bonusSources[0]}', 'sym.cherry': 'Cherry', 'sym.creeper': 'Creeper', 'sym.enderman': 'Enderman', 'col.orange': 'Orange', 'sym.orange': 'Orange', ${JSON.stringify(otherLabels(3)).slice(1,-1)}};
-const es = {'slot.jackpot_rules': '${jackpotSources[1]}', 'slot.video_rules': '${wildSources[1]}', 'slot.bonus': '${bonusSources[1]}', 'sym.cherry': 'Cereza', 'sym.creeper': 'Creeper', 'sym.enderman': 'Enderman', 'col.orange': 'Naranja', 'sym.orange': 'Naranja', ${JSON.stringify(otherLabels(4)).slice(1,-1)}};
+const en = {'slot.mega': '${megaSource}', 'slot.jackpot_rules': '${jackpotSources[0]}', 'slot.video_rules': '${wildSources[0]}', 'slot.bonus': '${bonusSources[0]}', 'sym.cherry': 'Cherry', 'sym.creeper': 'Creeper', 'sym.enderman': 'Enderman', 'col.orange': 'Orange', 'sym.orange': 'Orange', ${JSON.stringify(otherLabels(3)).slice(1,-1)}};
+const es = {'slot.mega': '${megaSource}', 'slot.jackpot_rules': '${jackpotSources[1]}', 'slot.video_rules': '${wildSources[1]}', 'slot.bonus': '${bonusSources[1]}', 'sym.cherry': 'Cereza', 'sym.creeper': 'Creeper', 'sym.enderman': 'Enderman', 'col.orange': 'Naranja', 'sym.orange': 'Naranja', ${JSON.stringify(otherLabels(4)).slice(1,-1)}};
 export const L = {en, es};
 `],
         [prefix + 'core.js', `
@@ -95,8 +98,8 @@ async function paytable(p, kind, cfg) {
   await info(p, t(p, 'paytable'), L.join('\\n'));
 }
 `],
-        [langPaths[0], lang(source) + bonusLang(bonusSources) + wildLang(wildSources) + jackpotLang(jackpotSources)],
-        [langPaths[1], lang(source) + bonusLang(bonusSources) + wildLang(wildSources) + jackpotLang(jackpotSources)],
+        [langPaths[0], lang(source) + bonusLang(bonusSources) + wildLang(wildSources) + jackpotLang(jackpotSources) + megaLang(megaSource)],
+        [langPaths[1], lang(source) + bonusLang(bonusSources) + wildLang(wildSources) + jackpotLang(jackpotSources) + megaLang(megaSource)],
     ];
     async function convert(feedback, files = original) {
         const mem = new MemFS([...files, ...feedback]);
@@ -113,7 +116,11 @@ async function paytable(p, kind, cfg) {
             paytable: 'Paytable', 'slot.rules3': 'Three equal symbols', 'slot.mega': 'MEGA JACKPOT', ok: 'OK',
         };
         const box = vm.createContext({
-            ActionFormData, SYMBOLS: { mixed: ['cherry', 'orange', 'creeper', 'enderman'], video: ['cherry', 'star'] },
+            ActionFormData, SYMBOLS: {
+                mixed: ['cherry', 'orange', 'creeper', 'enderman'],
+                jackpot: ['cherry', 'orange', 'creeper', 'crown'],
+                video: ['cherry', 'star'],
+            },
             __lfmcBtaPaytableLang: p => p.author === 'es' ? 'es' : 'en',
             t: (p, key, ...args) => (box.L[p.author === 'es' ? 'es' : 'en'][key] ?? rows[key])
                 .replace(/\{(\d+)\}/g, (match, index) => args[index] ?? match),
@@ -128,7 +135,7 @@ async function paytable(p, kind, cfg) {
             vm.runInContext(`{\n${statements}\nglobalThis.${expose} = ${expose};\n}`, box, { timeout: 1000 });
         }
         await box.paytable({ author, clientSystemInfo: { platformType: 'Desktop', ...locale && { locale } } },
-            kind, { set: kind === 'video' ? 'video' : 'mixed', wild: 1, pay3: [12, 18, 20, 35], jackpotSym: 3, bonusSym: 0, bonus2: 6, bonus1: 1, contrib: 0.10 });
+            kind, { set: kind === 'video' || kind === 'jackpot' ? kind : 'mixed', wild: 1, pay3: [12, 18, 20, 35], jackpotSym: 3, bonusSym: 0, bonus2: 6, bonus1: 1, contrib: 0.10 });
         return box.form;
     }
     function render(part, table) {
@@ -266,6 +273,34 @@ async function paytable(p, kind, cfg) {
                 assert.equal(displayed, jackpotText.replace('{0}', '10'));
             }
             backfill = [[langPaths[2], files.get(langPaths[2])]];
+        }
+    }
+    const crownKeys = ['script.lang.str_237', 'script.lang.str_689'];
+    const withoutMega = lang(translations) + jackpotLang([jackpotText, escapedJackpot]);
+    const partialMega = await convert([[langPaths[2], withoutMega]], sourceOnly);
+    const dictionary = partialMega.get(prefix + 'lang.js');
+    assert.ok(dictionary.includes(JSON.stringify([megaSource, megaKey])));
+    for (const [bilingual, missing] of [[true, null], [false, null], [false, megaKey], ...crownKeys.map(key => [false, key])]) {
+        const zhHistory = lang(translations, missing) + jackpotLang([jackpotText, escapedJackpot]) +
+            (missing === megaKey ? '' : megaLang('超级头奖'));
+        let backfill = [[langPaths[2], zhHistory]];
+        for (let round = 0; round < 3; round++) {
+            const files = await convert(backfill);
+            const table = NS.parseLang(files.get(langPaths[2]));
+            for (const [i, author] of ['en', 'es'].entries()) {
+                const actual = await form(files, author, undefined, 'jackpot');
+                const original = await form(fresh, author, undefined, 'jackpot');
+                const cross = NS.parseLang(files.get(langPaths[1 - i]));
+                assert.equal(render(actual.content, cross), render(original.content, cross));
+                assert.deepEqual(actual.back, original.back);
+                const crown = missing === crownKeys[i] ? (i === 0 ? 'Crown' : 'Corona') : '皇冠';
+                const mega = missing === megaKey ? megaSource : '超级头奖';
+                assert.ok(render(actual.content, table).includes(`§e${crown} x3§r  = §6${mega} ($12,345)`));
+                const parts = actual.content.rawtext;
+                assert.equal(parts.some(part => part.translate === megaKey), missing !== megaKey);
+                assert.equal(parts.some(part => part.translate === crownKeys[i]), missing !== crownKeys[i]);
+            }
+            backfill = (bilingual ? langPaths : [langPaths[2]]).map(key => [key, files.get(key)]);
         }
     }
 }
