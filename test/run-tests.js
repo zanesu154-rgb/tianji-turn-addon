@@ -3346,7 +3346,7 @@ export function show(player, item) {
     } catch (error) {
         check(btaCasinoRaise, false, error.stack);
     }
-    const btaSlotCurrentBet = '#199 BTA6 五种老虎机正文的余额与当前下注各自复用旧键';
+    const btaSlotCurrentBet = '#199 BTA6 五种老虎机正文的余额、当前下注和中奖结果各自复用旧键';
     try {
         await require('./bta-slot-current-bet-regressions.js').checkBtaSlotCurrentBet();
         check(btaSlotCurrentBet, true);

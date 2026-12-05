@@ -5,9 +5,10 @@ const { NS, MemFS } = require('./load');
 async function checkBtaSlotCurrentBet() {
     const prefix = 'BP/scripts/casino/';
     const paths = ['en_US', 'es_ES', 'zh_CN'].map(locale => `RP/texts/${locale}.lang`);
-    const keys = [169, 629, 161, 620].map(id => 'script.lang.str_' + id);
+    const keys = [169, 629, 161, 620, 171, 631].map(id => 'script.lang.str_' + id);
     const sources = ['Bet: §e{0}', 'Apuesta: §e{0}',
-        'Chips: §a{0}§r   Cash: §2{1}§r', 'Fichas: §a{0}§r   Efectivo: §2{1}§r'];
+        'Chips: §a{0}§r   Cash: §2{1}§r', 'Fichas: §a{0}§r   Efectivo: §2{1}§r',
+        '§a§lYOU WIN {0}!', '§a§l¡GANAS {0}!'];
     const marker = '## ==== addon-i18n ====\n';
     const lang = (values, missing) => marker + keys.map((key, i) =>
         i === missing || values[i] == null ? '' : `${key}=${values[i]}\n`).join('');
@@ -19,8 +20,8 @@ async function checkBtaSlotCurrentBet() {
     const original = [
         ['BP/manifest.json', manifest('data', '01')], ['RP/manifest.json', manifest('resources', '02')],
         [prefix + 'lang.js', `
-const en = {'bet.current': '${sources[0]}', balance: '${sources[2]}', exit: 'Finish the game'};
-const es = {'bet.current': '${sources[1]}', balance: '${sources[3]}', exit: 'Salir del juego'};
+const en = {'bet.current': '${sources[0]}', balance: '${sources[2]}', you_win: '${sources[4]}', exit: 'Finish the game'};
+const es = {'bet.current': '${sources[1]}', balance: '${sources[3]}', you_win: '${sources[5]}', exit: 'Salir del juego'};
 export const L = { en, es };
 `],
         [prefix + 'ui.js', `
@@ -35,14 +36,28 @@ export async function menu(p, titleText, body, buttons) {
         [prefix + 'games/slots.js', `
 import { menu } from '../ui.js';
 export async function playSlot(p, ent) {
-      const kind = ent.kind;
-      const bet = ent.bet;
+  const kind = ent.kind, cfg = ent;
+  let bet = ent.bet;
+  let last = t(p, 'slot.ready');
+  while (true) {
       let body = balanceLine(p) + '\\n' + t(p, 'bet.current', fmt(bet)) + '\\n';
       if (kind === 'jackpot') body += '§6MEGA JACKPOT: §e$12,345\\n';
-      body += '\\n' + '§rSpin results';
+      body += '\\n' + last;
       const c = await menu(p, t(p, 'game.slot_' + kind), body, [
         [t(p, 'exit'), ICON.exit]]);
-      return c;
+      if (c === 0) last = await spin(p, ent, kind, cfg, bet);
+      else if (c === 1) bet += 5;
+      else break;
+  }
+}
+async function spin(p, ent, kind, cfg, bet) {
+  const win = p.payouts.shift();
+  if (win == null) return t(p, 'slot.ready');
+  const line = '§lA§r §7|§r §lB§r §7|§r §lC§r';
+  if (win > 0) {
+    return line + '\\n\\n' + t(p, 'you_win', fmt(win));
+  }
+  return line + '\\n\\n' + t(p, 'no_win');
 }
 `],
         [paths[0], lang(sources)], [paths[1], lang(sources)],
@@ -53,12 +68,16 @@ export async function playSlot(p, ent) {
         return mem.files;
     }
 
-    async function body(files, author, locale) {
+    async function body(files, author, locale, choices = [], payouts = []) {
+        const forms = [];
         class ActionFormData {
             title() { return this; }
             body(payload) { this.payload = payload; return this; }
             button(_, icon) { assert.equal(icon, 'exit-icon'); return this; }
-            show() { return JSON.parse(JSON.stringify(this.payload)); }
+            show() {
+                forms.push(JSON.parse(JSON.stringify(this.payload)));
+                return choices.shift() ?? -1;
+            }
         }
         const getLang = p => p.author === 'es' ? 'es' : 'en';
         const chips = () => 1000, cash = () => 200;
@@ -75,15 +94,17 @@ export async function playSlot(p, ent) {
                 .map(node => script.slice(node.declaration?.start ?? node.start, node.end)).join('\n');
             vm.runInContext(`{\n${code}\nglobalThis.${name} = ${name};\n${file === 'ui.js' ? 'globalThis.balanceLine = balanceLine;' : ''}\n}`, box, { timeout: 1000 });
         }
-        const payload = await box.playSlot({
-            author, clientSystemInfo: { platformType: 'Desktop', memoryTier: 2, ...locale && { locale } },
+        await box.playSlot({
+            author, payouts, clientSystemInfo: { platformType: 'Desktop', memoryTier: 2, ...locale && { locale } },
         }, { kind: 'jackpot', bet: 1250 });
-        const render = client => {
+        const payload = forms[0];
+        const render = (client, index = 0) => {
+            const payload = forms[index];
             const table = NS.parseLang(files.get(paths[client]) || '');
             return typeof payload === 'string' ? payload : payload.rawtext.map(part =>
                 part.text ?? table.get(part.translate).replace(/%(\d+)\$s/g, (_, i) => part.with?.[i - 1] ?? '')).join('');
         };
-        return { payload, render };
+        return { payload, render, forms };
     }
 
     const fresh = await convert([]);
@@ -131,6 +152,33 @@ export async function playSlot(p, ent) {
                 if (missing !== i + 2) {
                     assert.deepEqual(payload.rawtext.slice(0, 2),
                         [{ translate: keys[i + 2], with: amounts }, { text: '\n' }]);
+                }
+            }
+            feedback = [[paths[2], files.get(paths[2])]];
+        }
+    }
+    const win = '§a§l你赢得了 %1$s！';
+    for (const missing of [null, 4, 5]) {
+        let feedback = [[paths[2], lang([zh, zh, balance, balance, win.replace('%1$s', '{0}'), win], missing)]];
+        for (let round = 0; round <= 2; round++) {
+            const files = await convert(feedback);
+            for (const [i, author] of [undefined, 'es'].entries()) {
+                const { forms, render } = await body(files, author, undefined, [0, 1, 0, 0, 0], [12345, 0, 12345]);
+                const key = keys[i + 4];
+                const original = sources[i + 4].replace('{0}', '$12,345');
+                const expected = missing === i + 4 ? original : win.replace('%1$s', '$12,345');
+                for (const index of [1, 2, 4]) {
+                    const rows = render(2, index).split('\n');
+                    assert.equal(rows.at(-1), expected);
+                    assert.match(rows.at(-3), /A.*B.*C/);
+                    assert.equal(rows.at(-2), '');
+                    assert.equal(render(1 - i, index).split('\n').at(-1), original);
+                    const route = forms[index].rawtext?.find(part => part.translate === key);
+                    assert.deepEqual(route, missing === i + 4 ? undefined : { translate: key, with: ['$12,345'] });
+                }
+                for (const [index, result] of [[0, 'slot.ready'], [3, 'no_win'], [5, 'slot.ready']]) {
+                    assert.equal(render(2, index).split('\n').at(-1), result);
+                    assert.ok(!forms[index].rawtext?.some(part => part.translate === key));
                 }
             }
             feedback = [[paths[2], files.get(paths[2])]];
