@@ -4,7 +4,7 @@ Grouped by date; each day shows the last version of that day (the current versio
 
 [简体中文](CHANGELOG.md)
 
-## 2026.12.05-133 (2026-12-05)
+## 2026.12.05-134 (2026-12-05)
 
 ### Fixed
 
@@ -12,6 +12,7 @@ Grouped by date; each day shows the last version of that day (the current versio
 - The BTA6 jackpot paytable uses existing translations for the contribution rule and preserves the percentage and three-crown requirement.
 - The BTA6 jackpot paytable uses the existing Mega Jackpot label translation while preserving the crown, multiplier, and amount.
 - BTA6 slot menus reuse the current-bet translation, preserving the amount, color, and body layout.
+- BTA6 slot menus reuse the chips and cash translation, preserving amount formatting and line breaks.
 
 ## 2026.12.04-129 (2026-12-04)
 
