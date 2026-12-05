@@ -5364,14 +5364,22 @@ function __lfmcBtaCombatLine(text) {
     }));
     const btaPaytableBonusSite = {
         directory: 'casino', dictionary: 'lang.js', file: 'games/slots.js', field: 'slot.bonus',
-        slotStyle: 'bta-slot-bonus', paytableBonus: true,
+        slotStyle: 'bta-slot-bonus', paytableNote: 'bonus', slots: 3,
         keys: [
             ['en', 'script.lang.str_229', '§e{0}§r anywhere: 2 = x{1}, 1 = x{2}'],
             ['es', 'script.lang.str_681', '§e{0}§r en cualquier lugar: 2 = x{1}, 1 = x{2}'],
         ],
     };
+    const btaPaytableWildSite = {
+        directory: 'casino', dictionary: 'lang.js', file: 'games/slots.js', field: 'slot.video_rules',
+        slotStyle: true, paytableNote: 'wild', slots: 1,
+        keys: [
+            ['en', 'script.lang.str_231', 'Match 3, 4 or 5 symbols from the left. §e{0}§r is WILD.'],
+            ['es', 'script.lang.str_683', 'Junta 3, 4 o 5 símbolos desde la izquierda. §e{0}§r es COMODÍN.'],
+        ],
+    };
     const btaSingleSlotSites = [
-        btaPaytableBonusSite,
+        btaPaytableBonusSite, btaPaytableWildSite,
         {
             directory: 'ball', file: 'match.js', slotStyle: 'bta-narrator', narrator: true,
             entry: 'export function comment(type, name, force = false) {',
@@ -5853,14 +5861,15 @@ ${btaReadLocale}
     }
 
     const btaPaytableBonusLine = "    L.push(t(p, 'slot.bonus', symName(p, cfg.set, cfg.bonusSym), cfg.bonus2, cfg.bonus1));";
-    NS.btaPaytableBonusFields = (script, ast) => {
+    const btaPaytableWildLine = "    L.push(t(p, 'slot.video_rules', symName(p, cfg.set, cfg.wild)));";
+    NS.btaPaytableNoteGroups = (script, ast) => {
         if (!ast || !script?.includes(btaPaytableStart) ||
-            [...script.matchAll(btaPaytableRowsPattern)].length !== 1 ||
-            !script.includes(btaPaytableBonusLine) ||
-            script.indexOf(btaPaytableBonusLine) !== script.lastIndexOf(btaPaytableBonusLine)) return [];
-        return btaPaytableBonusSite.keys.flatMap(([lang, key, source]) =>
-            btaSingleSlotNodes(ast, { ...btaPaytableBonusSite, keys: [[lang, key, source]] }).length === 1
-                ? [{ lang, key, source }] : []);
+            [...script.matchAll(btaPaytableRowsPattern)].length !== 1) return [];
+        return [[btaPaytableBonusSite, btaPaytableBonusLine], [btaPaytableWildSite, btaPaytableWildLine]]
+            .filter(([, line]) => script.includes(line) && script.indexOf(line) === script.lastIndexOf(line))
+            .map(([site]) => site.keys.flatMap(([lang, key, source]) =>
+                btaSingleSlotNodes(ast, { ...site, keys: [[lang, key, source]] }).length === 1
+                    ? [{ lang, key, source, kind: site.paytableNote, style: site.slotStyle, slots: site.slots }] : []));
     };
 
     NS.btaPaytablePinnedFields = (script, ast) => {
@@ -5880,7 +5889,7 @@ ${btaReadLocale}
             dictionary.includes(JSON.stringify([source, key]))) : [];
     };
 
-    NS.patchBtaPaytable = (script, core, routes, bonus) => {
+    NS.patchBtaPaytable = (script, core, routes, { bonus, wild }) => {
         let patched = script.replace(btaPaytableStart, () => btaPaytableStart + `
   const lang = __lfmcBtaPaytableLang(p);
   const routes = (${JSON.stringify(routes)})[lang];
@@ -5919,6 +5928,17 @@ ${btaReadLocale}
         labels.set(row, [{ translate: route.key, with: { rawtext: [
           label, { text: String(cfg.bonus2) }, { text: String(cfg.bonus1) },
         ] } }]);
+      }
+    }`);
+        if (Object.keys(wild).length) patched = patched.replace(btaPaytableWildLine, () => `    {
+      const source = symName(p, cfg.set, cfg.wild);
+      const row = t(p, 'slot.video_rules', source);
+      L.push(row);
+      const route = (${JSON.stringify(wild)})[lang];
+      if (canDisplay(route)) {
+        const symbol = routes?.[SYMBOLS[cfg.set][cfg.wild]];
+        const label = canDisplay(symbol) ? { translate: symbol.key } : { text: source };
+        labels.set(row, [{ translate: route.key, with: { rawtext: [label] } }]);
       }
     }`);
         return ["import { getLang as __lfmcBtaPaytableLang } from '../core.js';\n" + patched,
