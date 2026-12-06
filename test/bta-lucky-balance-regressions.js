@@ -15,9 +15,12 @@ async function checkBtaLuckyBalance() {
     const multKeys = ['script.lang.str_389', 'script.lang.str_833'];
     const multSources = ['Multiplier §ex{0}', 'Multiplicador §ex{0}'];
     const multZh = '倍率 §ex%1$s';
+    const dailyKeys = ['script.lang.str_387', 'script.lang.str_831'];
+    const dailySources = ['Daily prize: §a{0}§r in chips!', 'Premio diario: ¡§a{0}§r en fichas!'];
+    const dailyZh = '每日奖励：§a%1$s§r 筹码！';
     const mark = '## ==== addon-i18n ====\n';
     const sourceLang = mark + `${en}=${english}\n${es}=${spanish}\n` +
-        winKeys.map((key, i) => `${key}=${winSources[i]}\n${multKeys[i]}=${multSources[i]}\n`).join('');
+        winKeys.map((key, i) => `${key}=${winSources[i]}\n${multKeys[i]}=${multSources[i]}\n${dailyKeys[i]}=${dailySources[i]}\n`).join('');
     const manifest = (type, id) => JSON.stringify({
         format_version: 2,
         header: { name: type, description: type, uuid: `00112233-4455-4677-8899-0123456789${id}`, version: [2, 7, 0] },
@@ -27,8 +30,8 @@ async function checkBtaLuckyBalance() {
     const source = new Map([
         ['BP/manifest.json', manifest('data', '01')], ['RP/manifest.json', manifest('resources', '02')],
         [scripts+'lang.js', `
-const en = { balance: '${english}', you_win: '${winSources[0]}', 'lw.mult': '${multSources[0]}' };
-const es = { balance: '${spanish}', you_win: '${winSources[1]}', 'lw.mult': '${multSources[1]}' };
+const en = { balance: '${english}', you_win: '${winSources[0]}', 'lw.mult': '${multSources[0]}', 'lw.daily_won': '${dailySources[0]}' };
+const es = { balance: '${spanish}', you_win: '${winSources[1]}', 'lw.mult': '${multSources[1]}', 'lw.daily_won': '${dailySources[1]}' };
 export const L = { en, es };
 `],
         [scripts+'ui.js', `
@@ -54,7 +57,8 @@ export async function playLucky(p, ent) {
       const usedFree = a === 'spin' && free;
       free = false;
       if (a === 'daily') {
-        last = t(p, 'lw.daily_won');
+        const ret = p.dailyAmount;
+        last = t(p, 'lw.daily_won', fmt(ret));
       } else {
         const ret = p.payouts.shift();
         free = ret === -1;
@@ -88,7 +92,7 @@ export function other(p) { p.sendMessage('Lucky wheel balance'); }
     const last = '§rCurrent result\n';
     const formatBalance = (pattern, chips, cash) => pattern.replace(/\{([01])\}|%(\d)\$s/g,
         (_, zero, one) => [fmt(chips), fmt(cash)][zero ?? Number(one) - 1]);
-    async function bodies(files, author, locale, { chipAmount = 995, cashAmount = 200, choices = [], paid = [], payouts = [] } = {}) {
+    async function bodies(files, author, locale, { chipAmount = 995, cashAmount = 200, choices = [], paid = [], payouts = [], dailyAmount = 100 } = {}) {
         const views = [];
         class ActionFormData {
             title() { return this; }
@@ -114,7 +118,7 @@ export function other(p) { p.sendMessage('Lucky wheel balance'); }
                 .map(n => content.slice(n.declaration?.start ?? n.start, n.end)).join('\n');
             vm.runInContext(`{\n${statements}\nObject.assign(globalThis, ${expose});\n}`, box, {timeout:1000});
         }
-        const player = { author, paid, payouts, clientSystemInfo: { platformType: 'Desktop', memoryTier: 2, ...(locale ? {locale} : {}) } };
+        const player = { author, paid, payouts, dailyAmount, clientSystemInfo: { platformType: 'Desktop', memoryTier: 2, ...(locale ? {locale} : {}) } };
         assert.equal(box.playOther(player), formatBalance(author === 'es' ? spanish : english, chipAmount, cashAmount));
         await box.playLucky(player, {});
         return views;
@@ -170,11 +174,35 @@ export function other(p) { p.sendMessage('Lucky wheel balance'); }
                     const mult = views[index].rawtext?.find(part => part.translate === multKeys[i]);
                     assert.deepEqual(mult, omitted === multKeys[i] ? undefined : { translate: multKeys[i], with: ['4'] });
                 }
-                for (const [index, result] of [[4, 'lw.got_free\n'], [6, 'lw.daily_won'], [7, 'no_win\n']]) {
+                for (const [index, result] of [[4, 'lw.got_free\n'], [6, dailySources[i].replace('{0}', '$100')], [7, 'no_win\n']]) {
                     assert.ok(render(views[index], zhTable).endsWith('\n\n' + result));
                     assert.ok(!views[index].rawtext?.some(part => part.translate === winKeys[i]));
                     assert.ok(!views[index].rawtext?.some(part => part.translate === multKeys[i]));
                 }
+            }
+            feedback = [[zhPath, files.get(zhPath)]];
+        }
+    }
+    for (const omitted of [null, ...dailyKeys]) {
+        const rows = [[en, chinese], [es, chinese], [dailyKeys[0], dailyZh.replace('%1$s', '{0}')], [dailyKeys[1], dailyZh]];
+        let feedback = [[zhPath, mark + rows.filter(([key]) => key !== omitted).map(([key, value]) => `${key}=${value}\n`).join('')]];
+        for (let round = 0; round < 3; round++) {
+            const files = await convert(feedback);
+            const zhTable = NS.parseLang(files.get(zhPath));
+            for (const [i, author] of [undefined, 'es'].entries()) {
+                const other = NS.parseLang(files.get(i ? enPath : esPath));
+                const dailyAmount = i ? 50 : 100;
+                const views = await bodies(files, author, undefined, { choices: [2, 1, 0], paid: [true], payouts: [0], dailyAmount });
+                const amount = fmt(dailyAmount), key = dailyKeys[i];
+                const fallback = dailySources[i].replace('{0}', amount);
+                for (const view of views.slice(1, 3)) {
+                    const expected = omitted === key ? fallback : dailyZh.replace('%1$s', amount);
+                    assert.ok(render(view, zhTable).endsWith('\n\n' + expected));
+                    assert.ok(render(view, other).endsWith('\n\n' + fallback));
+                    assert.deepEqual(view.rawtext?.find(part => part.translate === key),
+                        omitted === key ? undefined : { translate: key, with: [amount] });
+                }
+                assert.ok(!views.at(-1).rawtext?.some(part => part.translate === key));
             }
             feedback = [[zhPath, files.get(zhPath)]];
         }

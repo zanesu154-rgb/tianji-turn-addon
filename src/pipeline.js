@@ -374,17 +374,19 @@
             }
             const dice = folder + 'casino/games/dice.js';
             if (scriptInfos.get(dice)?.ast && scriptInfos.get(casinoDictionary)?.ast) {
-                const fields = NS.btaLuckyMultFields(await fs.readText(dice), scriptInfos.get(casinoDictionary).ast);
+                const groups = NS.btaLuckyPinnedFields(await fs.readText(dice), scriptInfos.get(casinoDictionary).ast);
                 const normalize = value => NS.numberedValue(value, true);
-                const translated = fields.filter(([key, source]) => {
-                    const value = historical.get(key);
-                    return value && normalize(value) !== normalize(source) &&
-                        validNumberedLine(value, { style: true, slots: 1 });
-                });
-                if (fields.length === 2 && translated.length === 1 && fields.every(([key, source]) => {
-                    const value = languages.get('en_US')?.map.get(key);
-                    return !value || normalize(value) === normalize(source);
-                })) reserve(casinoDictionary, fields);
+                for (const fields of groups) {
+                    const translated = fields.filter(([key, source]) => {
+                        const value = historical.get(key);
+                        return value && normalize(value) !== normalize(source) &&
+                            validNumberedLine(value, { style: true, slots: 1 });
+                    });
+                    if (translated.length === 1 && fields.every(([key, source]) => {
+                        const value = languages.get('en_US')?.map.get(key);
+                        return !value || normalize(value) === normalize(source);
+                    })) reserve(casinoDictionary, fields);
+                }
             }
             const slots = folder + 'casino/games/slots.js';
             if (scriptInfos.get(slots)?.ast && scriptInfos.get(casinoDictionary)?.ast) {
@@ -1266,7 +1268,8 @@
                 const siteFolder = site.directory ? folder.replace(/bta\/$/, site.directory + '/') : folder;
                 const file = siteFolder + site.file;
                 const dictionary = siteFolder + (site.dictionary || 'i18n.js');
-                const ui = site.currentBet || site.slotBalance || site.slotWin || site.luckyWin || site.luckyMult ? siteFolder + 'ui.js' : null;
+                const luckyResult = site.luckyWin || site.luckyMult || site.luckyDaily;
+                const ui = site.currentBet || site.slotBalance || site.slotWin || luckyResult ? siteFolder + 'ui.js' : null;
                 if (ui && !NS.btaSlotBetUi(pending.get(ui))) continue;
                 const hud = site.escort || site.countdown ? folder + 'hud.js' : null;
                 const missions = site.countdown ? folder + 'missions.js' : null;
@@ -1293,7 +1296,7 @@
                         if (!value) continue;
                         const normalized = slotTemplate(value);
                         if (site.slotBalance && (!normalized.endsWith('§r') || /[\r\n]|\\n|~LINEBREAK~/.test(normalized))) continue;
-                        if ((site.slotWin || site.luckyWin || site.luckyMult) && /[\r\n]|\\n|~LINEBREAK~/.test(normalized)) continue;
+                        if ((site.slotWin || luckyResult) && /[\r\n]|\\n|~LINEBREAK~/.test(normalized)) continue;
                         if (!originals.has(normalized) && slots.every(slot => normalized.split(slot).length === 2) &&
                             !/%|\{\d+\}/.test(slots.reduce((rest, slot) => rest.replace(slot, ''), normalized))) {
                             translations.set(locale, normalized);
@@ -1745,9 +1748,9 @@
                     pending.set(hud, display);
                 } else if (site.casinoButton) {
                     pending.set(file, NS.patchBtaCasinoButton(pending.get(file), site, routes));
-                } else if (site.luckyWin || site.luckyMult) {
+                } else if (site.luckyWin || site.luckyMult || site.luckyDaily) {
                     if (!luckyResults.has(file)) luckyResults.set(file, { ui });
-                    luckyResults.get(file)[site.luckyMult ? 'mult' : 'win'] = routes;
+                    luckyResults.get(file)[site.luckyDaily ? 'daily' : site.luckyMult ? 'mult' : 'win'] = routes;
                 } else if (ui) {
                     if (!slotMenus.has(file)) slotMenus.set(file, { ui });
                     slotMenus.get(file)[site.slotWin ? 'win' : site.slotBalance ? 'balance' : 'bet'] = routes;
