@@ -5380,17 +5380,25 @@ function __lfmcBtaCombatLine(text) {
         ],
     };
     const btaLuckyMultLine = "last = m ? t(p, 'lw.mult', m) : t(p, 'no_win');";
+    const btaLuckyDaily = {
+        ...btaLuckyWin, luckyWin: false, luckyDaily: true, field: 'lw.daily_won',
+        keys: [
+            ['en', 'script.lang.str_387', 'Daily prize: §a{0}§r in chips!'],
+            ['es', 'script.lang.str_831', 'Premio diario: ¡§a{0}§r en fichas!'],
+        ],
+    };
+    const btaLuckyDailyLine = "last = t(p, 'lw.daily_won', fmt(ret));";
     const btaLuckyWinAnchors = [
         "let last = t(p, 'lw.ready'), free = false;",
         "const usedFree = a === 'spin' && free;",
         "last += '\\n' + (ret ? t(p, 'you_win', fmt(ret)) : '');",
     ];
     const btaLuckyMenu = /(const c = await menu\(p, t\(p, 'game\.lucky_wheel'\), [\s\S]*?, btn)\);/g;
-    const btaLuckyResultCall = (script, site) => script?.includes(site.entry) && btaLuckyWinAnchors.every(anchor =>
-        script.includes(anchor) && script.indexOf(anchor) === script.lastIndexOf(anchor)) &&
-        [...script.matchAll(btaLuckyMenu)].length === 1 &&
-        (!site.luckyMult || (script.includes(btaLuckyMultLine) &&
-            script.indexOf(btaLuckyMultLine) === script.lastIndexOf(btaLuckyMultLine)));
+    const btaLuckyResultCall = (script, site) => script?.includes(site.entry) &&
+        [...btaLuckyWinAnchors, ...(site.luckyMult ? [btaLuckyMultLine] : []),
+            ...(site.luckyDaily ? [btaLuckyDailyLine] : [])].every(anchor =>
+            script.includes(anchor) && script.indexOf(anchor) === script.lastIndexOf(anchor)) &&
+        [...script.matchAll(btaLuckyMenu)].length === 1;
     const btaSlotWinAnchors = [
         "let last = t(p, 'slot.ready');",
         'if (c === 0) last = await spin(p, ent, kind, cfg, bet);',
@@ -5456,6 +5464,7 @@ function __lfmcBtaCombatLine(text) {
         btaSlotWin,
         btaLuckyWin,
         btaLuckyMult,
+        btaLuckyDaily,
         {
             directory: 'ball', file: 'match.js', slotStyle: 'bta-narrator', narrator: true,
             entry: 'export function comment(type, name, force = false) {',
@@ -5659,7 +5668,7 @@ function __lfmcBtaCombatLine(text) {
     };
 
     function btaSingleSlotSite(script, dictionary, ast, site, hud, missions) {
-        if (site.luckyWin || site.luckyMult) return btaLuckyResultCall(script, site);
+        if (site.luckyWin || site.luckyMult || site.luckyDaily) return btaLuckyResultCall(script, site);
         if (site.slotWin) return btaSlotWinCall(script);
         if (site.currentBet || site.slotBalance) return btaSlotBetCall(script);
         if (site.narrator) return !!script?.includes(site.entry) && [...script.matchAll(btaNarratorLine)].length === 1;
@@ -5808,12 +5817,17 @@ ${btaReadLocale}
         return ${original.slice(prefix.length)};
       })()`);
 
-    NS.btaLuckyMultFields = (script, ast) => ast && btaLuckyResultCall(script, btaLuckyMult) &&
-        btaSingleSlotNodes(ast, btaLuckyMult).length === btaLuckyMult.keys.length
-        ? btaLuckyMult.keys.map(([, key, source]) => [key, source]) : [];
+    NS.btaLuckyPinnedFields = (script, ast) => [btaLuckyMult, btaLuckyDaily].flatMap(site =>
+        ast && btaLuckyResultCall(script, site) && btaSingleSlotNodes(ast, site).length === site.keys.length
+            ? [site.keys.map(([, key, source]) => [key, source])] : []);
 
-    NS.patchBtaLuckyResult = (script, { win, mult }) => {
+    NS.patchBtaLuckyResult = (script, { win, mult, daily }) => {
         const [initial, executed, result] = btaLuckyWinAnchors;
+        if (daily) {
+            script = script.replace(btaLuckyDailyLine, () => `const amount = fmt(ret);
+          last = t(p, 'lw.daily_won', amount);
+          __lfmcLuckyDaily = { text: last, amount };`);
+        }
         if (mult) {
             script = script.replace(btaLuckyMultLine, () => `${btaLuckyMultLine}
           if (m) __lfmcLuckyMult = { text: last, amount: String(m) };`);
@@ -5827,11 +5841,12 @@ ${btaReadLocale}
             last += text;
           }`);
         }
+        const results = [win && '__lfmcLuckyWin', mult && '__lfmcLuckyMult', daily && '__lfmcLuckyDaily'].filter(Boolean);
         return "import { getLang as __lfmcBtaLuckyWinLang } from '../core.js';\n" +
-            script.replace(initial, () => `${initial}${win ? '\n    let __lfmcLuckyWin;' : ''}${mult ? '\n    let __lfmcLuckyMult;' : ''}`)
-                .replace(executed, () => `${executed}${win ? '\n        __lfmcLuckyWin = undefined;' : ''}${mult ? '\n        __lfmcLuckyMult = undefined;' : ''}`)
+            script.replace(initial, () => initial + results.map(state => `\n    let ${state};`).join(''))
+                .replace(executed, () => executed + results.map(state => `\n        ${state} = undefined;`).join(''))
                 .replace(btaLuckyMenu, (_, call) => `${call}, mapped => {
-        if (!(${[win && '__lfmcLuckyWin', mult && '__lfmcLuckyMult'].filter(Boolean).join(' || ')})) return mapped;
+        if (!(${results.join(' || ')})) return mapped;
         const lang = __lfmcBtaLuckyWinLang(p);
 ${btaReadLocale}
         const parts = typeof mapped === 'string' ? [{ text: mapped }] : mapped.rawtext;
@@ -5855,7 +5870,8 @@ ${btaReadLocale}
           }
         };${win ? `
         replaceResultLine(__lfmcLuckyWin, (${JSON.stringify(win)})[lang], [rawtext.length - 1]);` : ''}${mult ? `
-        replaceResultLine(__lfmcLuckyMult, (${JSON.stringify(mult)})[lang], [rawtext.length - 1, rawtext.length - 2]);` : ''}
+        replaceResultLine(__lfmcLuckyMult, (${JSON.stringify(mult)})[lang], [rawtext.length - 1, rawtext.length - 2]);` : ''}${daily ? `
+        replaceResultLine(__lfmcLuckyDaily, (${JSON.stringify(daily)})[lang], [rawtext.length - 1]);` : ''}
         return changed ? { rawtext } : mapped;
       });`);
     };
