@@ -3360,7 +3360,7 @@ export function show(player, item) {
     } catch (error) {
         check(btaSlotPaytable, false, error.stack);
     }
-    const btaLuckyBalance = '#199 BTA6 幸运轮盘正文的余额与中奖行各自复用旧键';
+    const btaLuckyBalance = '#199 BTA6 幸运轮盘正文的余额、倍率与中奖行各自复用旧键';
     try {
         await require('./bta-lucky-balance-regressions.js').checkBtaLuckyBalance();
         check(btaLuckyBalance, true);

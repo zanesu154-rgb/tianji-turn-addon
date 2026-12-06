@@ -4,12 +4,13 @@ Grouped by date; each day shows the last version of that day (the current versio
 
 [简体中文](CHANGELOG.md)
 
-## 2026.12.06-136 (2026-12-06)
+## 2026.12.06-137 (2026-12-06)
 
 ### Fixed
 
 - BTA6 slot menus reuse the payout result translation while preserving the settled amount, symbols, and layout.
 - BTA6 Lucky Wheel paid and free spin results reuse the payout translation, preserving the settled amount and layout.
+- The BTA6 Lucky Wheel reuses the multiplier translation independently of its payout result.
 
 ## 2026.12.05-134 (2026-12-05)
 

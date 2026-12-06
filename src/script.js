@@ -5372,12 +5372,25 @@ function __lfmcBtaCombatLine(text) {
         directory: 'casino', dictionary: 'lang.js', file: 'games/dice.js',
         entry: 'export async function playLucky(p, ent) {', field: 'you_win', luckyWin: true, keys: btaCasinoWinKeys,
     };
+    const btaLuckyMult = {
+        ...btaLuckyWin, luckyWin: false, luckyMult: true, field: 'lw.mult',
+        keys: [
+            ['en', 'script.lang.str_389', 'Multiplier §ex{0}'],
+            ['es', 'script.lang.str_833', 'Multiplicador §ex{0}'],
+        ],
+    };
+    const btaLuckyMultLine = "last = m ? t(p, 'lw.mult', m) : t(p, 'no_win');";
     const btaLuckyWinAnchors = [
         "let last = t(p, 'lw.ready'), free = false;",
         "const usedFree = a === 'spin' && free;",
         "last += '\\n' + (ret ? t(p, 'you_win', fmt(ret)) : '');",
     ];
     const btaLuckyMenu = /(const c = await menu\(p, t\(p, 'game\.lucky_wheel'\), [\s\S]*?, btn)\);/g;
+    const btaLuckyResultCall = (script, site) => script?.includes(site.entry) && btaLuckyWinAnchors.every(anchor =>
+        script.includes(anchor) && script.indexOf(anchor) === script.lastIndexOf(anchor)) &&
+        [...script.matchAll(btaLuckyMenu)].length === 1 &&
+        (!site.luckyMult || (script.includes(btaLuckyMultLine) &&
+            script.indexOf(btaLuckyMultLine) === script.lastIndexOf(btaLuckyMultLine)));
     const btaSlotWinAnchors = [
         "let last = t(p, 'slot.ready');",
         'if (c === 0) last = await spin(p, ent, kind, cfg, bet);',
@@ -5442,6 +5455,7 @@ function __lfmcBtaCombatLine(text) {
         btaSlotBalance,
         btaSlotWin,
         btaLuckyWin,
+        btaLuckyMult,
         {
             directory: 'ball', file: 'match.js', slotStyle: 'bta-narrator', narrator: true,
             entry: 'export function comment(type, name, force = false) {',
@@ -5645,9 +5659,7 @@ function __lfmcBtaCombatLine(text) {
     };
 
     function btaSingleSlotSite(script, dictionary, ast, site, hud, missions) {
-        if (site.luckyWin) return script?.includes(site.entry) && btaLuckyWinAnchors.every(anchor =>
-            script.includes(anchor) && script.indexOf(anchor) === script.lastIndexOf(anchor)) &&
-            [...script.matchAll(btaLuckyMenu)].length === 1;
+        if (site.luckyWin || site.luckyMult) return btaLuckyResultCall(script, site);
         if (site.slotWin) return btaSlotWinCall(script);
         if (site.currentBet || site.slotBalance) return btaSlotBetCall(script);
         if (site.narrator) return !!script?.includes(site.entry) && [...script.matchAll(btaNarratorLine)].length === 1;
@@ -5796,33 +5808,55 @@ ${btaReadLocale}
         return ${original.slice(prefix.length)};
       })()`);
 
-    NS.patchBtaLuckyWin = (script, routes) => {
+    NS.btaLuckyMultFields = (script, ast) => ast && btaLuckyResultCall(script, btaLuckyMult) &&
+        btaSingleSlotNodes(ast, btaLuckyMult).length === btaLuckyMult.keys.length
+        ? btaLuckyMult.keys.map(([, key, source]) => [key, source]) : [];
+
+    NS.patchBtaLuckyResult = (script, { win, mult }) => {
         const [initial, executed, result] = btaLuckyWinAnchors;
-        return "import { getLang as __lfmcBtaLuckyWinLang } from '../core.js';\n" +
-            script.replace(initial, () => `${initial}
-    let __lfmcLuckyWin;`)
-                .replace(executed, () => `${executed}
-        __lfmcLuckyWin = undefined;`)
-                .replace(result, () => `last += '\\n';
+        if (mult) {
+            script = script.replace(btaLuckyMultLine, () => `${btaLuckyMultLine}
+          if (m) __lfmcLuckyMult = { text: last, amount: String(m) };`);
+        }
+        if (win) {
+            script = script.replace(result, () => `last += '\\n';
           if (ret) {
             const amount = fmt(ret);
             const text = t(p, 'you_win', amount);
             __lfmcLuckyWin = { text, amount };
             last += text;
-          }`)
+          }`);
+        }
+        return "import { getLang as __lfmcBtaLuckyWinLang } from '../core.js';\n" +
+            script.replace(initial, () => `${initial}${win ? '\n    let __lfmcLuckyWin;' : ''}${mult ? '\n    let __lfmcLuckyMult;' : ''}`)
+                .replace(executed, () => `${executed}${win ? '\n        __lfmcLuckyWin = undefined;' : ''}${mult ? '\n        __lfmcLuckyMult = undefined;' : ''}`)
                 .replace(btaLuckyMenu, (_, call) => `${call}, mapped => {
-        if (!__lfmcLuckyWin) return mapped;
-        const route = (${JSON.stringify(routes)})[__lfmcBtaLuckyWinLang(p)];
+        if (!(${[win && '__lfmcLuckyWin', mult && '__lfmcLuckyMult'].filter(Boolean).join(' || ')})) return mapped;
+        const lang = __lfmcBtaLuckyWinLang(p);
 ${btaReadLocale}
-        if (!route || !(locale ? route.locales.includes(locale) : route.legacy)) return mapped;
         const parts = typeof mapped === 'string' ? [{ text: mapped }] : mapped.rawtext;
-        const lastPart = parts?.at(-1);
-        const { text, amount } = __lfmcLuckyWin;
-        if (typeof lastPart?.text !== 'string' ||
-            (lastPart.text !== text && !lastPart.text.endsWith('\\n' + text))) return mapped;
-        const prefix = lastPart.text.slice(0, -text.length);
-        return { rawtext: [...parts.slice(0, -1), ...prefix ? [{ text: prefix }] : [],
-          { translate: route.key, with: [amount] }] };
+        if (!Array.isArray(parts)) return mapped;
+        const rawtext = parts.slice();
+        let changed = false;
+        const replaceResultLine = (result, route, indices) => {
+          if (!result || !route || !(locale ? route.locales.includes(locale) : route.legacy)) return;
+          for (const i of indices) {
+            const text = rawtext[i]?.text;
+            if (typeof text !== 'string') continue;
+            const lines = text.split('\\n');
+            const row = lines.lastIndexOf(result.text);
+            if (row < 0) continue;
+            const before = row > 0 ? lines.slice(0, row).join('\\n') + '\\n' : '';
+            const after = row < lines.length - 1 ? '\\n' + lines.slice(row + 1).join('\\n') : '';
+            rawtext.splice(i, 1, ...before ? [{ text: before }] : [],
+              { translate: route.key, with: [result.amount] }, ...after ? [{ text: after }] : []);
+            changed = true;
+            return;
+          }
+        };${win ? `
+        replaceResultLine(__lfmcLuckyWin, (${JSON.stringify(win)})[lang], [rawtext.length - 1]);` : ''}${mult ? `
+        replaceResultLine(__lfmcLuckyMult, (${JSON.stringify(mult)})[lang], [rawtext.length - 1, rawtext.length - 2]);` : ''}
+        return changed ? { rawtext } : mapped;
       });`);
     };
 
