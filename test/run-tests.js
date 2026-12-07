@@ -3360,6 +3360,13 @@ export function show(player, item) {
     } catch (error) {
         check(btaSlotPaytable, false, error.stack);
     }
+    const btaCoinResult = '#199 BTA6 抛硬币按实际落面显示结果与独立回退';
+    try {
+        await require('./bta-coin-result-regressions.js').checkBtaCoinResult();
+        check(btaCoinResult, true);
+    } catch (error) {
+        check(btaCoinResult, false, error.stack);
+    }
     const btaLuckyBalance = '#199 BTA6 幸运轮盘正文的余额、倍率、中奖与每日奖励各自复用旧键';
     try {
         await require('./bta-lucky-balance-regressions.js').checkBtaLuckyBalance();
