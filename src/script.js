@@ -5389,21 +5389,26 @@ function __lfmcBtaCombatLine(text) {
     };
     const btaLuckyDailyLine = "last = t(p, 'lw.daily_won', fmt(ret));";
     const btaCoinResultSites = [
-        ['result', 383, 827, 'Result: §e{0}', 'Resultado: §e{0}'],
-        ['heads', 381, 825, 'Heads ($)', 'Cara ($)'],
-        ['tails', 382, 826, 'Tails (Star)', 'Cruz (Estrella)'],
+        ['cf.result', 383, 827, 'Result: §e{0}', 'Resultado: §e{0}'],
+        ['cf.heads', 381, 825, 'Heads ($)', 'Cara ($)'],
+        ['cf.tails', 382, 826, 'Tails (Star)', 'Cruz (Estrella)'],
+        ['you_win', 171, 631, '§a§lYOU WIN {0}!', '§a§l¡GANAS {0}!'],
+        ['you_lose', 172, 632, '§cYou lost {0}.', '§cPerdiste {0}.'],
     ].map(([field, en, es, enText, esText]) => ({
         directory: 'casino', dictionary: 'lang.js', file: 'games/dice.js',
-        entry: 'export async function playCoin(p, ent) {', field: 'cf.' + field,
-        coinResult: true, coinFace: field !== 'result',
+        entry: 'export async function playCoin(p, ent) {', field,
+        coinResult: true, coinFace: field === 'cf.heads' || field === 'cf.tails',
+        coinOutcome: field === 'you_win' || field === 'you_lose',
         keys: [['en', 'script.lang.str_' + en, enText], ['es', 'script.lang.str_' + es, esText]],
     }));
     const btaCoinInitial = "let last = t(p, 'cf.ready');";
     const btaCoinResultLine = "last = t(p, 'cf.result', t(p, res === 0 ? 'cf.heads' : 'cf.tails')) + '\\n' + outcome(p, ret, bet);";
+    const btaCoinOutcome = "const outcome = (p, ret, bet) => ret > bet ? t(p, 'you_win', fmt(ret)) : ret === bet ? t(p, 'returned', fmt(ret)) : t(p, 'you_lose', fmt(bet - ret));";
     const btaCoinMenu = /(const c = await menu\(p, t\(p, 'game\.coin_flip'\), balanceLine\(p\)[\s\S]*?\[t\(p, 'exit'\), ICON\.exit\]\])\);/g;
     const btaCoinResultCall = (script, site) => script?.includes(site.entry) &&
         [btaCoinInitial, btaCoinResultLine].every(anchor =>
             script.includes(anchor) && script.indexOf(anchor) === script.lastIndexOf(anchor)) &&
+        (!site.coinOutcome || script.includes(btaCoinOutcome)) &&
         [...script.matchAll(btaCoinMenu)].length === 1;
     const btaLuckyWinAnchors = [
         "let last = t(p, 'lw.ready'), free = false;",
@@ -5841,47 +5846,59 @@ ${btaReadLocale}
             ? [site.keys.map(([, key, source]) => [key, source])] : []);
 
     NS.btaCoinPinnedFields = (script, ast) => btaCoinResultSites.flatMap(site =>
-        ast && btaCoinResultCall(script, site) && btaSingleSlotNodes(ast, site).length === site.keys.length
+        site.field !== 'you_win' && ast && btaCoinResultCall(script, site) && btaSingleSlotNodes(ast, site).length === site.keys.length
             ? [{ fields: site.keys.map(([, key, source]) => [key, source]), slots: site.coinFace ? 0 : 1 }] : []);
 
-    NS.patchBtaCoinResult = (script, routes) =>
-        "import { getLang as __lfmcBtaCoinLang } from '../core.js';\n" +
+    NS.patchBtaCoinResult = (script, routes) => {
+        const settlement = routes.you_win || routes.you_lose;
+        return "import { getLang as __lfmcBtaCoinLang } from '../core.js';\n" +
         script.replace(btaCoinInitial, () => `${btaCoinInitial}
     let __lfmcCoinResult;`)
             .replace(btaCoinResultLine, () => `const field = res === 0 ? 'cf.heads' : 'cf.tails';
         const face = t(p, field);
         const result = t(p, 'cf.result', face);
-        __lfmcCoinResult = { field, face, result };
-        last = result + '\\n' + outcome(p, ret, bet);`)
+        const outcomeText = outcome(p, ret, bet);
+        __lfmcCoinResult = { field, face, result${settlement ? ', ret, bet, outcomeText' : ''} };
+        last = result + '\\n' + outcomeText;`)
             .replace(btaCoinMenu, (_, call) => `${call}, mapped => {
         if (!__lfmcCoinResult) return mapped;
         const routes = ${JSON.stringify(routes)};
         const lang = __lfmcBtaCoinLang(p);
 ${btaReadLocale}
         const usable = route => route && (locale ? route.locales.includes(locale) : route.legacy);
-        const outer = routes['cf.result'][lang];
-        if (!usable(outer)) return mapped;
-        const { field, face, result } = __lfmcCoinResult;
-        const inner = routes[field]?.[lang];
-        const label = usable(inner) ? { translate: inner.key } : { text: face };
         const parts = typeof mapped === 'string' ? [{ text: mapped }] : mapped.rawtext;
         if (!Array.isArray(parts)) return mapped;
-        for (const i of [parts.length - 1, parts.length - 2]) {
-          const text = parts[i]?.text;
-          if (typeof text !== 'string') continue;
-          const lines = text.split('\\n');
-          const row = lines.lastIndexOf(result);
-          if (row < 0) continue;
-          const before = row > 0 ? lines.slice(0, row).join('\\n') + '\\n' : '';
-          const after = row < lines.length - 1 ? '\\n' + lines.slice(row + 1).join('\\n') : '';
-          return { rawtext: [
-            ...parts.slice(0, i), ...before ? [{ text: before }] : [],
-            { translate: outer.key, with: { rawtext: [label] } },
-            ...after ? [{ text: after }] : [], ...parts.slice(i + 1),
-          ] };
+        const rawtext = parts.slice();
+        let changed = false;
+        const replaceLine = (original, translation, indices) => {
+          for (const i of indices) {
+            const text = rawtext[i]?.text;
+            if (typeof text !== 'string') continue;
+            const lines = text.split('\\n');
+            const row = lines.lastIndexOf(original);
+            if (row < 0) continue;
+            const before = row > 0 ? lines.slice(0, row).join('\\n') + '\\n' : '';
+            const after = row < lines.length - 1 ? '\\n' + lines.slice(row + 1).join('\\n') : '';
+            rawtext.splice(i, 1, ...before ? [{ text: before }] : [], translation, ...after ? [{ text: after }] : []);
+            changed = true;
+            return;
+          }
+        };
+        const { field, face, result${settlement ? ', ret, bet, outcomeText' : ''} } = __lfmcCoinResult;${settlement ? `
+        if (ret !== bet) {
+          const won = ret > bet;
+          const route = routes[won ? 'you_win' : 'you_lose']?.[lang];
+          if (usable(route)) replaceLine(outcomeText, { translate: route.key, with: [fmt(won ? ret : bet - ret)] }, [rawtext.length - 1]);
+        }` : ''}
+        const outer = routes['cf.result']?.[lang];
+        if (usable(outer)) {
+          const inner = routes[field]?.[lang];
+          const label = usable(inner) ? { translate: inner.key } : { text: face };
+          replaceLine(result, { translate: outer.key, with: { rawtext: [label] } }, [rawtext.length - 1, rawtext.length - 2]);
         }
-        return mapped;
+        return changed ? { rawtext } : mapped;
       });`);
+    };
 
     NS.patchBtaLuckyResult = (script, { win, mult, daily }) => {
         const [initial, executed, result] = btaLuckyWinAnchors;

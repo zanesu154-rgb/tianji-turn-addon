@@ -1783,7 +1783,7 @@
                 pending.set(ui, NS.patchBtaCasinoMenuBody(pending.get(ui)));
             }
             for (const [file, { ui, ...routes }] of coinResults) {
-                if (!routes['cf.result']) continue;
+                if (!routes['cf.result'] && !routes.you_win && !routes.you_lose) continue;
                 pending.set(file, NS.patchBtaCoinResult(pending.get(file), routes));
                 pending.set(ui, NS.patchBtaCasinoMenuBody(pending.get(ui)));
             }
