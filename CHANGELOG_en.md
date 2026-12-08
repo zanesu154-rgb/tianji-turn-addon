@@ -4,6 +4,12 @@ Grouped by date; each day shows the last version of that day (the current versio
 
 [简体中文](CHANGELOG.md)
 
+## 2026.12.08-140 (2026-12-08)
+
+### Fixed
+
+- BTA6 Coin Flip reuses the win and loss translations while preserving the payout, loss, and landing side.
+
 ## 2026.12.07-139 (2026-12-07)
 
 ### Fixed
