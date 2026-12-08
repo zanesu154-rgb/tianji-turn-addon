@@ -2999,7 +2999,7 @@
             rule.node, rule.dailyLocale || rule.reputationId ? 'bta-daily' : rule.hiredLocale || rule.walletLocale || rule.dutyLocale || rule.wantedLocale ? 'bta-hired' : true,
         ]));
         const singleSlotNodes = new Map(injectRuntime ? (opts.btaSingleSlotSites || []).flatMap(site =>
-            btaSingleSlotNodes(ast, site, file === site.sharedDictionary || file.endsWith('/' + site.sharedDictionary))
+            (site.coinFace ? [] : btaSingleSlotNodes(ast, site, file === site.sharedDictionary || file.endsWith('/' + site.sharedDictionary)))
                 .map(node => [node, site.slotStyle || site.numbered || true])) : []);
         const btaRoleNodes = new Map(btaTemplates.flatMap(rule => (rule.jobs || [])
             .filter(role => role.canOwnKey).concat(rule.reasons || []).map(role => [role.node, role])));
@@ -5388,6 +5388,23 @@ function __lfmcBtaCombatLine(text) {
         ],
     };
     const btaLuckyDailyLine = "last = t(p, 'lw.daily_won', fmt(ret));";
+    const btaCoinResultSites = [
+        ['result', 383, 827, 'Result: §e{0}', 'Resultado: §e{0}'],
+        ['heads', 381, 825, 'Heads ($)', 'Cara ($)'],
+        ['tails', 382, 826, 'Tails (Star)', 'Cruz (Estrella)'],
+    ].map(([field, en, es, enText, esText]) => ({
+        directory: 'casino', dictionary: 'lang.js', file: 'games/dice.js',
+        entry: 'export async function playCoin(p, ent) {', field: 'cf.' + field,
+        coinResult: true, coinFace: field !== 'result',
+        keys: [['en', 'script.lang.str_' + en, enText], ['es', 'script.lang.str_' + es, esText]],
+    }));
+    const btaCoinInitial = "let last = t(p, 'cf.ready');";
+    const btaCoinResultLine = "last = t(p, 'cf.result', t(p, res === 0 ? 'cf.heads' : 'cf.tails')) + '\\n' + outcome(p, ret, bet);";
+    const btaCoinMenu = /(const c = await menu\(p, t\(p, 'game\.coin_flip'\), balanceLine\(p\)[\s\S]*?\[t\(p, 'exit'\), ICON\.exit\]\])\);/g;
+    const btaCoinResultCall = (script, site) => script?.includes(site.entry) &&
+        [btaCoinInitial, btaCoinResultLine].every(anchor =>
+            script.includes(anchor) && script.indexOf(anchor) === script.lastIndexOf(anchor)) &&
+        [...script.matchAll(btaCoinMenu)].length === 1;
     const btaLuckyWinAnchors = [
         "let last = t(p, 'lw.ready'), free = false;",
         "const usedFree = a === 'spin' && free;",
@@ -5465,6 +5482,7 @@ function __lfmcBtaCombatLine(text) {
         btaLuckyWin,
         btaLuckyMult,
         btaLuckyDaily,
+        ...btaCoinResultSites,
         {
             directory: 'ball', file: 'match.js', slotStyle: 'bta-narrator', narrator: true,
             entry: 'export function comment(type, name, force = false) {',
@@ -5668,6 +5686,7 @@ function __lfmcBtaCombatLine(text) {
     };
 
     function btaSingleSlotSite(script, dictionary, ast, site, hud, missions) {
+        if (site.coinResult) return btaCoinResultCall(script, site);
         if (site.luckyWin || site.luckyMult || site.luckyDaily) return btaLuckyResultCall(script, site);
         if (site.slotWin) return btaSlotWinCall(script);
         if (site.currentBet || site.slotBalance) return btaSlotBetCall(script);
@@ -5820,6 +5839,49 @@ ${btaReadLocale}
     NS.btaLuckyPinnedFields = (script, ast) => [btaLuckyMult, btaLuckyDaily].flatMap(site =>
         ast && btaLuckyResultCall(script, site) && btaSingleSlotNodes(ast, site).length === site.keys.length
             ? [site.keys.map(([, key, source]) => [key, source])] : []);
+
+    NS.btaCoinPinnedFields = (script, ast) => btaCoinResultSites.flatMap(site =>
+        ast && btaCoinResultCall(script, site) && btaSingleSlotNodes(ast, site).length === site.keys.length
+            ? [{ fields: site.keys.map(([, key, source]) => [key, source]), slots: site.coinFace ? 0 : 1 }] : []);
+
+    NS.patchBtaCoinResult = (script, routes) =>
+        "import { getLang as __lfmcBtaCoinLang } from '../core.js';\n" +
+        script.replace(btaCoinInitial, () => `${btaCoinInitial}
+    let __lfmcCoinResult;`)
+            .replace(btaCoinResultLine, () => `const field = res === 0 ? 'cf.heads' : 'cf.tails';
+        const face = t(p, field);
+        const result = t(p, 'cf.result', face);
+        __lfmcCoinResult = { field, face, result };
+        last = result + '\\n' + outcome(p, ret, bet);`)
+            .replace(btaCoinMenu, (_, call) => `${call}, mapped => {
+        if (!__lfmcCoinResult) return mapped;
+        const routes = ${JSON.stringify(routes)};
+        const lang = __lfmcBtaCoinLang(p);
+${btaReadLocale}
+        const usable = route => route && (locale ? route.locales.includes(locale) : route.legacy);
+        const outer = routes['cf.result'][lang];
+        if (!usable(outer)) return mapped;
+        const { field, face, result } = __lfmcCoinResult;
+        const inner = routes[field]?.[lang];
+        const label = usable(inner) ? { translate: inner.key } : { text: face };
+        const parts = typeof mapped === 'string' ? [{ text: mapped }] : mapped.rawtext;
+        if (!Array.isArray(parts)) return mapped;
+        for (const i of [parts.length - 1, parts.length - 2]) {
+          const text = parts[i]?.text;
+          if (typeof text !== 'string') continue;
+          const lines = text.split('\\n');
+          const row = lines.lastIndexOf(result);
+          if (row < 0) continue;
+          const before = row > 0 ? lines.slice(0, row).join('\\n') + '\\n' : '';
+          const after = row < lines.length - 1 ? '\\n' + lines.slice(row + 1).join('\\n') : '';
+          return { rawtext: [
+            ...parts.slice(0, i), ...before ? [{ text: before }] : [],
+            { translate: outer.key, with: { rawtext: [label] } },
+            ...after ? [{ text: after }] : [], ...parts.slice(i + 1),
+          ] };
+        }
+        return mapped;
+      });`);
 
     NS.patchBtaLuckyResult = (script, { win, mult, daily }) => {
         const [initial, executed, result] = btaLuckyWinAnchors;

@@ -374,13 +374,17 @@
             }
             const dice = folder + 'casino/games/dice.js';
             if (scriptInfos.get(dice)?.ast && scriptInfos.get(casinoDictionary)?.ast) {
-                const groups = NS.btaLuckyPinnedFields(await fs.readText(dice), scriptInfos.get(casinoDictionary).ast);
+                const sourceScript = await fs.readText(dice), dictionaryAst = scriptInfos.get(casinoDictionary).ast;
+                const groups = [
+                    ...NS.btaLuckyPinnedFields(sourceScript, dictionaryAst).map(fields => ({ fields, slots: 1 })),
+                    ...NS.btaCoinPinnedFields(sourceScript, dictionaryAst),
+                ];
                 const normalize = value => NS.numberedValue(value, true);
-                for (const fields of groups) {
+                for (const { fields, slots } of groups) {
                     const translated = fields.filter(([key, source]) => {
                         const value = historical.get(key);
                         return value && normalize(value) !== normalize(source) &&
-                            validNumberedLine(value, { style: true, slots: 1 });
+                            validNumberedLine(value, { style: true, slots });
                     });
                     if (translated.length === 1 && fields.every(([key, source]) => {
                         const value = languages.get('en_US')?.map.get(key);
@@ -1269,7 +1273,7 @@
                 const file = siteFolder + site.file;
                 const dictionary = siteFolder + (site.dictionary || 'i18n.js');
                 const luckyResult = site.luckyWin || site.luckyMult || site.luckyDaily;
-                const ui = site.currentBet || site.slotBalance || site.slotWin || luckyResult ? siteFolder + 'ui.js' : null;
+                const ui = site.currentBet || site.slotBalance || site.slotWin || luckyResult || site.coinResult ? siteFolder + 'ui.js' : null;
                 if (ui && !NS.btaSlotBetUi(pending.get(ui))) continue;
                 const hud = site.escort || site.countdown ? folder + 'hud.js' : null;
                 const missions = site.countdown ? folder + 'missions.js' : null;
@@ -1280,7 +1284,7 @@
                 if (shared && !NS.btaSingleSlotDictionary(pending.get(shared), scriptInfos.get(shared)?.ast, site, true)) continue;
                 const style = site.slotStyle || site.numbered || true;
                 const slotTemplate = value => NS.numberedValue(value, style);
-                const slots = site.numbered ? ['%1$s', '%2$s'] : ['%1$s'];
+                const slots = site.coinFace ? [] : site.numbered ? ['%1$s', '%2$s'] : ['%1$s'];
                 const originals = new Set(site.keys.flatMap(key => key.slice(2).map(slotTemplate)));
                 const templates = [];
                 for (const variant of site.keys) {
@@ -1296,7 +1300,7 @@
                         if (!value) continue;
                         const normalized = slotTemplate(value);
                         if (site.slotBalance && (!normalized.endsWith('§r') || /[\r\n]|\\n|~LINEBREAK~/.test(normalized))) continue;
-                        if ((site.slotWin || luckyResult) && /[\r\n]|\\n|~LINEBREAK~/.test(normalized)) continue;
+                        if ((site.slotWin || luckyResult || site.coinResult) && /[\r\n]|\\n|~LINEBREAK~/.test(normalized)) continue;
                         if (!originals.has(normalized) && slots.every(slot => normalized.split(slot).length === 2) &&
                             !/%|\{\d+\}/.test(slots.reduce((rest, slot) => rest.replace(slot, ''), normalized))) {
                             translations.set(locale, normalized);
@@ -1304,7 +1308,7 @@
                     }
                     if (!translations.size) continue;
                     templates.push({ lang, key, sources: [source, alternate].filter(Boolean).map(slotTemplate), translations });
-                    ctx.numberedScriptKeys.set(key, style);
+                    if (!site.coinFace) ctx.numberedScriptKeys.set(key, style);
                 }
                 if (!templates.length && !site.narrator) continue;
                 if (!singleSlotSitesByRp.has(resource.root)) singleSlotSitesByRp.set(resource.root, []);
@@ -1723,6 +1727,7 @@
             const statsForms = new Map();
             const slotMenus = new Map();
             const luckyResults = new Map();
+            const coinResults = new Map();
             for (const { file, site, templates, hud, missions, ui } of sites) {
                 if (site.narrator) {
                     writeNarratorFallbacks(file, narratorAliasesByRp.get(pk.root), templates, output);
@@ -1751,6 +1756,9 @@
                 } else if (site.luckyWin || site.luckyMult || site.luckyDaily) {
                     if (!luckyResults.has(file)) luckyResults.set(file, { ui });
                     luckyResults.get(file)[site.luckyDaily ? 'daily' : site.luckyMult ? 'mult' : 'win'] = routes;
+                } else if (site.coinResult) {
+                    if (!coinResults.has(file)) coinResults.set(file, { ui });
+                    coinResults.get(file)[site.field] = routes;
                 } else if (ui) {
                     if (!slotMenus.has(file)) slotMenus.set(file, { ui });
                     slotMenus.get(file)[site.slotWin ? 'win' : site.slotBalance ? 'balance' : 'bet'] = routes;
@@ -1772,6 +1780,11 @@
             }
             for (const [file, { ui, ...routes }] of luckyResults) {
                 pending.set(file, NS.patchBtaLuckyResult(pending.get(file), routes));
+                pending.set(ui, NS.patchBtaCasinoMenuBody(pending.get(ui)));
+            }
+            for (const [file, { ui, ...routes }] of coinResults) {
+                if (!routes['cf.result']) continue;
+                pending.set(file, NS.patchBtaCoinResult(pending.get(file), routes));
                 pending.set(ui, NS.patchBtaCasinoMenuBody(pending.get(ui)));
             }
             for (const [file, fields] of statsForms) pending.set(file, NS.patchBtaCasinoStats(pending.get(file), fields));
