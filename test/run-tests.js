@@ -3360,7 +3360,7 @@ export function show(player, item) {
     } catch (error) {
         check(btaSlotPaytable, false, error.stack);
     }
-    const btaCoinResult = '#199 BTA6 抛硬币的落面与输赢金额各自复用旧键';
+    const btaCoinResult = '#199 BTA6 抛硬币的赔率、落面与输赢金额各自复用旧键';
     try {
         await require('./bta-coin-result-regressions.js').checkBtaCoinResult();
         check(btaCoinResult, true);
