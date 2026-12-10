@@ -4,6 +4,12 @@ Grouped by date; each day shows the last version of that day (the current versio
 
 [简体中文](CHANGELOG.md)
 
+## 2026.12.10-142 (2026-12-10)
+
+### Fixed
+
+- BTA6 Coin Flip reuses the balance translation while preserving both amounts, the formatting reset, and line breaks.
+
 ## 2026.12.08-141 (2026-12-08)
 
 ### Fixed

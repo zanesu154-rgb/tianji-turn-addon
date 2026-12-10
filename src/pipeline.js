@@ -1279,7 +1279,7 @@
                 const missions = site.countdown ? folder + 'missions.js' : null;
                 if (!NS.btaSingleSlotSite(pending.get(file), pending.get(dictionary), scriptInfos.get(dictionary)?.ast,
                     site, pending.get(hud), pending.get(missions))) continue;
-                if ((site.balanceBody || site.slotBalance) && !NS.btaBalanceLine(pending.get(siteFolder + 'ui.js'))) continue;
+                if ((site.balanceBody || site.slotBalance || site.coinBalance) && !NS.btaBalanceLine(pending.get(siteFolder + 'ui.js'))) continue;
                 const shared = site.sharedDictionary && (bp ? `${bp}/${site.sharedDictionary}` : site.sharedDictionary);
                 if (shared && !NS.btaSingleSlotDictionary(pending.get(shared), scriptInfos.get(shared)?.ast, site, true)) continue;
                 const style = site.slotStyle || site.numbered || true;
@@ -1299,7 +1299,7 @@
                         const value = entry.map.get(key);
                         if (!value) continue;
                         const normalized = slotTemplate(value);
-                        if (site.slotBalance && (!normalized.endsWith('§r') || /[\r\n]|\\n|~LINEBREAK~/.test(normalized))) continue;
+                        if ((site.slotBalance || site.coinBalance) && (!normalized.endsWith('§r') || /[\r\n]|\\n|~LINEBREAK~/.test(normalized))) continue;
                         if ((site.slotWin || luckyResult || site.coinResult) && /[\r\n]|\\n|~LINEBREAK~/.test(normalized)) continue;
                         if (!originals.has(normalized) && slots.every(slot => normalized.split(slot).length === 2) &&
                             !/%|\{\d+\}/.test(slots.reduce((rest, slot) => rest.replace(slot, ''), normalized))) {
@@ -1783,7 +1783,7 @@
                 pending.set(ui, NS.patchBtaCasinoMenuBody(pending.get(ui)));
             }
             for (const [file, { ui, ...routes }] of coinResults) {
-                if (!routes['cf.result'] && !routes.you_win && !routes.you_lose && !routes.pays_x) continue;
+                if (!routes['cf.result'] && !routes.you_win && !routes.you_lose && !routes.pays_x && !routes.balance) continue;
                 pending.set(file, NS.patchBtaCoinResult(pending.get(file), routes));
                 pending.set(ui, NS.patchBtaCasinoMenuBody(pending.get(ui)));
             }
