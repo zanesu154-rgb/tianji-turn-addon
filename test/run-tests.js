@@ -3232,6 +3232,13 @@ export function show(player, item) {
     } catch (error) {
         check(concatCheck, false, error.stack);
     }
+    const formBodyCheck = '#214 表单正文拼接保留末尾条件式的括号、颜色和金额参数';
+    try {
+        require('./concat-regressions.js').checkFormBodyConcat();
+        check(formBodyCheck, true);
+    } catch (error) {
+        check(formBodyCheck, false, error.stack);
+    }
     const displaySinkCheck = '#196 聊天保留自定义接收者，备用标题映射副标题且保留原作者钩子';
     try {
         require('./display-sink-regressions.js').checkForwardedDisplaySinks();
