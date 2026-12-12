@@ -5402,6 +5402,9 @@ function __lfmcBtaCombatLine(text) {
         coinOutcome: field === 'you_win' || field === 'you_lose',
         keys: [['en', 'script.lang.str_' + en, enText], ['es', 'script.lang.str_' + es, esText]],
     }));
+    btaCoinResultSites.push({
+        ...btaCoinResultSites[0], field: 'balance', coinBalance: true, numbered: 'bta-daily', keys: btaCasinoBalanceKeys,
+    });
     const btaCoinInitial = "let last = t(p, 'cf.ready');";
     const btaCoinResultLine = "last = t(p, 'cf.result', t(p, res === 0 ? 'cf.heads' : 'cf.tails')) + '\\n' + outcome(p, ret, bet);";
     const btaCoinOutcome = "const outcome = (p, ret, bet) => ret > bet ? t(p, 'you_win', fmt(ret)) : ret === bet ? t(p, 'returned', fmt(ret)) : t(p, 'you_lose', fmt(bet - ret));";
@@ -5849,13 +5852,16 @@ ${btaReadLocale}
             ? [site.keys.map(([, key, source]) => [key, source])] : []);
 
     NS.btaCoinPinnedFields = (script, ast) => btaCoinResultSites.flatMap(site =>
-        site.field !== 'you_win' && ast && btaCoinResultCall(script, site) && btaSingleSlotNodes(ast, site).length === site.keys.length
+        site.field !== 'you_win' && !site.coinBalance && ast && btaCoinResultCall(script, site) &&
+        btaSingleSlotNodes(ast, site).length === site.keys.length
             ? [{ fields: site.keys.map(([, key, source]) => [key, source]), slots: site.coinFace ? 0 : 1 }] : []);
 
     NS.patchBtaCoinResult = (script, routes) => {
         const settlement = routes.you_win || routes.you_lose;
         const odds = routes.pays_x;
+        const balance = routes.balance;
         return "import { getLang as __lfmcBtaCoinLang } from '../core.js';\n" +
+        (balance ? "import { chips as __lfmcCoinChips, cash as __lfmcCoinCash } from '../economy.js';\n" : '') +
         script.replace(btaCoinInitial, () => `${btaCoinInitial}
     let __lfmcCoinResult;`)
             .replace(btaCoinResultLine, () => `const field = res === 0 ? 'cf.heads' : 'cf.tails';
@@ -5864,10 +5870,13 @@ ${btaReadLocale}
         const outcomeText = outcome(p, ret, bet);
         __lfmcCoinResult = { field, face, result${settlement ? ', ret, bet, outcomeText' : ''} };
         last = result + '\\n' + outcomeText;`)
-            .replace(btaCoinMenu, (_, call) => `${odds ? `const __lfmcCoinRate = CFG.coin.pay;
+            .replace(btaCoinMenu, (_, call) => `${balance ? `const __lfmcCoinFunds = [fmt(__lfmcCoinChips(p)), fmt(__lfmcCoinCash(p))];
+      const __lfmcCoinBalance = t(p, 'balance', ...__lfmcCoinFunds);
+      ` : ''}${odds ? `const __lfmcCoinRate = CFG.coin.pay;
       const __lfmcCoinOdds = t(p, 'pays_x', __lfmcCoinRate);
-      ${call.replace(btaCoinOdds, '__lfmcCoinOdds')}` : call}, mapped => {
-        ${odds ? '' : 'if (!__lfmcCoinResult) return mapped;'}
+      ` : ''}${call.replace(btaCoinOdds, odds ? '__lfmcCoinOdds' : btaCoinOdds)
+                .replace('balanceLine(p)', balance ? '__lfmcCoinBalance' : 'balanceLine(p)')}, mapped => {
+        ${odds || balance ? '' : 'if (!__lfmcCoinResult) return mapped;'}
         const routes = ${JSON.stringify(routes)};
         const lang = __lfmcBtaCoinLang(p);
 ${btaReadLocale}
@@ -5905,7 +5914,19 @@ ${btaReadLocale}
           }
         }${odds ? `
         const odds = routes.pays_x[lang];
-        if (usable(odds)) replaceLine(__lfmcCoinOdds, { translate: odds.key, with: [String(__lfmcCoinRate)] }, rawtext.keys());` : ''}
+        if (usable(odds)) replaceLine(__lfmcCoinOdds, { translate: odds.key, with: [String(__lfmcCoinRate)] }, rawtext.keys());` : ''}${balance ? `
+        const balance = routes.balance[lang];
+        if (usable(balance)) {
+          const translation = { translate: balance.key, with: __lfmcCoinFunds };
+          // The mapper can attach the balance reset to the following newline.
+          if (rawtext[0]?.text === __lfmcCoinBalance.slice(0, -2) && __lfmcCoinBalance.endsWith('§r') &&
+              rawtext[1]?.text?.startsWith('§r\\n')) {
+            rawtext.splice(0, 2, translation, { text: rawtext[1].text.slice(2) });
+            changed = true;
+          } else {
+            replaceLine(__lfmcCoinBalance, translation, [0]);
+          }
+        }` : ''}
         return changed ? { rawtext } : mapped;
       });`);
     };
