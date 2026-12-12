@@ -5296,6 +5296,107 @@ const ${RT}_wantedUp = (p, level, reason) => {
         }
         return files;
     };
+
+    // #173. Verify the producer and the RP slices together. Only this protocol
+    // guarantees that the name slot and the variable skill tail have these bounds.
+    NS.skillHudSite = function (folder, infos, gauge, life, ui) {
+        const screen = JSON.stringify(ui);
+        if (!screen.includes('"$rname":"((\'%.346s\'*$atext) - (\'%.310s\'*$atext))"') ||
+            !screen.includes('"$skill_text":"($atext - (\'%.605s\'*$atext))"') ||
+            !gauge.includes('const MARKER = "JKHUD"') || !gauge.includes('function utf8Len(ch)') ||
+            !gauge.includes('bannerFields(player) + rouletteFields(player) + hpFields(player) + armorFields(player) + targetFields(player) + jfix(skillLineText.get(player.id) ?? "")') ||
+            !gauge.includes('player.onScreenDisplay.setTitle(text,') || !life.includes('skillLineText.set(player.id,') ||
+            !life.includes('rbytes(st.label ?? ROULETTE_NAMES[at(0)] ?? "", 36)')) return null;
+        const file = folder + 'system/ce_gauge.js', producer = folder + 'system/player_lifecycle.js';
+        const tree = infos.get(producer)?.ast;
+        const wheel = tree?.body.flatMap(n => n.declarations || []).find(d => d.id.name === 'ROULETTE_NAMES')?.init;
+        if (wheel?.type !== 'ObjectExpression' || !wheel.properties.length ||
+            !wheel.properties.every(p => /^\w+$/.test(propKey(p) || '') && isStr(p.value))) return null;
+        const rolls = wheel.properties.map(p => [propKey(p), p.value.value]);
+        const names = new Set(), spirits = new Set();
+        let prefix;
+        walk(tree, n => {
+            if (n.type === 'AssignmentExpression' && n.left.object?.name === 'st' && propName(n.left) === 'label' && isStr(n.right)) {
+                rolls.push(['label', n.right.value]);
+            }
+            if (n.type === 'TemplateLiteral' && n.expressions.length === 1 && n.expressions[0].name === 'skillNameDisplay' &&
+                /^§.\w+:$/.test(n.quasis[0].value.cooked) && !n.quasis[1].value.cooked) prefix = n.quasis[0].value.cooked;
+            if (isStr(n) && /^§./.test(n.value) && !n.value.includes('\n') &&
+                (n.parent.type === 'ConditionalExpression' || n.parent.left?.name === 'skillNameDisplay')) names.add(n.value);
+        });
+        for (const path of ['system/dispatch.js', 'combat/taijutsu.js', 'techniques/jurei_sousutu.js']) {
+            const ast = infos.get(folder + path)?.ast;
+            if (!ast) continue;
+            const spirit = path.startsWith('techniques/');
+            walk(ast, n => {
+                if (n.type !== 'ObjectExpression' || !n.properties.some(p => propKey(p) === (spirit ? 'grade' : 'cost'))) return;
+                const name = n.properties.find(p => propKey(p) === 'name')?.value;
+                if (isStr(name)) (spirit ? spirits : names).add(name.value);
+            });
+        }
+        if (!names.size) return null;
+        return { file, producer, rolls, names, spirits, prefix };
+    };
+
+    // Emitted only next to the matching title sink. The original packet remains
+    // the cache key. Never run a fuzzy lookup on the protocol, cooldown or player text.
+    function skillHudRenderer({ names, spirits, rolls, mode, cost, prefix, prefixKey }) {
+        const skills = new Map(names), summons = new Map(spirits), wheel = new Map(rolls);
+        const literal = text => ({ text });
+        const label = (map, s) => map.has(s) ? { translate: map.get(s) } : literal(s);
+        function name(s) {
+            if (skills.has(s)) return label(skills, s);
+            if (s.startsWith('§f') && skills.has(s.slice(2))) return { rawtext: [literal('§f'), label(skills, s.slice(2))] };
+            if (prefix && s.startsWith(prefix) && skills.has(s.slice(prefix.length))) {
+                return { rawtext: [literal(prefix.slice(0, 2)), { translate: prefixKey }, label(skills, s.slice(prefix.length))] };
+            }
+            const spirit = /^§d(.+)§f×§e(\d+)$/.exec(s);
+            if (spirit && summons.has(spirit[1])) return { rawtext: [literal('§d'), label(summons, spirit[1]), literal('§f×§e' + spirit[2])] };
+            return literal(s);
+        }
+        return text => {
+            if (!text.startsWith('JKHUD')) return text;
+            let bytes = 0, i = 0, start, end;
+            for (const ch of text) {
+                bytes += utf8Len(ch);
+                i += ch.length;
+                if (bytes === 310) start = i;
+                if (bytes === 346) end = i;
+                if (bytes >= 605) break;
+            }
+            if (!start || !end || bytes !== 605) return text;
+            const slot = text.slice(start, end), line = text.slice(i);
+            const rawtext = wheel.has(slot) ?
+                [literal(text.slice(0, start)), label(wheel, slot), literal(text.slice(end, i))] : [literal(text.slice(0, i))];
+            const normal = /^§r\[(.*?)§f\](\[§(?:a0|c[\d.]+s)§f\])(?: §f\(Cursed Energy cost: §6 (-?[\d.]+)§f\))?/.exec(line);
+            const melee = /^\[(.*?)§f \(Cursed Energy cost:§6 (-?[\d.]+)§f\) §r\] /.exec(line);
+            if (normal) {
+                rawtext.push(literal('§r['), name(normal[1]), literal('§f]' + normal[2]));
+                if (normal[3] != null) rawtext.push({ translate: cost, with: { rawtext: [literal(normal[3])] } });
+                if (line.length > normal[0].length) rawtext.push(literal(line.slice(normal[0].length)));
+            } else if (melee) {
+                rawtext.push(literal('['), { translate: mode, with: { rawtext: [name(melee[1]), literal(melee[2])] } }, literal('§r] '));
+                const [tag, ...rest] = line.slice(melee[0].length).split('  ');
+                if (tag) rawtext.push(label(skills, tag));
+                if (rest.length) rawtext.push(literal('  ' + rest.join('  ')));
+            } else if (line) {
+                const [tag, ...rest] = line.split('  ');
+                rawtext.push(label(skills, tag));
+                if (rest.length) rawtext.push(literal('  ' + rest.join('  ')));
+            }
+            return rawtext.some(n => n.translate || n.rawtext) ? { rawtext } : text;
+        };
+    }
+
+    NS.patchSkillHud = function (gauge, routes) {
+        const sink = /player\.onScreenDisplay\.setTitle\((\w+)\.M\(text\),/;
+        const rt = gauge.match(sink)?.[1];
+        if (!rt || gauge.includes(rt + '_skillHud') || !gauge.includes('// ---- end i18n runtime ----')) return gauge;
+        const helper = `const ${rt}_skillHud = (${skillHudRenderer})(${JSON.stringify(routes)});\n`;
+        return gauge.replace(sink, () => `player.onScreenDisplay.setTitle(${rt}_skillHud(text),`)
+            .replace('// ---- end i18n runtime ----', m => helper + m);
+    };
+
     NS.btaDailySite = btaDailySite;
     NS.btaHiredSite = btaHiredSite;
     NS.btaWalletSite = btaWalletSite;

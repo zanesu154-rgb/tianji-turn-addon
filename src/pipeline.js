@@ -329,8 +329,29 @@
                 for (const file of tables) indexedLanguages.add(file);
             }
         }
-        if (indexedLanguages.size) ctx.indexedTables = {
-            files: indexedLanguages, next: new Map(), authorKeys,
+        // #173: the HUD transmits byte offsets, and uses the order of the dispatch and mode tables.
+        const skillHuds = new Map(), hudSeries = new Map();
+        if (opt.injectRuntime) for (const bp of packs.filter(pk => pk.type === 'BP')) {
+            const folder = (bp.root ? bp.root + '/' : '') + 'scripts/';
+            const file = folder + 'system/ce_gauge.js', life = folder + 'system/player_lifecycle.js';
+            if (!scriptInfos.get(file)?.ast || !scriptInfos.get(life)?.ast) continue;
+            const resources = packs.filter(pk => pk.type === 'RP');
+            const paired = resources.filter(pk => bp.manifest.dependencies?.some?.(d => d.uuid && d.uuid === pk.manifest.header?.uuid));
+            const rp = paired.length === 1 ? paired[0] : !paired.length && resources.length === 1 ? resources[0] : null;
+            if (!rp || skillHuds.has(rp.root)) continue;
+            const ui = uiData.find(u => u.path === (rp.root ? rp.root + '/' : '') + 'ui/hud_screen.json');
+            const site = ui && NS.skillHudSite(folder, scriptInfos, await fs.readText(file), await fs.readText(life), ui.data);
+            if (!site) continue;
+            skillHuds.set(rp.root, site);
+            // Some skill labels are registered earlier by the gauge or the item menu.
+            hudSeries.set(file, new Set(['script.ce_gauge.str']));
+            hudSeries.set(folder + 'shop/jugu_enchant.js', new Set(['script.jugu_enchant.str']));
+            hudSeries.set(folder + 'combat/taijutsu.js', new Set(['script.taijutsu.str']));
+            hudSeries.set(folder + 'system/dispatch.js', new Set(['script.dispatch.str']));
+            hudSeries.set(life, new Set(['script.player_lifecycle.str', 'script.player_lifecycle.fmt']));
+        }
+        if (indexedLanguages.size || hudSeries.size) ctx.indexedTables = {
+            files: indexedLanguages, hudSeries, next: new Map(), authorKeys,
             sources: [...packLangs.values()].map(langs => langs.get('en_US')?.map).filter(Boolean),
             scripts: new Set([...scriptInfos.keys()].filter(file => indexedPacks.has(packOf(file)))),
         };
@@ -1242,6 +1263,13 @@
             if (total) log(`[lang] 发现 ${total} 条模板残留的无效条目（别的包的刷怪蛋 / 实体名等），将从各语言文件中删除`, 'warn');
         }
 
+        for (const site of skillHuds.values()) {
+            if (site.prefix && pending.has(site.file)) {
+                site.prefixKey = ctx.alloc('script.player_lifecycle.hud_prefix', site.prefix.slice(2),
+                    { file: site.producer, kind: 'script', scope: 'script' });
+            }
+        }
+
         const combatByRp = new Map();
         const combatAlias = (key, index) => `${key}.lfmc_combat_${index === 0 ? 'en' : 'es'}`;
         const combatAliases = new Set(NS.btaCombatLabels.flatMap(([key]) => [combatAlias(key, 0), combatAlias(key, 1)]));
@@ -1658,6 +1686,63 @@
                 if (kept !== raw || block) pending.set(file, kept + block);
             }
         };
+        const writeSkillHud = (pk, languages) => {
+            const site = skillHuds.get(pk.root);
+            if (!site || !pending.has(site.file) || !languages.length) return;
+            const keyOf = text => ctx.dedupe.get('script\u0000' + text);
+            const mode = keyOf('%1$s§f (Cursed Energy cost:§6 %2$s§f) ');
+            const cost = keyOf(' §f(Cursed Energy cost: §6 %1$s§f)');
+            if (!mode || !cost) return;
+            const known = names => [...names].map(t => [t, keyOf(t)]).filter(([, key]) => key);
+            const slots = languages.map(lang => {
+                const entry = packLangs.get(pk.root)?.get(lang);
+                const path = entry?.path ?? (pk.root ? pk.root + '/' : '') + `texts/${lang}.lang`;
+                const raw = pending.get(path) ?? entry?.raw ?? '';
+                return { path, raw, table: parseLang(raw), rows: [] };
+            });
+            // The client, not the script, picks the locale. Derive the entire 36-byte
+            // cell per language so a long translation cannot move the HP and armor fields.
+            const enc = new TextEncoder();
+            const center = s => {
+                let text = '', bytes = 0;
+                for (const ch of s) {
+                    const n = enc.encode(ch).length;
+                    if (bytes + n > 36) break;
+                    text += ch;
+                    bytes += n;
+                }
+                if (text.endsWith('§')) { text = text.slice(0, -1); bytes -= 2; }
+                const left = Math.floor((36 - bytes) / 2);
+                return ' '.repeat(left) + text + ' '.repeat(36 - bytes - left);
+            };
+            const rolls = [], aliases = new Set();
+            for (const [id, text] of site.rolls) {
+                const key = keyOf(text), alias = 'script.player_lifecycle.lfmc_roll_' + id;
+                if (!key || authorKeys.has(alias) || ctx.entries.has(alias) || ctx.referenced.has(alias) || aliases.has(alias)) continue;
+                const source = center(text);
+                if (site.rolls.some(([, other]) => other !== text && center(other) === source)) continue;
+                aliases.add(alias);
+                const cells = slots.map(({ table }) => {
+                    const value = table.get(key)?.trim();
+                    if (!value || /[\r\n%]|\\n|~LINEBREAK~/.test(value)) return source;
+                    const color = text.match(/^(?:§.)+/)?.[0] || '';
+                    return center((value.startsWith('§') ? '' : color) + value);
+                });
+                if (cells.every(cell => cell === source)) continue;
+                rolls.push([source, alias]);
+                slots.forEach((slot, i) => slot.rows.push(alias + '=' + cells[i]));
+            }
+            const patched = NS.patchSkillHud(pending.get(site.file), {
+                names: known(site.names), spirits: known(site.spirits), rolls, mode, cost, prefix: site.prefix, prefixKey: site.prefixKey,
+            });
+            if (patched === pending.get(site.file)) return;
+            pending.set(site.file, patched);
+            const heading = `${MARK} JKHUD 36-byte slots`;
+            for (const { path, raw, rows } of slots) {
+                const kept = raw.split('\n').filter(line => line.trim() !== heading && !aliases.has(line.split('=')[0].trim())).join('\n');
+                if (rows.length || kept !== raw) pending.set(path, kept.replace(/\n+$/, '\n') + (rows.length ? `\n${heading}\n${rows.join('\n')}\n` : ''));
+            }
+        };
         const writeCombatNames = (pk, languages) => {
             const hud = combatByRp.get(pk.root);
             if (!hud || [...combatAliases].some(key => authorKeys.has(key) || ctx.entries.has(key))) return;
@@ -2043,6 +2128,7 @@
                         if (shopCatalogsByRp.has(pk) && k.endsWith(shopAliasSuffix) && !authorKeys.has(k)) continue;
                         if (walletAliases?.has(k)) continue;
                         if (combatByRp.has(pk.root) && combatAliases.has(k) && !authorKeys.has(k)) continue;
+                        if (skillHuds.has(pk.root) && k.startsWith('script.player_lifecycle.lfmc_roll_') && !authorKeys.has(k)) continue;
                         if (welcomeByRp.get(pk.root)?.aliases.has(k)) continue;
                         const soldierBase = /^(.*)\.lfmc_form_(?:en|es)$/.exec(k)?.[1];
                         if (soldierKeys?.has(soldierBase) && !authorKeys.has(k)) continue;
@@ -2188,6 +2274,7 @@
                 writeShopNames(pk, written);
                 writeWalletNames(pk, written);
                 writeCombatNames(pk, written);
+                writeSkillHud(pk, written);
                 writeWelcomeFrames(pk, written);
                 writeSingleSlotSites(pk, written);
                 writeBankHistory(pk, written);
