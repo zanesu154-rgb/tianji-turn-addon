@@ -153,6 +153,38 @@
         await writeLanguagesJson(fs, pending, root, written);
     };
 
+    // #298: an original single BP and the complete translation pack from an
+    // earlier export. Folder names alone cannot identify a generated RP.
+    async function returnedCompanion(fs, files, bp, rp, opt) {
+        if (!bp || !rp || opt.newRpRoot || !/^[^/]+_texts_RP$/.test(rp.root)) return false;
+        const base = rp.root.slice(0, -'_texts_RP'.length);
+        if (bp.root ? bp.root !== base + '_BP' : NS.sanitizeKeyPart(opt.baseName) !== base) return false;
+        if (!bp.root && fs.list().some(f => f.startsWith(base + '_BP/'))) return false;
+        const { header, modules } = rp.manifest;
+        if (!header.uuid || header.uuid === bp.manifest.header.uuid ||
+            header.name !== 'pack.name' || header.description !== 'pack.description' ||
+            modules.length !== 1 || rp.manifest.dependencies?.length) return false;
+        const langs = [], scripts = new Set();
+        for (const f of files) {
+            if (!f.startsWith(rp.root + '/')) {
+                if (/\.js$/i.test(f) && f.startsWith((bp.root ? bp.root + '/' : '') + 'scripts/')) scripts.add('script.' + fileBaseOf(f));
+                continue;
+            }
+            const rel = f.slice(rp.root.length + 1);
+            if (rel === 'manifest.json' || rel === 'texts/languages.json') continue;
+            if (!/^texts\/[A-Za-z]{2,3}_[A-Za-z]{2,4}\.lang$/.test(rel)) return false;
+            langs.push(f);
+        }
+        for (const path of langs) {
+            const raw = await fs.readText(path), at = raw.indexOf(MARK);
+            if (at < 0) continue;
+            const previous = parseLang(raw.slice(at));
+            if (previous.has('pack.name') && previous.has('pack.description') &&
+                [...previous.keys()].some(k => scripts.has(k.slice(0, k.lastIndexOf('.'))))) return true;
+        }
+        return false;
+    }
+
     async function runPipeline(fs, userOptions = {}, log = () => {}) {
         await NS.ensureVanillaIntl();
         // 重新转换时只放回了译文 lang（没有上次的原文）：先预演一遍记下这次的分配顺序，
@@ -177,7 +209,7 @@
             }
         }
         const opt = { ...DEFAULT_OPTIONS, ...userOptions };
-        const allFiles = fs.list().filter(p => !isJunk(p));
+        let allFiles = fs.list().filter(p => !isJunk(p));
         // 整段转换原来都挤在同一次事件循环里。只放回译文时要扫两遍，浏览器会显示“此页面没有响应”。
         let lastBreathe = Date.now();
         const breathe = async () => {
@@ -209,6 +241,23 @@
             packs.push({ root: rootDir, type: packTypeOf(data), manifestPath: p, manifest: data });
         }
         if (!packs.length) throw new Error('没有找到任何 manifest.json，这不是有效的附加包');
+        let restructured = false;
+        if (packs.length === 2) {
+            const bp = packs.find(p => p.type === 'BP'), rp = packs.find(p => p.type === 'RP');
+            if (await returnedCompanion(fs, allFiles, bp, rp, opt)) {
+                rp.reusedTexts = true;
+                if (!bp.root) {
+                    // Resolve paths before recording script, structure and manual-edit locations.
+                    bp.root = NS.sanitizeKeyPart(opt.baseName) + '_BP';
+                    for (const f of fs.list()) if (!f.startsWith(rp.root + '/')) await fs.move(f, bp.root + '/' + f);
+                    bp.manifestPath = bp.root + '/manifest.json';
+                    jsonCache.set(bp.manifestPath, bp.manifest);
+                    jsonCache.delete('manifest.json');
+                    allFiles = fs.list().filter(p => !isJunk(p));
+                    restructured = true;
+                }
+            }
+        }
         packs.sort((a, b) => b.root.length - a.root.length);
         const packOf = (p) => packs.find(pk => pk.root === '' || p.startsWith(pk.root + '/'));
         const relOf = (p, pk) => pk.root === '' ? p : p.slice(pk.root.length + 1);
@@ -1212,7 +1261,6 @@
         let rps = packs.filter(p => p.type === 'RP');
         let createdRP = null;
         const createdRPs = [];
-        let restructured = false;
         for (const bpNeedingRp of unpairedBpsWithText) {
             const bps = [bpNeedingRp];
             // 包在压缩包根目录（单个 .mcpack）→ 挪进子文件夹，才能和新资源包一起打成 .mcaddon
