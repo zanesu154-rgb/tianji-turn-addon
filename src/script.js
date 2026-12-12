@@ -4409,6 +4409,7 @@
             usesRuntime = true;
         };
         const isPlusOperand = (n) => n.parent && n.parent.type === 'BinaryExpression' && n.parent.operator === '+';
+        let onLabel;
         walk(ast, (n) => {
             if (handled.has(n)) return;
             if ((isStr(n) || n.type === 'TemplateLiteral' || (n.type === 'BinaryExpression' && n.operator === '+')) && inDebug(n)) {
@@ -4422,6 +4423,12 @@
                 if (looksLikeCommand(v)) { commandTexts(v).forEach(registerExact); return; }
                 // 已改写的显示文本里 ${cond ? "mastered" : "complete"} 这种分支：单个小写词也是给玩家看的
                 const q = n.parent;
+                // #231: the two-letter half of this visible toggle would fail
+                // the normal word filter. Keep the existing Off registration.
+                if (q?.type === 'ConditionalExpression' && q.consequent === n && v === '§aOn' &&
+                    isStr(q.alternate) && q.alternate.value === '§cOff' && propName(q.test) === 'enabled' &&
+                    q.parent.type === 'TemplateLiteral' && overrides.has(q.parent) &&
+                    propName(q.parent.parent.callee) === 'sendMessage') onLabel = v;
                 if (q && q.type === 'ConditionalExpression' && q.test !== n && q.parent && handled.has(q.parent)
                     && (q.parent.type === 'TemplateLiteral' || (q.parent.type === 'BinaryExpression' && q.parent.operator === '+'))
                     && /^[A-Za-z][A-Za-z' -]{1,40}$/.test(v) && !ctx.isKey(v) && !exact.some(([x]) => x === v)
@@ -4484,6 +4491,7 @@
             if (ctx.isKey(v) || exact.some(([x]) => x === v)) return;
             exact.push([v, ctx.alloc(keyBase(hint), v, meta(hint))]);
         };
+        if (onLabel) forceText(onLabel);
         // 升级配置数组里的冒号主题（statContext 按 label.slice(0, label.indexOf(":")) + replace(/^Unlock /, "") 单独显示）：
         // 仅认可靠 AST 结构（返回含 stat + label + value/event/target 对象的工厂函数调用，或直接对象字面量），不按通用函数名全局提取；
         // 按数组内同一 stat 的首次出现提取（对应 upgrades.find(u => u.stat === key)），保留现有 colonPrefix 规则。
