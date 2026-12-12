@@ -4,9 +4,11 @@ Grouped by date; each day shows the last version of that day (the current versio
 
 [简体中文](CHANGELOG.md)
 
-## 2026.12.13-143 (2026-12-13)
+## 2026.12.13-144 (2026-12-13)
 
 ### Fixed
+
+- Make the generated Directions label in the Compound V mastery guide translatable without changing the stat ID or value (#175).
 
 - Localize the Laser Eyes range and damage topics in the Compound V mastery guide while preserving upgrade values and existing description translations (#176).
 

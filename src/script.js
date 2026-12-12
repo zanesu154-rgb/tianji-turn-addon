@@ -4403,6 +4403,24 @@
                 }
                 return null;
             };
+            // #175: only the reviewed display stat, not arbitrary internal base keys or idStat.
+            // The sibling guide uses names[key] ?? words(key) before appending the value.
+            const fallbackStats = new Set();
+            if (opts.masteryGuide && injectRuntime) {
+                const decls = opts.masteryGuide.body.flatMap(n => n.declarations || []);
+                const names = decls.find(d => d.id.name === 'names')?.init;
+                const words = decls.find(d => d.id.name === 'words')?.init;
+                const guide = opts.masteryGuide.body.map(n => n.declaration || n).find(n => n.type === 'FunctionDeclaration' && n.id?.name === 'settingLine');
+                const label = guide?.body.body.flatMap(n => n.declarations || []).find(d => d.id.name === 'label')?.init;
+                if (names?.type === 'ObjectExpression' && names.properties.every(p => propKey(p) && propKey(p) !== 'directions') &&
+                    words?.type === 'ArrowFunctionExpression' && words.body.callee?.property?.name === 'replace' &&
+                    words.body.arguments[0]?.regex?.pattern === '^.' && words.body.arguments[1]?.body?.callee?.property?.name === 'toUpperCase' &&
+                    guide?.params[0]?.type === 'Identifier' && label?.operator === '??' && label.left.computed &&
+                    label.left.object?.name === 'names' && label.left.property?.name === guide.params[0]?.name &&
+                    label.right.callee?.name === 'words' && label.right.arguments[0]?.name === guide.params[0]?.name) {
+                    fallbackStats.add('directions');
+                }
+            }
             walk(ast, (n) => {
                 if (n.type !== 'ArrayExpression' || inDebug(n)) return;
                 const seenStats = new Set();
@@ -4412,6 +4430,14 @@
                     if (entry.stat) {
                         if (seenStats.has(entry.stat)) continue;
                         seenStats.add(entry.stat);
+                        if (fallbackStats.has(entry.stat) && n.parent?.type === 'Property' && propKey(n.parent) === 'upgrades') {
+                            const base = n.parent.parent.properties?.find(p => propKey(p) === 'base')?.value;
+                            if (base?.properties?.some(p => propKey(p) === entry.stat && typeof p.value?.value === 'number')) {
+                                const text = entry.stat[0].toUpperCase() + entry.stat.slice(1);
+                                deferredTopics.push([text, keyBase('statLabel')]);
+                                fallbackStats.delete(entry.stat);
+                            }
+                        }
                     }
                     const lbl = entry.label;
                     const ci = lbl.indexOf(':');
