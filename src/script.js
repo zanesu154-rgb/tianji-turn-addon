@@ -443,10 +443,11 @@ const ${rt}_equipmentTag = (name, c) => {
         };
         let index = 0;
         walk(ast, n => {
-            if (generated && n.type === 'VariableDeclarator' && /^__i18n_+equipmentLabels$/.test(n.id.name)) {
+            const label = generated && n.type === 'VariableDeclarator' && /^__i18n_+(equipment|collection)Labels$/.exec(n.id.name);
+            if (label) {
                 for (const row of n.init?.elements || []) {
                     const [field, , node] = row?.elements || [];
-                    if (isStr(field) && isStr(node)) sites.push({node, protect:row, id:'equipment.' + field.value, text:node.value});
+                    if (isStr(field) && isStr(node)) sites.push({node, protect:row, id:label[1] + '.' + field.value, text:node.value});
                 }
             }
             if (lookup(n) && isGuard(n)) guards.add(n);
@@ -4271,6 +4272,7 @@ const ${rt}_equipmentTag = (name, c) => {
                 UNTRANSLATABLE_ASSIGN.has(propName(n.left)) && isStr(n.right) && looksLikeText(n.right.value)) {
                 ctx.report(file, `.${propName(n.left)} =`, n.right.value, '名称标签只能是纯文本，不支持翻译键');
             }
+            if (opts.collectionTag && n.type === 'AssignmentExpression' && opts.collectionTag.writes.has(n.right)) return;
             if (opts.equipmentTag && n === opts.equipmentTag.call.parent && !inDebug(n)) {
                 if (opts.equipmentTag.identity) {
                     ctx.warn(file + ' 装备名称另有读取用途，保留原始 nameTag');
@@ -5706,6 +5708,13 @@ const ${rt}_equipmentTag = (name, c) => {
         }
         if (injectRuntime && opts.inspectionNames && inspectionRows(ast, src, opts.inspectionNames, patterns, overrides, RT,
             separator => ctx.alloc(keyBase('item_name'), '%1$s' + separator + '%2$s', meta('item_name')))) usesRuntime = true;
+        // Install after extraction so that the existing language rows and
+        // their order are the same. Evaluate all live arguments exactly once.
+        if (opts.collectionTag) for (const [node, edit] of opts.collectionTag.edits) {
+            const { id, index, args = [] } = edit;
+            const key = index ? JSON.stringify(id + '.') + ' + ' + index : JSON.stringify(id);
+            overrides.set(node, () => `${RT}_tag(${key}, ${index ? renderOrig(node) : 'null'}${args.map(a=>', ' + render(a)).join('')})`);
+        }
         if (!usesGL) srcPats.length = 0;
         const hasRegistrations = exact.length > 0 || patterns.length > 0 || srcPats.length > 0 || deferredTopics.length > 0;
         if (overrides.size === 0 && !hasRegistrations) return { content: source, changed: false };
@@ -5779,6 +5788,10 @@ const ${rt}_equipmentTag = (name, c) => {
         }
         if (brandAdapter) body = brandAdapter + body;
         if (bakedLore) body = bakedLoreHelper(RT) + body;
+        if (opts.collectionTag?.fields.length) {
+            if (prelude) body = collectionTagHelper(RT) + body;
+            else prelude = collectionTagHelper(RT);
+        }
         if (opts.equipmentTag && overrides.has(opts.equipmentTag.call)) {
             // Keep the helper outside any shared runtime upgrade. When it is
             // the sole addition, mark this module as converted as well.
@@ -6128,6 +6141,134 @@ const ${RT}_wantedUp = (p, level, reason) => {
         }
         return names;
     };
+
+    // #203: trace the collection's pure label builders, not the underlying
+    // config, player record or entity selectors. Only the final reads of
+    // the names go through this helper. Guards still see the author's data.
+    NS.collectionTagSites = function (folder, infos, names) {
+        const get = id => infos.get(folder + id + '.js')?.ast;
+        const fn = (file,id) => get(file)?.body.map(n => n.declaration || n)
+            .find(n => n.type === 'FunctionDeclaration' && n.id?.name === id);
+        const vars = body => body.flatMap(n => (n.declaration || n).declarations || []);
+        const local = (body,name) => vars(body).find(d => d.id.name === name)?.init;
+        const builder = fn('state','tagFor'), sign = fn('bases','baseSignText'), signs = fn('bases','updateSigns');
+        if (!builder || !sign || !signs || !fn('bases','ensureLabel') || !get('econ') || !get('carry') || !get('belt')) return;
+        const body = builder.body.body;
+        const imports = (source, names) => get('state').body.some(n => n.type === 'ImportDeclaration' &&
+            n.source.value === source && names.every(key => n.specifiers.some(s => s.imported?.name === key && s.local.name === key)));
+        if (!imports('./config.js',['BRAINROTS','RARITY']) || !imports('./econ.js',['MUTS'])) return;
+        const table = (name,source) => {
+            const v = local(body,name);
+            return v?.type === 'MemberExpression' && v.computed && v.object.name === source && v.property;
+        };
+        const item = table('b','BRAINROTS'), rarity = table('r','RARITY'), mutation = table('m','MUTS');
+        const index = (n,i) => n?.type === 'MemberExpression' && n.computed && n.object.name === 'item' && n.property.value === i;
+        if (builder.params[0]?.name !== 'item' || !index(item,0) || !index(mutation,1) ||
+            propName(rarity) !== 'tier' || rarity.object.name !== 'b') return;
+        const result = new Map();
+        const plan = id => {
+            const file = folder + id + '.js';
+            if (!result.has(file)) result.set(file,{file, fields:[], edits:new Map(), writes:new Set()});
+            return result.get(file);
+        };
+        const state = plan('state'), base = plan('bases'), carry = plan('carry');
+        const config = folder + 'config.js';
+        for (const [text,entity] of names) state.fields.push(['item.' + entity.slice('entity.bh:'.length,-5), text, config]);
+        for (const [file,name,group] of [['config','RARITY','rarity'],['econ','MUTS','mutation']]) {
+            const rows = local(get(file).body,name);
+            if (rows?.type !== 'ArrayExpression') return;
+            for (const [i,row] of rows.elements.entries()) {
+                const v = row?.properties?.find(p=>propKey(p)==='name')?.value;
+                if (!isStr(v)) return;
+                if (v.value) state.fields.push([group + '.' + i,v.value,folder + file + '.js']);
+            }
+        }
+        const refs = {b:['item','b.id'], r:['rarity','b.tier'], m:['mutation','item[1]']};
+        const rates = new Map();
+        walk(builder.body, n => {
+            if (isStr(n) && /^\/[a-z]+$/i.test(n.value) && n.parent.right === n && n.parent.parent.type === 'ReturnStatement')
+                rates.set(n,n.value);
+            if (propName(n) !== 'name' || !Object.hasOwn(refs,n.object.name) ||
+                n.parent.type !== 'BinaryExpression' || n.parent.operator !== '+') return;
+            const [id,index] = refs[n.object.name];
+            state.edits.set(n,{id, index});
+        });
+        if (new Set([...state.edits.values()].map(x=>x.id)).size !== 3) return;
+        if (new Set(rates.values()).size === 1) {
+            state.fields.push(['rate',rates.values().next().value]);
+            for (const n of rates.keys()) state.edits.set(n,{id:'rate'});
+        }
+        const add = (site, id, node, count) => {
+            const parts = isStr(node) ? [{lit:node.value}] : node && flattenConcat(node);
+            if (!parts || parts.some(p=>p.prefixExpression)) return false;
+            const args = parts.filter(p=>!('lit' in p)).map(p=>p.expr || p.prefixNode);
+            if (args.length !== count) return false;
+            site.edits.set(node,{id, args});
+            site.fields.push([id,partsToValue(parts),site.file]);
+            return true;
+        };
+        const lines = sign.body.body, status = local(lines,'st');
+        const free = lines.find(n=>n.type === 'IfStatement')?.consequent?.argument;
+        const title = signs.body.body.map(n=>n.expression).find(n=>n?.callee?.name==='ensureLabel' && isStr(n.arguments[2]));
+        if (status?.type !== 'ConditionalExpression' || status.alternate.type !== 'ConditionalExpression' ||
+            !add(base,'free',free,0) || !add(base,'offline',status.consequent,0) ||
+            !add(base,'locked',status.alternate.consequent,1) || !add(base,'open',status.alternate.alternate,0) ||
+            !add(base,'occupied',lines.at(-1)?.argument,6) || !add(base,'title',title?.arguments[2],0)) return;
+        const args = base.edits.get(lines.at(-1).argument).args;
+        if (propName(args[1]) !== 'n' || args[1].object.name !== 'd' || args[5].name !== 'st') return;
+        let unsafe = false, signUsed = false, cached = false;
+        const uses = new Set();
+        for (const [file,info] of infos) {
+            if (!file.startsWith(folder) || !info.ast) continue;
+            const own = info.ast.body.some(n=>n.type === 'ImportDeclaration' && n.source.value === './state.js' &&
+                n.specifiers.some(s=>s.type === 'ImportNamespaceSpecifier' && s.local.name === 'S'));
+            walk(info.ast, n => {
+                if (propName(n) === 'tagFor' && !uses.has(n)) unsafe = true;
+                if (n.type === 'Identifier' && n.name === 'tagFor' && n !== builder.id && !uses.has(n.parent)) unsafe = true;
+                if (n.type === 'Identifier' && n.name === 'baseSignText' && n !== sign.id) {
+                    const call = n.parent, destination = call.parent;
+                    if (call.callee === n && destination?.callee?.name === 'ensureLabel' && destination.arguments[2] === call)
+                        signUsed = true;
+                    else unsafe = true;
+                }
+                if (propName(n) !== 'nameTag') return;
+                const assign = n.parent, value = assign.right;
+                if (assign.operator !== '=' || assign.left !== n) { unsafe = true; return; }
+                const site = result.get(file);
+                if (site === base && n.object.name === 'found' && value.name === 'text') {
+                    cached = true;
+                    site.writes.add(value);
+                    return;
+                }
+                const call = site === carry ? flattenConcat(value)?.[0]?.prefixNode : value;
+                if (!own || call?.type !== 'CallExpression' || propName(call.callee) !== 'tagFor' || call.callee.object.name !== 'S' ||
+                    !(site === base || site === carry || file === folder + 'belt.js')) { unsafe = true; return; }
+                if (site === carry && (!add(carry,'carried',value,2) || propName(carry.edits.get(value).args[1]) !== 'name')) {
+                    unsafe = true;
+                    return;
+                }
+                uses.add(call.callee);
+                (site || plan('belt')).writes.add(value);
+            });
+        }
+        if (!signUsed || !cached || carry.writes.size !== 1 || base.writes.size < 2 || !result.has(folder + 'belt.js')) return;
+        if (unsafe) for (const site of result.values()) {
+            site.edits.clear();
+            site.fields.length = 0;
+            site.identity = true;
+        }
+        return result;
+    };
+
+    function collectionTagHelper(rt) {
+        return `const ${rt}_collectionLabels = /* LFMC collection labels */ [];
+const ${rt}_tag = (id, source, ...args) => {
+  const row = ${rt}_collectionLabels.find(r => r[0] === id);
+  if (!row || (source != null && row[1] !== source)) return source;
+  const value = row[1] === row[2] && row.length > 3 ? row[3] : row[2];
+  return args.length ? value.replace(/%(\\d+)\\$s/g, (_, n) => args[n-1]) : value;
+};\n`;
+    }
 
     NS.coloredChatPrefix = coloredChatPrefix;
     NS.btaDailySite = btaDailySite;

@@ -496,7 +496,7 @@
             hudSeries.set(folder + 'system/dispatch.js', new Set(['script.dispatch.str']));
             hudSeries.set(life, new Set(['script.player_lifecycle.str', 'script.player_lifecycle.fmt']));
         }
-        const collections = new Map();
+        const collections = new Map(), collectionTags = new Map();
         if (opt.injectRuntime) for (const bp of packs.filter(pk => pk.type === 'BP')) {
             const dir = (bp.root ? bp.root + '/' : '') + 'scripts/';
             const config = dir + 'config.js', bases = dir + 'bases.js', ui = dir + 'ui.js';
@@ -510,6 +510,11 @@
             const tables = packLangs.get(rp.root);
             if (names) collections.set(config, { names, source: tables.get('en_US')?.map,
                 targets: opt.targetLangs.map(l => tables.get(l)?.map).filter(Boolean) });
+            if (names) {
+                const tags = NS.collectionTagSites(dir,scriptInfos,names);
+                if (tags?.get(bases)?.identity) ctx.warn(bases + ' 角色或基地标签存在独立读取用途，保留原文');
+                for (const [file,site] of tags || []) collectionTags.set(file,site);
+            }
         }
         // #230: the equipment renderer uses ordered tables, including shared
         // gem and material names. A missing translation must not slide the table.
@@ -1005,7 +1010,7 @@
                     btaWalletSite: walletSites.get(p), btaWalletDictionary: walletDictionaries.has(p),
                     btaReputationSite: reputationSites.get(p), btaReputationDictionary: reputationDictionaries.has(p), btaReputationBod: reputationBod.has(p),
                     ...loreOptions.get(pk), equipmentLore: equipmentLore.get(p), inspectionNames: inspections.get(p),
-                    equipmentTag: equipmentTags.get(p),
+                    equipmentTag: equipmentTags.get(p), collectionTag: collectionTags.get(p),
                     linkedLoreReads: loreOptions.has(pk) && content.includes('getLore') && !/\.setLore\b/.test(content)
                         ? NS.linkedLoreReads(p, scriptInfos) : undefined,
                     runtimeKey, injectRuntime: opt.injectRuntime, langFields, paramTexts: paramTexts.get(p), crossDict: crossDicts.get(p), asciiTexts, refSyntax: !!crossDicts.refSyntax, idKeys, uiCompared: ctx.uiCompared, uiPrefixes: ctx.uiPrefixes, uiMarkers: ctx.uiMarkers, achvTitles: ctx.achvTitles, uiDataChannels: ctx.uiDataChannels, colonPrefix, deferTopics: true, bakeOf, localizers, localeBakeOf,
@@ -1099,6 +1104,39 @@
             }
         }
 
+        // #203: accept a complete existing label first. Split-line histories
+        // number their slots locally. Put them back in the enclosing template
+        // without running a player's name through a text dictionary.
+        for (const [file,tag] of collectionTags) {
+            const src = pending.get(file), marker = '/* LFMC collection labels */ []';
+            if (!tag.fields.length || !src?.includes(marker)) continue;
+            const rows = tag.fields.map(([id,text,owner]) => {
+                const nameSite = 'collection.' + id, row = [id,text,text];
+                (ctx.manualNames ||= []).push({file,where:'.nameTag ' + nameSite,text,nameSite,
+                    reason:'实体标签为纯文本，保留颜色、换行以及玩家名和数值的参数'});
+                if (!bakeOf || !owner) return row;
+                const lookup = s => {
+                    const k = ctx.dedupe.get('script\u0000' + s);
+                    const v = k && ctx.keyFiles.get(k)?.has(owner) && bakeOf(k);
+                    if (v && v !== s && NS.validNameEdit(s,v,nameSite)) return v;
+                    const group = collections.get(owner), entity = group?.names.get(s);
+                    if (entity && group.source?.get(entity) === s) {
+                        const other = bakeOf(entity);
+                        if (other && NS.validNameEdit(s,other,nameSite)) return other;
+                    }
+                    return s;
+                };
+                let fixed = lookup(text);
+                if (fixed === text && text.includes('\n')) fixed = text.split('\n').map(line => {
+                    const slots = [];
+                    const local = line.replace(/%\d+\$s/g, m => '%' + slots.push(m) + '$s');
+                    return lookup(local).replace(/%(\d+)\$s/g, (_,i) => slots[i-1]);
+                }).join('\n');
+                if (fixed !== text && NS.validNameEdit(text,fixed,nameSite)) row.push(fixed);
+                return row;
+            });
+            pending.set(file, src.replace(marker, () => JSON.stringify(rows)));
+        }
         // #203: the classifier and inspection formatter can be visited after
         // the item writer. Reuse only keys belonging to those exact files.
         for (const [file,tag] of equipmentTags) {
@@ -2845,8 +2883,9 @@
             catch (e) { return { text: src, missed: reps.length, done: [] }; }
             const edits = [];
             const protectedNodes = new Set();
-            if (src.includes('nameTag') || src.includes('itemGive')) {
-                const sites = src.includes('nameTag') ? NS.manualNameSites(ast, true) : [];
+            const hasLabels = src.includes('nameTag') || src.includes('_collectionLabels');
+            if (hasLabels || src.includes('itemGive')) {
+                const sites = hasLabels ? NS.manualNameSites(ast, true) : [];
                 if (src.includes('itemGive')) sites.push(...NS.itemNameSites(ast));
                 for (const site of sites) protectedNodes.add(site.protect || site.node);
                 for (const r of reps) {
