@@ -2700,6 +2700,7 @@ export function show(player, item) {
     }
     {
         // CV-2：升级结构里的冒号主题（无箭头/无数值变化、Unlock 前缀、单词主题）单独登记，普通 Title: Description 不拆分，且旧键与只放回译文不错配
+        require('./issue-176')(NS, check);
         const key = '__ADDON_I18N_TEST_CV2_TOPICS__';
         delete globalThis[key];
         const opt = { injectRuntime: true, runtimeKey: key, formSinksEnabled: true, collidingMethods: new Set(['title', 'body', 'button']), colonPrefix: true };
