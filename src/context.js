@@ -325,7 +325,8 @@
             // A reused series head counts as occupied too. Otherwise subsequent names
             // in this indexed pack can switch to an entity key and offset the remaining rows.
             const indexed = this.indexedTables;
-            const reusedHead = indexed?.scripts.has(file) && this.claimed.has(base);
+            const hudSeries = indexed?.hudSeries.get(file)?.has(base);
+            const reusedHead = (hudSeries || indexed?.scripts.has(file)) && this.claimed.has(base);
             if ((/^(script|item|block|entity|ui)$/.test(kind) || npcName) && !this.entries.has(base) && !reusedHead) {
                 if (!this._nameIdx) {
                     this._nameIdx = new Map();
@@ -415,7 +416,7 @@
             // #222: a filtered table leaves intentional gaps. Walk the full array for
             // translation-only history. With the source present, follow exact matches
             // even if a row was inserted, never borrow another row's translation.
-            if (indexed?.files.has(file)) {
+            if (hudSeries || indexed?.files.has(file)) {
                 const value = NS.toLangValue(text);
                 const free = k => !this.entries.has(k) && !this.referenced.has(k) && !this.claimed.has(k) &&
                     (!this.used.has(k) || (this.prevKeys.has(k) && !indexed.authorKeys.has(k) &&

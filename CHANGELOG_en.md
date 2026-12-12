@@ -4,10 +4,11 @@ Grouped by date; each day shows the last version of that day (the current versio
 
 [简体中文](CHANGELOG.md)
 
-## 2026.12.13-150 (2026-12-13)
+## 2026.12.13-151 (2026-12-13)
 
 ### Fixed
 
+- Translate skill names, costs and roulette labels in the Jujutsu HUD. Reuse existing translations and center the roulette name for each locale within the original 36-byte UTF-8 field (#173).
 - Keep indexed author language tables and their switching logic intact, export only rows also used by other scripts, and retain previous translations (#222).
 - Keep dynamic translation keys intact when adding them to raw text lists, so tutorial books in Stonefactory and Adrift display localized entries instead of key names (#189).
 - Localize quest item lore in packs such as Ultimate Pale Garden that declare the Script API version as an array. Preserve room and lore keys, match items by their original text on exit and reset, and check each behavior pack independently (#195).
