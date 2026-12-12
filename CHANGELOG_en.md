@@ -4,10 +4,11 @@ Grouped by date; each day shows the last version of that day (the current versio
 
 [简体中文](CHANGELOG.md)
 
-## 2026.12.13-164 (2026-12-13)
+## 2026.12.13-165 (2026-12-13)
 
 ### Fixed
 
+- Added editable material, category, standalone and format fields for Random Quality equipment names. Baked Simplified Chinese reuses existing translations while preserving colors, custom names and classification data (#203).
 - Separated visible item labels from their IDs in Security Add-On. Manual edits and baked Simplified Chinese preserve IDs and metadata and reuse earlier whole-line translations (#203).
 - Recover item IDs from translated lore written by a linked module in the same behavior pack, without changing ordinary display reads or existing translations (#305).
 - Edit dedicated entity-name tables and player-name templates through the manual worksheet. Preserve player names when baking Chinese and allow edits to be reverted (#203).
