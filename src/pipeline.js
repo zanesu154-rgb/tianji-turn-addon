@@ -407,8 +407,23 @@
             hudSeries.set(folder + 'system/dispatch.js', new Set(['script.dispatch.str']));
             hudSeries.set(life, new Set(['script.player_lifecycle.str', 'script.player_lifecycle.fmt']));
         }
-        if (indexedLanguages.size || hudSeries.size) ctx.indexedTables = {
-            files: indexedLanguages, hudSeries, hudFiles, next: new Map(), authorKeys,
+        const collections = new Map();
+        if (opt.injectRuntime) for (const bp of packs.filter(pk => pk.type === 'BP')) {
+            const dir = (bp.root ? bp.root + '/' : '') + 'scripts/';
+            const config = dir + 'config.js', bases = dir + 'bases.js', ui = dir + 'ui.js';
+            if (![config, bases, ui].every(p => scriptInfos.get(p)?.ast)) continue;
+            const rps = packs.filter(pk => pk.type === 'RP');
+            const paired = rps.filter(rp => bp.manifest.dependencies?.some?.(d => d.uuid && d.uuid === rp.manifest.header?.uuid) ||
+                rp.manifest.dependencies?.some?.(d => d.uuid && d.uuid === bp.manifest.header?.uuid));
+            const rp = paired.length === 1 ? paired[0] : rps.length === 1 ? rps[0] : null;
+            if (!rp) continue;
+            const names = NS.collectionEntityNames(scriptInfos.get(config).ast, await fs.readText(bases), await fs.readText(ui));
+            const tables = packLangs.get(rp.root);
+            if (names) collections.set(config, { names, source: tables.get('en_US')?.map,
+                targets: opt.targetLangs.map(l => tables.get(l)?.map).filter(Boolean) });
+        }
+        if (indexedLanguages.size || hudSeries.size || collections.size) ctx.indexedTables = {
+            files: indexedLanguages, hudSeries, hudFiles, collections, next: new Map(), authorKeys,
             sources: [...packLangs.values()].map(langs => langs.get('en_US')?.map).filter(Boolean),
             scripts: new Set([...scriptInfos.keys()].filter(file => indexedPacks.has(packOf(file)))),
         };

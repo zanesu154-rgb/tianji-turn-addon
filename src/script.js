@@ -5024,7 +5024,19 @@
             if (hasRegistrations) {
                 const ex = [];
                 const seen = new Set();
-                for (const [s, k] of exact) { if (!seen.has(s)) { seen.add(s); ex.push([s, k]); } }
+                const collection = ctx.indexedTables?.collections?.get(file);
+                for (const [s, k] of exact) {
+                    if (seen.has(s)) continue;
+                    seen.add(s);
+                    // #290: prefer the independently translated collection name.
+                    // Entity-only histories still use the entity identified by this row.
+                    const entity = collection?.names.get(s);
+                    if (entity && collection.source?.get(entity) === s) {
+                        const translated = key => collection.targets.some(map => map.get(key)?.trim() && map.get(key) !== s);
+                        if (!translated(k) && translated(entity)) { ex.push([s, entity]); continue; }
+                    }
+                    ex.push([s, k]);
+                }
                 prelude += `${RT}.reg(${JSON.stringify(ex)}, ${JSON.stringify(patterns)}${joinSeps.length || srcPats.length ? ', ' + JSON.stringify(joinSeps) : ''}${srcPats.length ? ', ' + JSON.stringify(srcPats) : ''});\n`;
             }
             if (previews.length) prelude += `const ${RT}_preview = new Map(${JSON.stringify(previews)});\n`;
@@ -5395,6 +5407,25 @@ const ${RT}_wantedUp = (p, level, reason) => {
         const helper = `const ${rt}_skillHud = (${skillHudRenderer})(${JSON.stringify(routes)});\n`;
         return gauge.replace(sink, () => `player.onScreenDisplay.setTitle(${rt}_skillHud(text),`)
             .replace('// ---- end i18n runtime ----', m => helper + m);
+    };
+
+    NS.collectionEntityNames = function (ast, bases, ui) {
+        if (!ui.includes('export function openItem(') || !ui.includes('BRAINROTS[it[0]]') ||
+            !ui.includes('b.name') || !bases.includes('.spawnEntity("bh:" + item[0],')) return null;
+        const exported = ast.body.flatMap(n => n.declaration?.declarations || []);
+        const rows = exported.find(d => d.id.name === 'BRAINROTS')?.init;
+        const order = exported.find(d => d.id.name === 'ORDER')?.init?.elements;
+        if (rows?.type !== 'ObjectExpression' || !order?.length || rows.properties.length !== order.length) return null;
+        const names = new Map();
+        for (const [i, p] of rows.properties.entries()) {
+            if (p.value?.type !== 'ObjectExpression' || !isStr(order[i]) || propKey(p) !== order[i].value) return null;
+            const field = key => p.value.properties.find(q => propKey(q) === key)?.value;
+            const id = field('id'), name = field('name');
+            if (!isStr(id) || id.value !== propKey(p) || !isStr(name) || names.has(name.value) ||
+                !isStr(field('blurb')) || !field('tier') || !field('income') || !field('price')) return null;
+            names.set(name.value, 'entity.bh:' + id.value + '.name');
+        }
+        return names;
     };
 
     NS.btaDailySite = btaDailySite;

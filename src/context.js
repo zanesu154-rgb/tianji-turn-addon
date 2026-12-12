@@ -420,7 +420,9 @@
             // #222: a filtered table leaves intentional gaps. Walk the full array for
             // translation-only history. With the source present, follow exact matches
             // even if a row was inserted, never borrow another row's translation.
-            if (hudSeries || indexed?.files.has(file)) {
+            // #290: collection labels and their adjacent descriptions share the
+            // same series. Keep their positions even when a label has no translation.
+            if (hudSeries || indexed?.files.has(file) || (base === 'script.config.str' && indexed?.collections?.has(file))) {
                 const value = NS.toLangValue(text);
                 const free = k => !this.entries.has(k) && !this.referenced.has(k) && !this.claimed.has(k) &&
                     (!this.used.has(k) || (this.prevKeys.has(k) && !indexed.authorKeys.has(k) &&
