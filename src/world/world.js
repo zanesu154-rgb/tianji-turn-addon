@@ -856,6 +856,17 @@
         ctx.listCommandBlockNames = !!opt.listCommandBlockNames;
         convertRecords(ctx, records, log);
 
+        // The template header has its own texts directory. Keep it outside the
+        // embedded BP/RP set and the generated world translation resource pack.
+        if (opt.fillMissing !== false && all.includes(rootDir + 'manifest.json')) {
+            const template = NS.parseJsonLenient(await fs.readText(rootDir + 'manifest.json'));
+            if (template?.modules?.some?.(m => m?.type === 'world_template')) {
+                const pending = new Map();
+                await NS.fillManifestTexts(fs, pending, rootDir.replace(/\/$/, ''), template.header, opt, ctx);
+                for (const [file, text] of pending) fs.writeText(file, text);
+            }
+        }
+
         // ---- 存档自带的行为包 / 资源包（地图常把对话、函数、脚本放在这里）：按附加包流程处理 ----
         let embedded = null;
         const embeddedManifests = all.filter(f => f.startsWith(rootDir) && /^(behavior_packs|resource_packs)\/[^/]+\/manifest\.json$/.test(f.slice(rootDir.length)) && !f.startsWith(packDir) && !skipped(f));
@@ -960,7 +971,8 @@
         const hidden = session.hiddenCats || new Set();
         const sourceLang = detectLang(session);
         return {
-            'strings.csv': csvText([['key', 'source_text', 'location', 'type'], ...[...ctx.entries].map(([k, e]) => [k, e.value, e.file, e.kind])]),
+            'strings.csv': csvText([['key', 'source_text', 'location', 'type'], ...[...ctx.entries].map(([k, e]) => [k, e.value, e.file, e.kind]),
+                ...[...ctx.packEntries.values()].flatMap(m => [...m].map(([k, v]) => [k, v, session.rootDir + 'manifest.json', 'manifest']))]),
             // 填写 translation 列后可在网页里“导入翻译表”批量写回
             // 原文、原因、类别都相同的合并成一行（ref 用 ; 连接，导入时一起写回）；成书页面各自一行
             'untranslatable.csv': csvText([['ref', 'location', 'where', 'text', 'reason', 'count', 'translation'], ...(() => {
@@ -1083,7 +1095,8 @@
         return {
             get workbook() { return makeWorkbook(session); },
             summary: {
-                packs: [], processedFiles: records.filter(r => r.dirty).length, newKeys: ctx.entries.size, packKeys: 0, placeholders: 0,
+                packs: [], processedFiles: records.filter(r => r.dirty).length, newKeys: ctx.entries.size,
+                packKeys: [...ctx.packEntries.values()].reduce((n, m) => n + m.size, 0), placeholders: 0,
                 untranslatable: ctx.untranslatable.length, warnings: ctx.warnings, missingRefs: [], sourceLang,
                 createdRP: packDir, restructured: false, inputGroups: 0, world: true, manualEdits: session.edits,
                 minVersion: session.minVersion || null, packVersions: session.packVersions || [],

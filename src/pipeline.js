@@ -99,6 +99,60 @@
         return intlLoading;
     };
 
+    async function writeLanguagesJson(fs, pending, root, langs) {
+        const p = root ? `${root}/texts/languages.json` : 'texts/languages.json';
+        let list = [];
+        if (pending.has(p)) list = JSON.parse(pending.get(p));
+        else if (fs.list().includes(p)) {
+            const d = parseJsonLenient(await fs.readText(p));
+            if (Array.isArray(d)) list = d;
+        }
+        let changed = false;
+        for (const l of langs) if (!list.includes(l)) { list.push(l); changed = true; }
+        if (changed) pending.set(p, JSON.stringify(list, null, 2));
+    }
+
+    // #193: resolve only the two header references against this pack's own
+    // languages. Never use the RP's pack.name, or copy gameplay rows/contentKey.
+    NS.fillManifestTexts = async function (fs, pending, root, header, opt, ctx) {
+        if (opt.fillMissing === false || !header) return;
+        const keys = new Set([header.name, header.description].filter(s => typeof s === 'string')
+            .map(s => s.trim().replace(/^%/, '')).filter(k => k && k !== 'contentKey' && !ctx.packEntries.get(root)?.has(k)));
+        if (!keys.size) return;
+        const dir = (root ? root + '/' : '') + 'texts/';
+        const tables = new Map();
+        for (const path of fs.list()) {
+            if (!path.startsWith(dir)) continue;
+            const m = /^([a-z]{2,3}_[a-z]{2,4})\.lang$/i.exec(path.slice(dir.length));
+            if (!m) continue;
+            const raw = pending.get(path) ?? await fs.readText(path);
+            tables.set(m[1], { raw, map: parseLang(raw) });
+        }
+        const source = new Map();
+        for (const key of keys) {
+            for (const lang of [opt.sourceLang, 'en_US', ...tables.keys()]) {
+                const value = tables.get(lang)?.map.get(key);
+                if (value?.trim() && value !== key) { source.set(key, value); break; }
+            }
+        }
+        if (!source.size) return;
+        const written = new Set(tables.keys());
+        for (const lang of new Set(opt.targetLangs)) {
+            const path = dir + lang + '.lang', table = tables.get(lang);
+            const lines = [];
+            for (const [k, v] of source) {
+                if (table?.map.has(k)) continue;
+                lines.push(k + '=' + v);
+                ctx.setPackEntry(root, k, v);
+            }
+            if (!lines.length) continue;
+            const raw = table?.raw ?? pending.get(path) ?? '';
+            pending.set(path, raw + (raw && !raw.endsWith('\n') ? '\n' : '') + MARK + ' manifest\n' + lines.join('\n') + '\n');
+            written.add(lang);
+        }
+        await writeLanguagesJson(fs, pending, root, written);
+    };
+
     async function runPipeline(fs, userOptions = {}, log = () => {}) {
         await NS.ensureVanillaIntl();
         // 重新转换时只放回了译文 lang（没有上次的原文）：先预演一遍记下这次的分配顺序，
@@ -2228,18 +2282,6 @@
             }
             return written;
         };
-        const writeLanguagesJson = async (pk, langs) => {
-            const p = pk.root ? `${pk.root}/texts/languages.json` : 'texts/languages.json';
-            let list = [];
-            if (pending.has(p)) list = JSON.parse(pending.get(p));
-            else if (fs.list().includes(p)) {
-                const d = parseJsonLenient(await fs.readText(p));
-                if (Array.isArray(d)) list = d;
-            }
-            let changed = false;
-            for (const l of langs) if (!list.includes(l)) { list.push(l); changed = true; }
-            if (changed) pending.set(p, JSON.stringify(list, null, 2));
-        };
 
         const tableLangs = new Set();
         for (const m of ctx.translations.values()) for (const l of m.keys()) tableLangs.add(l);
@@ -2284,7 +2326,11 @@
                 writeTaxiEntry(pk, written);
                 writePaytable(pk, written);
             }
-            if (written.length) await writeLanguagesJson(pk, written);
+            if (written.length) await writeLanguagesJson(fs, pending, pk.root, written);
+        }
+        for (const pk of packs) {
+            if (pk.type !== 'BP' && pk.type !== 'world') continue;
+            await NS.fillManifestTexts(fs, pending, pk.root, pk.manifest.header, opt, ctx);
         }
 
         for (const [file, runtime] of soldierFormScripts) {
