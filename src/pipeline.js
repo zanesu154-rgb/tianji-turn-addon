@@ -330,7 +330,7 @@
             }
         }
         // #173: the HUD transmits byte offsets, and uses the order of the dispatch and mode tables.
-        const skillHuds = new Map(), hudSeries = new Map();
+        const skillHuds = new Map(), hudSeries = new Map(), hudFiles = new Set();
         if (opt.injectRuntime) for (const bp of packs.filter(pk => pk.type === 'BP')) {
             const folder = (bp.root ? bp.root + '/' : '') + 'scripts/';
             const file = folder + 'system/ce_gauge.js', life = folder + 'system/player_lifecycle.js';
@@ -343,15 +343,18 @@
             const site = ui && NS.skillHudSite(folder, scriptInfos, await fs.readText(file), await fs.readText(life), ui.data);
             if (!site) continue;
             skillHuds.set(rp.root, site);
+            hudFiles.add(ui.path);
+            for (const path of scriptInfos.keys()) if (packOf(path) === bp) hudFiles.add(path);
             // Some skill labels are registered earlier by the gauge or the item menu.
             hudSeries.set(file, new Set(['script.ce_gauge.str']));
             hudSeries.set(folder + 'shop/jugu_enchant.js', new Set(['script.jugu_enchant.str']));
-            hudSeries.set(folder + 'combat/taijutsu.js', new Set(['script.taijutsu.str']));
+            hudSeries.set(folder + 'combat/taijutsu.js', new Set(['script.taijutsu.str', 'script.taijutsu.word']));
+            hudSeries.set(folder + 'techniques/tokusa.js', new Set(['script.tokusa.word']));
             hudSeries.set(folder + 'system/dispatch.js', new Set(['script.dispatch.str']));
             hudSeries.set(life, new Set(['script.player_lifecycle.str', 'script.player_lifecycle.fmt']));
         }
         if (indexedLanguages.size || hudSeries.size) ctx.indexedTables = {
-            files: indexedLanguages, hudSeries, next: new Map(), authorKeys,
+            files: indexedLanguages, hudSeries, hudFiles, next: new Map(), authorKeys,
             sources: [...packLangs.values()].map(langs => langs.get('en_US')?.map).filter(Boolean),
             scripts: new Set([...scriptInfos.keys()].filter(file => indexedPacks.has(packOf(file)))),
         };

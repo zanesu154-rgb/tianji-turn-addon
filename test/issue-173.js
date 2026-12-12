@@ -31,6 +31,7 @@ module.exports = async function skillHud(NS, MemFS, check) {
             ['BP/manifest.json', manifest(1, 'data')], ['RP/manifest.json', manifest(2, 'resources')],
             ['BP/scripts/system/dispatch.js', 'const modes=[{name:"High Jump",cost:0},{name:"Double Jump",cost:8}];'],
             ['BP/scripts/system/player_lifecycle.js', producer], ['BP/scripts/system/ce_gauge.js', gauge],
+            ['BP/scripts/system/slot_swap.js', 'function notify(p){ p.onScreenDisplay.setActionBar("Wind Rush"); }'],
             ['RP/ui/hud_screen.json', JSON.stringify({
                 $rname: "(('%." + offset + "s'*$atext) - ('%.310s'*$atext))",
                 $skill_text: "($atext - ('%.605s'*$atext))",
@@ -42,7 +43,7 @@ module.exports = async function skillHud(NS, MemFS, check) {
         acorn.parse(js, { ecmaVersion: 'latest', sourceType: 'module' });
         const show = vm.runInNewContext(js + '\nshow', {}, { timeout: 1000 });
         const zh = await fs.readText('RP/texts/zh_CN.lang');
-        return { js, zh, table: NS.parseLang(zh), show };
+        return { js, zh, table: NS.parseLang(zh), show, swap: await fs.readText('BP/scripts/system/slot_swap.js') };
     };
     const fresh = await run();
     const hist = fresh.zh.replace('=High Jump', '=高跳').replace('=§bHigh Tide', '=§b潮水😺不截断最后一个字')
@@ -81,4 +82,9 @@ module.exports = async function skillHud(NS, MemFS, check) {
         next.table.get('script.player_lifecycle.lfmc_roll_tide') === name &&
         blocked.table.get('script.player_lifecycle.lfmc_roll_tide') === 'Reserved' &&
         !blocked.js.includes('script.player_lifecycle.lfmc_roll_tide'));
+    const labels = hist.replace('=Wind Rush', '=风行') + '\nitem.demo:wind.name=Wind Rush\n';
+    const swapped = await run(labels);
+    check('#287 识别到配对 HUD 时恢复动作栏旧键，其他协议保留原查找行为',
+        swapped.table.get(key('Wind Rush')) === '风行' && swapped.swap.includes(JSON.stringify(key('Wind Rush'))) &&
+        (await run(labels, 347)).swap.includes('"item.demo:wind.name"'));
 };

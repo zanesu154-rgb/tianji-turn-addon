@@ -326,7 +326,8 @@
             // in this indexed pack can switch to an entity key and offset the remaining rows.
             const indexed = this.indexedTables;
             const hudSeries = indexed?.hudSeries.get(file)?.has(base);
-            const reusedHead = (hudSeries || indexed?.scripts.has(file)) && this.claimed.has(base);
+            const hudText = indexed?.hudFiles.has(file) && (kind === 'script' || kind === 'ui');
+            const reusedHead = (hudText || indexed?.scripts.has(file)) && this.claimed.has(base);
             if ((/^(script|item|block|entity|ui)$/.test(kind) || npcName) && !this.entries.has(base) && !reusedHead) {
                 if (!this._nameIdx) {
                     this._nameIdx = new Map();
@@ -339,7 +340,10 @@
                         }
                     }
                 }
-                const ks = this._nameIdx.get(text) || [];
+                // #287: replay the HUD's original name lookup. A name generated for
+                // an item on a previous run was not an author alias on first import.
+                const matches = this._nameIdx.get(text) || [];
+                const ks = hudText ? matches.filter(k => !this.prevKeys.has(k) || indexed.authorKeys.has(k)) : matches;
                 // 脚本：任何现成名称都可以；NPC 名字：实体名；物品 / 方块 / 实体：只用同一个 ID 的（大小写不同、带不带 .name）
                 const idOf = (k) => k.replace(/^(item|tile|entity)\./, '').replace(/\.name$/, '').toLowerCase();
                 const nk = kind === 'script' || kind === 'ui' ? ks[0] : npcName ? ks.find(k => k.startsWith('entity.')) : ks.find(k => idOf(k) === idOf(base));
