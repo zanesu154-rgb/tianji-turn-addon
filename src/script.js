@@ -207,7 +207,8 @@
         const render = infos.get(folder + 'core/render.js')?.ast;
         const fn = render?.body.find(n => n.type === 'ExportNamedDeclaration' && n.declaration?.id?.name === 'buildName')?.declaration;
         const result = fn?.body?.body?.[0]?.argument, color = result?.left?.right;
-        if (result?.operator !== '+' || result.left.operator !== '+' || result.left.left.name !== 'R' ||
+        if (result?.type !== 'BinaryExpression' || result.operator !== '+' ||
+            result.left.type !== 'BinaryExpression' || result.left.operator !== '+' || result.left.left.name !== 'R' ||
             propName(color) !== 'color' || propName(color.object) !== 'rarity' || color.object.object.name !== fn.params[1]?.name ||
             propName(result.right) !== 'baseName' || result.right.object.name !== fn.params[0]?.name) return;
         const write = lore.parent.parent.parent, block = write.parent;
@@ -224,8 +225,19 @@
             walk(info.ast, n => {
                 if (propName(n) !== 'nameTag' || n === assign.left) return;
                 const decl = n.parent.type === 'ChainExpression' ? n.parent.parent : n.parent;
-                if (info.ast !== render || decl.type !== 'VariableDeclarator' ||
-                    decl.parent.parent.parent?.id?.name !== 'needsDisplayRefresh') otherUse = true;
+                const reader = decl.type === 'VariableDeclarator' && decl.parent.parent.parent;
+                if (info.ast !== render || reader?.type !== 'FunctionDeclaration' ||
+                    reader.id?.name !== 'needsDisplayRefresh' || !decl.id.name) { otherUse = true; return; }
+                walk(reader.body, x => {
+                    if (x.type !== 'Identifier' || x.name !== decl.id.name || x === decl.id) return;
+                    const p = x.parent, use = p.parent, arg = use?.arguments?.[0];
+                    if (p.operator === 'typeof' || (p.object === x && propName(p) === 'length')) return;
+                    if (p.object === x && use?.callee === p && use.arguments.length === 1 &&
+                        ((propName(p) === 'startsWith' && arg.name === 'R') ||
+                        (propName(p) === 'includes' && arg.type === 'BinaryExpression' && arg.operator === '+' &&
+                            arg.left.value === ' ' && arg.right.name === 'R'))) return;
+                    otherUse = true;
+                });
             });
             if (otherUse) return { call, identity:true };
         }
@@ -244,7 +256,7 @@
         return `const ${rt}_equipmentLabels = /* LFMC equipment labels */ [];
 const ${rt}_equipmentTag = (name, c) => {
   const rows = ${rt}_equipmentLabels;
-  if (!rows.length || typeof name !== "string" || !c?.baseName || !name.endsWith(c.baseName)) return name;
+  if (!rows.length || typeof name !== "string" || typeof c?.baseName !== "string" || !c.baseName || !name.endsWith(c.baseName)) return name;
   const field = id => rows.find(r => r[0] === id);
   const value = r => r[2] === r[1] && r.length > 3 ? r[3] : r[2];
   const prefix = name.slice(0, -c.baseName.length);

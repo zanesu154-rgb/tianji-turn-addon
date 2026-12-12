@@ -26,10 +26,10 @@ module.exports = async function equipmentDisplayFields(NS, MemFS, check) {
         '  itemStack.setLore(attachPayload(buildLore(c),data.seed));',
         '}',
     ].join('\n');
-    const input = async (opts={},source=writer)=>{
+    const input = async (opts={},source=writer,renderer=render)=>{
         const fs=new MemFS([
             ['manifest.json',manifest],['scripts/data/tables.js',tables],['scripts/data/categories.js',categories],
-            ['scripts/core/render.js',render],['scripts/core/itemData.js',source],['scripts/systems/commands.js',commands],
+            ['scripts/core/render.js',renderer],['scripts/core/itemData.js',source],['scripts/systems/commands.js',commands],
             ['scripts/lib/codec.js','export function attachPayload(lore,seed){return lore.concat(seed)}'],
         ]);
         const res=await NS.runPipeline(fs,{baseName:'example',...opts});
@@ -84,4 +84,11 @@ module.exports = async function equipmentDisplayFields(NS, MemFS, check) {
     check('#203 额外保存名称时不暴露名称字段，跳过通用固定写入并警告',
         unsafe.fields.length===0 && (await unsafe.fs.readText(file)).includes('nameTag=buildName(c,data)') &&
         unsafe.res.ctx.warnings.some(w=>w.includes('保留原始 nameTag')));
+    const variants=await Promise.all(['+cls.baseName','+roll.rarity.color+cls.baseName'].map(expr=>
+        input({},writer,render.replace('R+roll.rarity.color+cls.baseName',expr))));
+    check('#203 一元加号不能作为名称拼接，其他版本照常转换',variants.every(x=>x.fields.length===0));
+    const escaped=await input({bakeZh:true},writer,render+
+        '\nexport function needsDisplayRefresh(stack){const n=stack?.nameTag;save(n);return !n.startsWith(R)}');
+    check('#203 即使在格式检查函数内也排除额外保存名称的版本',
+        !escaped.fields.length && (await escaped.fs.readText(file)).includes('nameTag=buildName(c,data)'));
 };
