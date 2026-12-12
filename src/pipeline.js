@@ -317,6 +317,23 @@
             log(msg, 'warn');
             ctx.warn(msg);
         }
+        const indexedLanguages = new Set();
+        const indexedPacks = new Set();
+        for (const pk of packs) {
+            if (pk.type !== 'BP' || !Array.isArray(pk.manifest.modules)) continue;
+            for (const mod of pk.manifest.modules) {
+                if (mod?.type !== 'script' || mod.entry !== 'scripts/main.js') continue;
+                const entry = (pk.root ? pk.root + '/' : '') + mod.entry;
+                const tables = NS.indexedLanguageFiles(entry, scriptInfos);
+                if (tables.length) indexedPacks.add(pk);
+                for (const file of tables) indexedLanguages.add(file);
+            }
+        }
+        if (indexedLanguages.size) ctx.indexedTables = {
+            files: indexedLanguages, next: new Map(), authorKeys,
+            sources: [...packLangs.values()].map(langs => langs.get('en_US')?.map).filter(Boolean),
+            scripts: new Set([...scriptInfos.keys()].filter(file => indexedPacks.has(packOf(file)))),
+        };
         const validNumberedLine = (value, { style, slots }) => {
             const normalized = NS.numberedValue(value, style);
             let rest = normalized;
@@ -741,6 +758,9 @@
                     ...loreOptions.get(pk),
                     runtimeKey, injectRuntime: opt.injectRuntime, langFields, paramTexts: paramTexts.get(p), crossDict: crossDicts.get(p), asciiTexts, refSyntax: !!crossDicts.refSyntax, idKeys, uiCompared: ctx.uiCompared, uiPrefixes: ctx.uiPrefixes, uiMarkers: ctx.uiMarkers, achvTitles: ctx.achvTitles, uiDataChannels: ctx.uiDataChannels, colonPrefix, deferTopics: true, bakeOf, localizers, localeBakeOf,
                 });
+                // Keep the normal allocation order for keys also used by other scripts,
+                // but never inject a second translation runtime into the author's data arrays.
+                if (indexedLanguages.has(p)) continue;
                 if (r.changed) {
                     pending.set(p, r.content);
                     if (r.soldierForms) soldierFormScripts.set(p, r.rtName);
@@ -974,6 +994,27 @@
                 addPh(key, it.id, 'item', it.file);
             }
             if (placeholders.length) log(`为 ${placeholders.length} 个没有名称的物品/方块/实体生成了占位名称（按 ID 推测，建议人工确认）`, 'warn');
+        }
+
+        // Only suppress dictionary-only allocations. Shared display keys keep their original
+        // identity and are attributed to the consuming script in the translation workbook.
+        const indexedOnly = new Set();
+        if (indexedLanguages.size) {
+            for (const [key, owners] of ctx.keyFiles) {
+                const row = ctx.entries.get(key);
+                const callers = [...owners].filter(f => !indexedLanguages.has(f));
+                if (callers.length === owners.size) continue;
+                if (callers.length) {
+                    ctx.keyFiles.set(key, new Set(callers));
+                    if (row && indexedLanguages.has(row.file)) row.file = callers[0];
+                } else if (!ctx.referenced.has(key) && !authorKeys.has(key)) {
+                    indexedOnly.add(key);
+                    ctx.entries.delete(key);
+                    ctx.translations.delete(key);
+                    ctx.keyFiles.delete(key);
+                }
+            }
+            for (const [text, key] of ctx.dedupe) if (indexedOnly.has(key)) ctx.dedupe.delete(text);
         }
 
         // 引用了但哪都没定义的键
@@ -1998,6 +2039,7 @@
                 if (opt.fillMissing && isRP) {
                     for (const k of allExistingKeys) {
                         if (map.has(k) || entries.has(k) || ctx.hiddenKeys.has(k) || junk.has(k) || aliasOf(k)) continue;
+                        if (indexedOnly.has(k)) continue;   // 保留已有语言文件里的词库行，不复制到其他语言
                         if (shopCatalogsByRp.has(pk) && k.endsWith(shopAliasSuffix) && !authorKeys.has(k)) continue;
                         if (walletAliases?.has(k)) continue;
                         if (combatByRp.has(pk.root) && combatAliases.has(k) && !authorKeys.has(k)) continue;
