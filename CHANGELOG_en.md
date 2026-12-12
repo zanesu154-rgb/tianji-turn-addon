@@ -4,10 +4,11 @@ Grouped by date; each day shows the last version of that day (the current versio
 
 [简体中文](CHANGELOG.md)
 
-## 2026.12.13-161 (2026-12-13)
+## 2026.12.13-162 (2026-12-13)
 
 ### Fixed
 
+- Edit dedicated entity-name tables and player-name templates through the manual worksheet. Preserve player names when baking Chinese and allow edits to be reverted (#203).
 - Random Quality inspection messages now pass item names, rarity, quality and gem bonuses as separate arguments and preserve effect icons, colors, numbers and item IDs (#301).
 - Keep icons, colors and translations in Random Quality equipment lore when baking Simplified Chinese. Missing labels fall back independently and the encoded equipment data stays intact (#230).
 - Returning the original behavior pack with its complete generated translation pack now restores sibling folders and the dependency using the existing resource pack UUID and version (#298).
