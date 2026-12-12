@@ -4,10 +4,11 @@ Grouped by date; each day shows the last version of that day (the current versio
 
 [简体中文](CHANGELOG.md)
 
-## 2026.12.13-157 (2026-12-13)
+## 2026.12.13-158 (2026-12-13)
 
 ### Fixed
 
+- A single behavior pack now gets a companion resource pack with its previous script translations even when all keys are reused. Matching exported language folders without a manifest also participate in source matching (#296).
 - Extract the colored On label in Ultimate Vein Miner settings confirmations while keeping the existing Off and trigger mode translations (#231).
 - Keep chat prefix colors together in Brainrot Heist and support older four-argument translations. Preserve player names in welcome, theft, purchase and base release messages even when they match translated labels (#216, #294).
 - Reuse existing translations for lock states and event names on the Brainrot Heist action bar, preserving balances, rates, slot counts, event timers and colors (#217).

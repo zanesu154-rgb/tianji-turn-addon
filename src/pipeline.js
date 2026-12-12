@@ -249,21 +249,32 @@
         const prevKeys = new Set();
         const authorKeys = new Set();
         const packLangs = new Map();   // 包根 → Map(语言 → {path, map, raw})
+        // #296: an exported texts folder can be returned without its RP
+        // manifest. Include its marked script rows in normal history alignment.
+        const single = !opt.newRpRoot && packs.length === 1 && packs[0].type === 'BP' && !packs[0].root;
+        const looseRoot = single && `${NS.sanitizeKeyPart(opt.baseName)}_texts_RP/`;
+        const looseRows = new Map();
         // 资源包的 lang 优先：游戏显示文字只读资源包的；行为包里的 lang（作者放错位置）只在资源包没有时参考
         for (const pk of [...packs].sort((a, b) => (a.type === 'RP' ? 0 : 1) - (b.type === 'RP' ? 0 : 1))) {
             const langs = new Map();
             for (const p of allFiles) {
                 if (packOf(p) !== pk) continue;
-                const m = /^texts\/([A-Za-z]{2,3}_[A-Za-z]{2,4})\.lang$/.exec(relOf(p, pk));
+                const loose = looseRoot && p.startsWith(looseRoot);
+                const m = /^texts\/([A-Za-z]{2,3}_[A-Za-z]{2,4})\.lang$/.exec(loose ? p.slice(looseRoot.length) : relOf(p, pk));
                 if (!m) continue;
                 const raw = await fs.readText(p);
-                const map = parseLang(raw);
-                langs.set(m[1], { path: p, map, raw });
                 // 上次转换写进去的键（标记行之后）：再次转换时按顺序认领，保留已有译文
                 const at = raw.indexOf(MARK);
-                if (at >= 0) for (const k of parseLang(raw.slice(at)).keys()) prevKeys.add(k);
-                // 标记行之前（或没有标记行的整个文件）是包作者自己的键：不会被当成旧键删除
-                for (const k of parseLang(at >= 0 ? raw.slice(0, at) : raw).keys()) authorKeys.add(k);
+                const previous = at >= 0 ? parseLang(raw.slice(at)) : new Map();
+                const map = loose ? new Map([...previous].filter(([k]) => k.startsWith('script.'))) : parseLang(raw);
+                if (loose) {
+                    if (map.size) looseRows.set(p, map);
+                } else {
+                    langs.set(m[1], { path: p, map, raw });
+                    // 标记行之前（或没有标记行的整个文件）是包作者自己的键：不会被当成旧键删除
+                    for (const k of parseLang(at >= 0 ? raw.slice(0, at) : raw).keys()) authorKeys.add(k);
+                }
+                for (const k of (loose ? map : previous).keys()) prevKeys.add(k);
                 for (const [k, v] of map) {
                     knownKeys.add(k);
                     if (!keyLangs.has(k)) keyLangs.set(k, new Set());
@@ -1188,17 +1199,32 @@
         const unpairedBpsWithText = new Set();
         for (const k of ctx.entries.keys()) for (const pk of keyPacks(k)) if (pk.type === 'BP' && !pairOf.has(pk.root)) unpairedBpsWithText.add(pk);
 
+        // #296: a lone BP can be given the previous export's texts. An exact
+        // match claims the old key without adding a new entry, but a script
+        // still needs the corresponding RP even when every key was reused.
+        const reusedScripts = new Set();
+        if (single) for (const k of ctx.claimed) {
+            if (!k.startsWith('script.') || !prevKeys.has(k) || authorKeys.has(k)) continue;
+            if ([...(ctx.keyFiles.get(k) || [])].some(f => scriptInfos.has(f) && pending.has(f))) reusedScripts.add(k);
+        }
+        if (reusedScripts.size) unpairedBpsWithText.add(packs[0]);
+
         let rps = packs.filter(p => p.type === 'RP');
         let createdRP = null;
         const createdRPs = [];
         let restructured = false;
-        for (const bpNeedingRp of (ctx.entries.size > 0 ? [...unpairedBpsWithText] : [])) {
+        for (const bpNeedingRp of unpairedBpsWithText) {
             const bps = [bpNeedingRp];
             // 包在压缩包根目录（单个 .mcpack）→ 挪进子文件夹，才能和新资源包一起打成 .mcaddon
             const rootPack = packs.find(p => p.root === '');
             if (rootPack) {
                 const newRoot = `${NS.sanitizeKeyPart(opt.baseName)}_BP`;
-                for (const f of fs.list()) fs.move(f, `${newRoot}/${f}`);
+                // An exported translation folder without a manifest must stay
+                // beside the BP. Only recognize its marked language files.
+                const keep = new Set();
+                for (const [f, rows] of looseRows) if ([...rows.keys()].some(k => reusedScripts.has(k))) keep.add(f);
+                if (keep.size) keep.add(looseRoot + 'texts/languages.json');
+                for (const f of fs.list()) if (!keep.has(f)) fs.move(f, `${newRoot}/${f}`);
                 for (const rec of ctx.structureRecords || []) rec.file = `${newRoot}/${rec.file}`;
                 for (const [k, v] of [...pending]) { pending.delete(k); pending.set(`${newRoot}/${k}`, v); }
                 if (ctx.packEntries.has('')) { ctx.packEntries.set(newRoot, ctx.packEntries.get('')); ctx.packEntries.delete(''); }
@@ -1234,7 +1260,7 @@
                 if (!packLangs.has(rpRoot) || !packLangs.get(rpRoot).size) {
                     const lm = new Map();
                     for (const f of fs.list()) {
-                        const m = f.startsWith(rpRoot + '/texts/') && /\/([A-Za-z]{2}_[A-Za-z]{2})\.lang$/.exec(f);
+                        const m = f.startsWith(rpRoot + '/texts/') && /\/([A-Za-z]{2,3}_[A-Za-z]{2,4})\.lang$/.exec(f);
                         if (m) { const raw = await fs.readText(f); lm.set(m[1], { path: f, map: parseLang(raw), raw }); }
                     }
                     packLangs.set(rpRoot, lm);
@@ -1267,6 +1293,15 @@
             createdRP = { root: rpRoot, type: 'RP', manifestPath: `${rpRoot}/manifest.json`, manifest };
             packs.push(createdRP);
             if (!packLangs.has(rpRoot)) packLangs.set(rpRoot, new Map());
+            if (reusedScripts.size) for (const [lang, table] of packLangs.get(bpNeedingRp.root)) {
+                const target = packLangs.get(rpRoot), prior = target.get(lang);
+                const rows = [...table.map].filter(([k]) => reusedScripts.has(k) && !prior?.map.has(k));
+                if (!rows.length) continue;
+                const path = `${rpRoot}/texts/${lang}.lang`;
+                const raw = (prior?.raw || '') + `\n${MARK} 恢复脚本译文\n` + rows.map(([k, v]) => k + '=' + v).join('\n') + '\n';
+                target.set(lang, { raw, path, map: parseLang(raw) });
+                pending.set(path, raw);
+            }
             ctx.setPackEntry(rpRoot, 'pack.name', `${realBpName} - Texts`);
             ctx.setPackEntry(rpRoot, 'pack.description', `Translations for ${realBpName}`);
             // 行为包依赖新资源包，保证一起启用
