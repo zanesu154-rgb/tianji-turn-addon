@@ -352,6 +352,78 @@
         return typeof to === 'string' && !!to.trim() && !/\r/.test(to) && codes(to) === codes(from);
     };
 
+    // #305: a sibling module can own both the RawMessage writer and
+    // the reader for the same first-line identifier. Only restore lore
+    // for code that consumes this metadata, never for arbitrary displays.
+    NS.linkedLoreReads = function (file, infos) {
+        const ast = infos.get(file)?.ast;
+        if (!ast) return;
+        const first = n => n?.type === 'MemberExpression' && n.computed && n.property.value === 0;
+        const calls = (n, name) => n?.type === 'CallExpression' && propName(n.callee) === name;
+        const prefixes = new Set();
+        for (const imp of ast.body) {
+            if (imp.type !== 'ImportDeclaration' || !/^\.\/[\w.-]+\.m?js$/.test(imp.source.value)) continue;
+            const names = new Set(imp.specifiers.map(s=>s.imported?.name).filter(Boolean));
+            if (names.size < 2) continue;
+            const other = infos.get(file.slice(0,file.lastIndexOf('/')+1) + imp.source.value.slice(2))?.ast;
+            const written = new Set(), read = new Set();
+            for (const stmt of other?.body || []) {
+                const fn = stmt.declaration;
+                if (stmt.type !== 'ExportNamedDeclaration' || fn?.type !== 'FunctionDeclaration' || !names.has(fn.id.name)) continue;
+                const arrays = new Set();
+                const matches = [];
+                walk(fn.body, n => {
+                    if (n.type === 'VariableDeclarator' && n.id.name &&
+                        calls(n.init?.type === 'ChainExpression' ? n.init.expression : n.init,'getLore')) arrays.add(n.id.name);
+                    if (calls(n,'replace') && first(n.callee.object) && isStr(n.arguments[0]) && n.arguments[1]?.value === '') {
+                        matches.push([n.callee.object.object.name,n.arguments[0].value]);
+                    }
+                    if (!calls(n,'setLore')) return;
+                    const row = n.arguments[0]?.elements?.[0];
+                    if (row?.type === 'TemplateLiteral' && row.expressions.length === 1 && !row.quasis[1].value.cooked) {
+                        written.add(row.quasis[0].value.cooked);
+                    }
+                });
+                for (const [name,s] of matches) if (arrays.has(name)) read.add(s);
+            }
+            for (const s of written) if (s && read.has(s)) prefixes.add(s);
+        }
+        if (!prefixes.size) return;
+        const reads = new Set(), locals = [];
+        walk(ast, n => {
+            if (!calls(n,'getLore') || n.arguments.length) return;
+            const row = n.parent;
+            if (row.type === 'AssignmentExpression' && row.operator === '=' && row.right === n) locals.push(row);
+            if (!first(row) || row.object !== n) return;
+            const call = row.parent.parent;
+            if (!isStr(call?.arguments?.[0])) return;
+            const prefix = call.arguments[0].value;
+            if (!(calls(call,'replace') && prefixes.has(prefix) && call.arguments[1]?.value === '') &&
+                !(calls(call,'includes') && [...prefixes].some(s => s.trimEnd() === prefix))) return;
+            reads.add(n);
+            const guard = call.parent.type === 'BinaryExpression' ? call.parent.parent : call.parent;
+            if (guard.type !== 'LogicalExpression') return;
+            const test = guard.left, prior = test.left?.object;
+            if (test.type === 'BinaryExpression' && first(test.left) && test.right.name === 'undefined' &&
+                calls(prior,'getLore') && n.callee.object.name && prior.callee.object.name === n.callee.object.name) reads.add(prior);
+        });
+        if (!reads.size) return;
+        // The same module can also test a stored identifier via a temporary
+        // array. Require the local try/catch read and a first-line ID check.
+        for (const a of locals) {
+            const attempt = a.parent.parent?.parent, block = attempt?.parent;
+            if (!a.left.name || attempt?.type !== 'TryStatement' || block?.type !== 'BlockStatement') continue;
+            const i = block.body.indexOf(attempt), local = block.body[i-1]?.declarations?.[0];
+            const id = block.body[i+1]?.declarations?.[0], test = block.body[i+2]?.test;
+            if (local?.id.name !== a.left.name || local.init || !calls(id?.init,'getDynamicProperty') || !/Id$/i.test(id.id.name)) continue;
+            const check = test?.right;
+            if (test?.operator === '&&' && first(test.left?.left) && test.left.left.object.name === a.left.name &&
+                test.left.right?.name === 'undefined' && calls(check,'includes') && first(check.callee.object) &&
+                check.callee.object.object.name === a.left.name && check.arguments[0]?.name === id.id.name) reads.add(a.right);
+        }
+        return reads;
+    };
+
     function bakedLoreHelper(rt) {
         return `const ${rt}_lore = lines => !Array.isArray(lines) ? lines : lines.map(line => {
   if (typeof line !== "string") return line;
@@ -4017,13 +4089,16 @@
                 }
                 // 读回 lore（脚本按英文原文判断哪几行是自己加的，再整体重写）：lore 已经写成翻译键，
                 // getLore() 读到的不再是原文 → 改成按 getRawLore() 还原成原文，否则每次都会再追加一遍
-                if (name === 'getLore' && opts.rawLore && injectRuntime && !n.arguments.length && n.callee.type === 'MemberExpression' && !inDebug(n) && /\.setLore\b/.test(source)) {
+                if (name === 'getLore' && opts.rawLore && injectRuntime && !n.arguments.length && n.callee.type === 'MemberExpression' &&
+                    !inDebug(n) && (/\.setLore\b/.test(source) || opts.linkedLoreReads?.has(n))) {
                     const obj = n.callee.object;
                     const opt = !!(n.optional || n.callee.optional);   // x.getLore?.() / x?.getLore()：对象不存在时返回 undefined
                     const call = () => `${RT}.GL(${renderOrig(obj)}${opt ? ', 1' : ''})`;
                     // b.setLore(a.getLore())：复制 lore → 还原成原文后再按显示文字换成键
                     usesRuntime = true;
-                    usesGL = true;
+                    // A linked reader uses the writer's registered source
+                    // patterns. Don't register unrelated messages in this file.
+                    if (!opts.linkedLoreReads?.has(n)) usesGL = true;
                     overrides.set(n, overrides.has(n) ? () => `${RT}.MA(${call()})` : call);
                     return;
                 }
