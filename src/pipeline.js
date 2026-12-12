@@ -828,6 +828,7 @@
                 const content = await fs.readText(p);
                 const r = NS.processScript(content, p, ctx, {
                     info: scriptInfos.get(p), formSinksEnabled: usesServerUi, collidingMethods,
+                    barUtil: rel === 'scripts/main.js' ? scriptInfos.get(p.replace(/main\.js$/, 'util.js'))?.ast : null,
                     masteryGuide: rel === 'scripts/core/masteryProfiles.js'
                         ? scriptInfos.get(p.replace(/masteryProfiles\.js$/, 'masteryGuide.js'))?.ast : null,
                     btaDailySite: dailySites.get(p), btaDailyDictionary: dailyDictionaries.has(p),

@@ -4,10 +4,11 @@ Grouped by date; each day shows the last version of that day (the current versio
 
 [简体中文](CHANGELOG.md)
 
-## 2026.12.13-154 (2026-12-13)
+## 2026.12.13-155 (2026-12-13)
 
 ### Fixed
 
+- Reuse existing translations for lock states and event names on the Brainrot Heist action bar, preserving balances, rates, slot counts, event timers and colors (#217).
 - Keep independent collection names in Brainrot Heist across repeated imports. Missing translations fall back to the matching entity name or source without shifting later entries (#290).
 - Fill missing localized names, descriptions and language declarations for behavior packs and world templates that already reference translation keys. Preserve the manifest, existing translations and content keys (#193).
 - Keep historical action bar, menu and HUD translations separate from generated item and entity names in Jujutsu. Preserve original aliases and fall back only for the missing entry (#287).
