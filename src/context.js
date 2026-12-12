@@ -322,7 +322,11 @@
             let key;
             // 脚本里的文字正好是某个物品 / 方块 / 实体的现成名称（音乐唱片名、物品名）：直接用那个名称键，不另建一条
             const npcName = kind === 'dialogue' && /\.npc_name$/.test(base);
-            if ((/^(script|item|block|entity|ui)$/.test(kind) || npcName) && !this.entries.has(base)) {
+            // A reused series head counts as occupied too. Otherwise subsequent names
+            // in this indexed pack can switch to an entity key and offset the remaining rows.
+            const indexed = this.indexedTables;
+            const reusedHead = indexed?.scripts.has(file) && this.claimed.has(base);
+            if ((/^(script|item|block|entity|ui)$/.test(kind) || npcName) && !this.entries.has(base) && !reusedHead) {
                 if (!this._nameIdx) {
                     this._nameIdx = new Map();
                     for (const [k, ev] of this.existingValues) {
@@ -408,6 +412,30 @@
                 }
             }
             const seriesI = this._seriesIdx.get(base) || [];
+            // #222: a filtered table leaves intentional gaps. Walk the full array for
+            // translation-only history. With the source present, follow exact matches
+            // even if a row was inserted, never borrow another row's translation.
+            if (indexed?.files.has(file)) {
+                const value = NS.toLangValue(text);
+                const free = k => !this.entries.has(k) && !this.referenced.has(k) && !this.claimed.has(k) &&
+                    (!this.used.has(k) || (this.prevKeys.has(k) && !indexed.authorKeys.has(k) &&
+                        indexed.sources.every(m => !m.has(k) || m.get(k) === value)));
+                key = this._valIdx.get(value)?.find(k => this._seriesPos.get(base)?.has(k) && free(k) &&
+                    indexed.sources.some(m => m.get(k) === value));
+                if (!key) {
+                    let i = indexed.next.get(base) || 0;
+                    do {
+                        key = i ? base + '_' + i : base;
+                        i++;
+                    } while (!free(key));
+                    indexed.next.set(base, i);
+                }
+                this.used.add(key);
+                if (this.prevKeys.has(key)) this.claimed.add(key);
+                this.entries.set(key, { value: text, file, kind });
+                if (scope) this.dedupe.set(scope + '\u0000' + text, key);
+                return key;
+            }
             if (seriesI.length > 1 || (seriesI.length === 1 && this.keyLangs.size)) {
                 const reserved = this.btaPinnedScriptKeys;
                 const owner = (base === 'script.i18n.str' || base === 'script.lang.str') && reserved &&
@@ -416,7 +444,8 @@
                 const free = (k) => !reserved?.has(k) && !this.claimed.has(k) && !this.entries.has(k) && !this.referenced.has(k);
                 const pos = this._seriesPos.get(base);
                 let hit = owner ? owner[0] : null, hitI = owner ? -1 : Infinity;
-                const exact = this._valIdx.get(text) || [];
+                const exact = this._valIdx.get(text) ||
+                    (indexed?.scripts.has(file) && text.includes('\n') && this._valIdx.get(NS.toLangValue(text))) || [];
                 const equivalent = numbered ? this._valIdx.get(numberedValue(text, numbered)) || [] : [];
                 for (const k of exact.concat(equivalent)) {
                     if (!free(k)) continue;

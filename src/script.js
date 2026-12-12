@@ -5249,6 +5249,53 @@ const ${RT}_wantedUp = (p, level, reason) => {
     }
     NS.upgradeRuntime = upgradeRuntime;
     NS.collectScriptInfo = collectScriptInfo;
+
+    // #222: paired source rows and parallel arrays indexed by the author's language switch.
+    // Require the entry point, consumer and all pure data modules. A lang_*.js name alone is not evidence.
+    NS.indexedLanguageFiles = function (entry, infos) {
+        const body = infos.get(entry)?.ast?.body;
+        if (!body || !body.some(n => n.type === 'ImportDeclaration' && n.source.value === './lang_xk.js')) return [];
+        const fn = name => body.find(n => n.type === 'FunctionDeclaration' && n.id?.name === name);
+        const binding = name => body.flatMap(n => n.declarations || []).find(d => d.id.name === name)?.init;
+        const contains = (node, test) => {
+            let found = false;
+            if (node) walk(node, n => { if (test(n)) found = true; });
+            return found;
+        };
+        const calls = (node, name) => contains(node, n => n.type === 'CallExpression' && n.callee.name === name);
+        const tr = fn('tr'), build = fn('buildXl');
+        if (!calls(tr, 'xl') || !calls(tr, 'buildEnRx') || !calls(fn('xl'), 'buildXl') ||
+            !contains(binding('buildEnRx'), n => n.type === 'MemberExpression' && n.object.name === 'EN' && propName(n) === 'map')) return [];
+        const indexed = (name, key) => contains(build, n => n.type === 'MemberExpression' && n.computed &&
+            n.object.name === name && n.property.name === key);
+        if (!indexed('XL', 'code') || !indexed('XK', 'i') || !indexed('tbl', 'i')) return [];
+        const languages = ['ES', 'TW', 'JA', 'PT'], xl = binding('XL');
+        if (xl?.type !== 'ObjectExpression' || xl.properties.length !== languages.length ||
+            !languages.every(id => xl.properties.some(p => !p.computed && p.key?.name === id.toLowerCase() && p.value?.name === id))) return [];
+        const files = [];
+        let length;
+        for (const id of ['EN', 'XK', ...languages]) {
+            const name = 'lang_' + id.toLowerCase() + '.js';
+            const imp = body.find(n => n.type === 'ImportDeclaration' && n.source.value === './' + name);
+            const spec = imp?.specifiers[0];
+            if (spec?.imported?.name !== id || spec.local.name !== id || imp.specifiers.length !== 1) return [];
+            const file = entry.slice(0, entry.lastIndexOf('/') + 1) + name;
+            const data = infos.get(file)?.ast?.body;
+            if (data?.length !== 1 || data[0].type !== 'ExportNamedDeclaration') return [];
+            const decl = data[0].declaration;
+            if (decl?.kind !== 'const' || decl.declarations.length !== 1 || decl.declarations[0].id.name !== id) return [];
+            const rows = decl.declarations[0].init?.elements;
+            if (!rows?.length) return [];
+            if (id === 'EN') {
+                if (!rows.every(r => r?.elements?.length === 2 && r.elements.every(isStr))) return [];
+            } else {
+                length ??= rows.length;
+                if (rows.length !== length || !rows.every(isStr)) return [];
+            }
+            files.push(file);
+        }
+        return files;
+    };
     NS.btaDailySite = btaDailySite;
     NS.btaHiredSite = btaHiredSite;
     NS.btaWalletSite = btaWalletSite;
