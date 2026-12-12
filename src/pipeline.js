@@ -303,6 +303,13 @@
         const single = !opt.newRpRoot && packs.length === 1 && packs[0].type === 'BP' && !packs[0].root;
         const looseRoot = single && `${NS.sanitizeKeyPart(opt.baseName)}_texts_RP/`;
         const looseRows = new Map();
+        const remember = (k, v, lang) => {
+            knownKeys.add(k);
+            if (!keyLangs.has(k)) keyLangs.set(k, new Set());
+            keyLangs.get(k).add(lang);
+            if (!existingValues.has(k)) existingValues.set(k, new Set());
+            existingValues.get(k).add(v);
+        };
         // 资源包的 lang 优先：游戏显示文字只读资源包的；行为包里的 lang（作者放错位置）只在资源包没有时参考
         for (const pk of [...packs].sort((a, b) => (a.type === 'RP' ? 0 : 1) - (b.type === 'RP' ? 0 : 1))) {
             const langs = new Map();
@@ -324,13 +331,7 @@
                     for (const k of parseLang(at >= 0 ? raw.slice(0, at) : raw).keys()) authorKeys.add(k);
                 }
                 for (const k of (loose ? map : previous).keys()) prevKeys.add(k);
-                for (const [k, v] of map) {
-                    knownKeys.add(k);
-                    if (!keyLangs.has(k)) keyLangs.set(k, new Set());
-                    keyLangs.get(k).add(m[1]);
-                    if (!existingValues.has(k)) existingValues.set(k, new Set());
-                    existingValues.get(k).add(v);
-                }
+                for (const [k, v] of map) remember(k, v, m[1]);
             }
             packLangs.set(pk.root, langs);
         }
@@ -484,18 +485,50 @@
         }
         // #230: the equipment renderer uses ordered tables, including shared
         // gem and material names. A missing translation must not slide the table.
-        const equipmentLore = new Map(), equipmentTables = new Set();
+        const equipmentLore = new Map(), equipmentTables = new Set(), inspections = new Map();
         if (opt.injectRuntime) for (const bp of packs.filter(p => p.type === 'BP')) {
             const folder = (bp.root ? bp.root + '/' : '') + 'scripts/';
             const site = NS.equipmentLoreSite(folder, scriptInfos);
             if (!site) continue;
             equipmentLore.set(folder + 'core/itemData.js', site);
             for (const file of ['core/render.js', 'data/tables.js', 'data/gems.js', 'data/categories.js']) equipmentTables.add(folder + file);
+            const commands = folder + 'systems/commands.js';
+            const names = NS.equipmentNames(scriptInfos.get(folder + 'data/categories.js')?.ast, scriptInfos.get(commands)?.ast);
+            if (names) {
+                inspections.set(commands, names);
+                equipmentTables.add(commands);
+            }
+        }
+        // #301: sibling texts without an RP manifest are normally opened
+        // after processing the scripts. Read just their marked inspection
+        // formats now, before allocating any keys, to preserve moved rows.
+        const inspectionSources = [];
+        if (inspections.size && !opt.newRpRoot && packs.length === 1 &&
+            packs[0].root === NS.sanitizeKeyPart(opt.baseName) + '_BP') {
+            const folder = NS.sanitizeKeyPart(opt.baseName) + '_texts_RP/texts/';
+            const occupied = new Set(knownKeys), previous = new Map();
+            for (const lang of ['en_US', 'zh_CN']) {
+                const file = folder + lang + '.lang';
+                if (!allFiles.includes(file)) continue;
+                const raw = await fs.readText(file), at = raw.indexOf(MARK);
+                for (const k of parseLang(at < 0 ? raw : raw.slice(0, at)).keys()) occupied.add(k);
+                if (at >= 0) previous.set(lang, parseLang(raw.slice(at)));
+            }
+            for (const [lang, map] of previous) {
+                const rows = new Map([...map].filter(([k]) =>
+                    /^script\.commands\.fmt(?:_\d+)?$/.test(k) && !occupied.has(k)));
+                if (lang === 'en_US') inspectionSources.push(rows);
+                for (const [k, v] of rows) {
+                    remember(k, v, lang);
+                    ctx.used.add(k);
+                    prevKeys.add(k);
+                }
+            }
         }
         if (indexedLanguages.size || hudSeries.size || collections.size || equipmentTables.size) ctx.indexedTables = {
             files: indexedLanguages, hudSeries, hudFiles, collections, equipmentTables, next: new Map(), authorKeys,
             sources: Array.from(packLangs.values(), langs => langs.get('en_US')?.map)
-                .concat(looseRows.get(looseRoot + 'texts/en_US.lang')).filter(Boolean),
+                .concat(looseRows.get(looseRoot + 'texts/en_US.lang'), inspectionSources).filter(Boolean),
             scripts: new Set([...scriptInfos.keys()].filter(file => indexedPacks.has(packOf(file)))),
         };
         const validNumberedLine = (value, { style, slots }) => {
@@ -940,7 +973,7 @@
                     btaDutyDictionary: dutyDictionaries.has(p),
                     btaWalletSite: walletSites.get(p), btaWalletDictionary: walletDictionaries.has(p),
                     btaReputationSite: reputationSites.get(p), btaReputationDictionary: reputationDictionaries.has(p), btaReputationBod: reputationBod.has(p),
-                    ...loreOptions.get(pk), equipmentLore: equipmentLore.get(p),
+                    ...loreOptions.get(pk), equipmentLore: equipmentLore.get(p), inspectionNames: inspections.get(p),
                     runtimeKey, injectRuntime: opt.injectRuntime, langFields, paramTexts: paramTexts.get(p), crossDict: crossDicts.get(p), asciiTexts, refSyntax: !!crossDicts.refSyntax, idKeys, uiCompared: ctx.uiCompared, uiPrefixes: ctx.uiPrefixes, uiMarkers: ctx.uiMarkers, achvTitles: ctx.achvTitles, uiDataChannels: ctx.uiDataChannels, colonPrefix, deferTopics: true, bakeOf, localizers, localeBakeOf,
                 });
                 // Keep the normal allocation order for keys also used by other scripts,
