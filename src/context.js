@@ -422,7 +422,9 @@
             // even if a row was inserted, never borrow another row's translation.
             // #290: collection labels and their adjacent descriptions share the
             // same series. Keep their positions even when a label has no translation.
-            if (hudSeries || indexed?.files.has(file) || (base === 'script.config.str' && indexed?.collections?.has(file))) {
+            const equipment = indexed?.equipmentTables?.has(file);
+            if (hudSeries || indexed?.files.has(file) || equipment ||
+                (base === 'script.config.str' && indexed?.collections?.has(file))) {
                 const value = NS.toLangValue(text);
                 const free = k => !this.entries.has(k) && !this.referenced.has(k) && !this.claimed.has(k) &&
                     (!this.used.has(k) || (this.prevKeys.has(k) && !indexed.authorKeys.has(k) &&
@@ -439,7 +441,9 @@
                 }
                 this.used.add(key);
                 if (this.prevKeys.has(key)) this.claimed.add(key);
-                this.entries.set(key, { value: text, file, kind });
+                // #230: keep exact matches in the original fill section, in
+                // the same order as a normal script history claim.
+                if (!equipment || !this.existingValues.get(key)?.has?.(text)) this.entries.set(key, { value: text, file, kind });
                 if (scope) this.dedupe.set(scope + '\u0000' + text, key);
                 return key;
             }
