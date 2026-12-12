@@ -4350,6 +4350,32 @@
                 if (lIdx >= 0) factorySpec.set(name, { lIdx, sIdx });
             });
             for (const [name, cnt] of factoryCount) if (cnt > 1) factorySpec.delete(name);
+            // #176: resolve only a direct literal call to a top-level profile factory.
+            // Never evaluate the template or rewrite the author's upgrade data.
+            const profileArgs = new Map();
+            const dynamicLabel = (el, tpl, stat) => {
+                if (!stat || tpl?.type !== 'TemplateLiteral' || tpl.quasis[0].value.cooked !== '' ||
+                    tpl.expressions[0]?.type !== 'Identifier' || !/^[a-z]+$/.test(stat) ||
+                    !tpl.quasis[1].value.cooked?.startsWith(` ${stat}:`)) return null;
+                const prop = el.parent?.parent;
+                const ret = prop?.parent?.parent;
+                const fn = ret?.parent?.parent;
+                if (el.parent?.type !== 'ArrayExpression' || prop?.type !== 'Property' || propKey(prop) !== 'upgrades' ||
+                    ret?.type !== 'ReturnStatement' || fn?.type !== 'FunctionDeclaration' || fn.parent.type !== 'Program' ||
+                    fn.params.length !== 1 || fn.params[0].type !== 'Identifier' || fn.params[0].name !== tpl.expressions[0].name ||
+                    factoryCount.get(fn.id.name) !== 1) return null;
+                if (!profileArgs.has(fn)) {
+                    const names = new Set();
+                    walk(ast, call => {
+                        if (call.type === 'CallExpression' && call.callee.type === 'Identifier' && call.callee.name === fn.id.name &&
+                            call.arguments.length === 1 && isStr(call.arguments[0]) && !inDebug(call) &&
+                            /^[A-Z][a-z]+(?: [A-Z][a-z]+)*$/.test(call.arguments[0].value)) names.add(call.arguments[0].value);
+                    });
+                    profileArgs.set(fn, names.size === 1 ? [...names][0] : null);
+                }
+                const name = profileArgs.get(fn);
+                return name ? `${name} ${stat}:` : null;
+            };
             const readUpgradeEntry = (el) => {
                 if (!el) return null;
                 if (el.type === 'ObjectExpression') {
@@ -4370,9 +4396,10 @@
                 if (el.type === 'CallExpression' && el.callee.type === 'Identifier' && factorySpec.has(el.callee.name)) {
                     const { lIdx, sIdx } = factorySpec.get(el.callee.name);
                     const lArg = el.arguments[lIdx], sArg = sIdx >= 0 ? el.arguments[sIdx] : null;
-                    const label = isStr(lArg) ? lArg.value : null;
                     const stat = isStr(sArg) ? sArg.value : null;
-                    return label ? { stat, label } : null;
+                    if (isStr(lArg)) return lArg.value ? { stat, label: lArg.value } : null;
+                    const label = dynamicLabel(el, lArg, stat);
+                    return label ? { stat, label, dynamic: true } : null;
                 }
                 return null;
             };
@@ -4395,7 +4422,9 @@
                     if (!topic || topic.length < 2 || topic.length > 64 || !looksLikeText(topic, 'loose') || isCodeNoise(topic)) continue;
                     if (opts.deferTopics) {
                         if (!injectRuntime) continue;
-                        if (!ctx.isKey(topic) && !exact.some(([x]) => x === topic) && !deferredTopics.includes(topic)) deferredTopics.push(topic);
+                        if (!ctx.isKey(topic) && !exact.some(([x]) => x === topic) && !deferredTopics.includes(topic)) {
+                            deferredTopics.push(entry.dynamic ? [topic, keyBase('topic')] : topic);
+                        }
                     } else {
                         forceText(topic);
                     }
