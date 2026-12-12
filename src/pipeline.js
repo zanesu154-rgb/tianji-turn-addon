@@ -482,9 +482,20 @@
             if (names) collections.set(config, { names, source: tables.get('en_US')?.map,
                 targets: opt.targetLangs.map(l => tables.get(l)?.map).filter(Boolean) });
         }
-        if (indexedLanguages.size || hudSeries.size || collections.size) ctx.indexedTables = {
-            files: indexedLanguages, hudSeries, hudFiles, collections, next: new Map(), authorKeys,
-            sources: [...packLangs.values()].map(langs => langs.get('en_US')?.map).filter(Boolean),
+        // #230: the equipment renderer uses ordered tables, including shared
+        // gem and material names. A missing translation must not slide the table.
+        const equipmentLore = new Map(), equipmentTables = new Set();
+        if (opt.injectRuntime) for (const bp of packs.filter(p => p.type === 'BP')) {
+            const folder = (bp.root ? bp.root + '/' : '') + 'scripts/';
+            const site = NS.equipmentLoreSite(folder, scriptInfos);
+            if (!site) continue;
+            equipmentLore.set(folder + 'core/itemData.js', site);
+            for (const file of ['core/render.js', 'data/tables.js', 'data/gems.js', 'data/categories.js']) equipmentTables.add(folder + file);
+        }
+        if (indexedLanguages.size || hudSeries.size || collections.size || equipmentTables.size) ctx.indexedTables = {
+            files: indexedLanguages, hudSeries, hudFiles, collections, equipmentTables, next: new Map(), authorKeys,
+            sources: Array.from(packLangs.values(), langs => langs.get('en_US')?.map)
+                .concat(looseRows.get(looseRoot + 'texts/en_US.lang')).filter(Boolean),
             scripts: new Set([...scriptInfos.keys()].filter(file => indexedPacks.has(packOf(file)))),
         };
         const validNumberedLine = (value, { style, slots }) => {
@@ -798,14 +809,31 @@
         let bakeOf = null;
         if (opt.bakeZh) {
             const userLang = opt.bakeLang instanceof Map ? opt.bakeLang : (opt.bakeLang ? new Map(Object.entries(opt.bakeLang)) : null);
+            // #230: the companion RP is created after script generation. Make
+            // its marked Chinese rows available to the plain-text writer too.
+            const base = NS.sanitizeKeyPart(opt.baseName);
+            const path = base + '_texts_RP/texts/zh_CN.lang';
+            let returned = equipmentLore.size ? looseRows.get(path) : null;
+            if (equipmentLore.size && !opt.newRpRoot && packs.length === 1 && packs[0].type === 'BP' &&
+                packs[0].root === base + '_BP' && allFiles.includes(path)) {
+                const raw = await fs.readText(path), marker = raw.indexOf(MARK);
+                if (marker >= 0) returned = parseLang(raw.slice(marker));
+            }
             const unesc = (v) => String(v).replace(/\\n/g, '\n');
-            bakeOf = (k) => {
+            const equipmentKey = k => equipmentTables.size && [...(ctx.keyFiles.get(k) || [])].some(file => equipmentTables.has(file));
+            const lookup = (k) => {
                 if (userLang && userLang.has(k)) return unesc(userLang.get(k));
                 for (const langs of packLangs.values()) { const e = langs.get('zh_CN'); if (e && e.map.has(k)) return unesc(e.map.get(k)); }
+                if (returned?.has(k) && !authorKeys.has(k) && equipmentKey(k)) return unesc(returned.get(k));
                 const t = ctx.translations.get(k);
                 if (t && t.has('zh_CN')) return t.get('zh_CN');
                 const V = NS.VANILLA;
                 return V && V.zh && V.zh[k] != null ? V.zh[k] : undefined;
+            };
+            bakeOf = k => {
+                const value = lookup(k);
+                if (typeof value === 'string' && (!value.trim() || /[\r\n]/.test(value)) && equipmentKey(k)) return undefined;
+                return value;
             };
             log(`[脚本] 名字标签等只认纯文字的位置按简体中文固定写入${userLang ? `（使用上传的译文 ${userLang.size} 条）` : ''}`, 'warn');
         }
@@ -912,7 +940,7 @@
                     btaDutyDictionary: dutyDictionaries.has(p),
                     btaWalletSite: walletSites.get(p), btaWalletDictionary: walletDictionaries.has(p),
                     btaReputationSite: reputationSites.get(p), btaReputationDictionary: reputationDictionaries.has(p), btaReputationBod: reputationBod.has(p),
-                    ...loreOptions.get(pk),
+                    ...loreOptions.get(pk), equipmentLore: equipmentLore.get(p),
                     runtimeKey, injectRuntime: opt.injectRuntime, langFields, paramTexts: paramTexts.get(p), crossDict: crossDicts.get(p), asciiTexts, refSyntax: !!crossDicts.refSyntax, idKeys, uiCompared: ctx.uiCompared, uiPrefixes: ctx.uiPrefixes, uiMarkers: ctx.uiMarkers, achvTitles: ctx.achvTitles, uiDataChannels: ctx.uiDataChannels, colonPrefix, deferTopics: true, bakeOf, localizers, localeBakeOf,
                 });
                 // Keep the normal allocation order for keys also used by other scripts,

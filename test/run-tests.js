@@ -3238,6 +3238,7 @@ export function show(player, item) {
     require('./issue-231')(NS, check);
     await require('./issue-296')(NS, MemFS, check);
     await require('./issue-298')(NS, MemFS, check);
+    await require('./issue-230')(NS, MemFS, check);
     const concatCheck = '#188 队伍按钮拼接保留括号、颜色、译文和运行时参数';
     try {
         require('./concat-regressions.js').checkTeamButtonConcat();

@@ -139,6 +139,46 @@
         return propName(c);
     }
 
+    // #230: only the rows returned by buildLore are display text. The codec
+    // appends an opaque data line which must never reach the text matcher.
+    NS.equipmentLoreSite = function (folder, infos) {
+        const ast = infos.get(folder + 'core/itemData.js')?.ast;
+        if (!ast) return null;
+        const imported = (from, name) => ast.body.some(n => n.type === 'ImportDeclaration' && n.source.value === from &&
+            n.specifiers.some(s => s.imported?.name === name && s.local.name === name));
+        const exported = (file, name) => infos.get(folder + file)?.ast?.body
+            .find(n => n.type === 'ExportNamedDeclaration' && n.declaration?.id?.name === name)?.declaration;
+        const stamp = exported('core/itemData.js', 'stampItem');
+        if (!stamp?.body || !imported('./render.js', 'buildLore') || !exported('core/render.js', 'buildLore') ||
+            !imported('../lib/codec.js', 'attachPayload') || !exported('lib/codec.js', 'attachPayload')) return null;
+        const tables = infos.get(folder + 'data/tables.js')?.ast?.body;
+        if (!['RARITIES', 'QUALITIES', 'STAT_DEFS', 'EFFECT_DEFS'].every(name => tables?.some(n =>
+            n.type === 'ExportNamedDeclaration' && n.declaration?.declarations?.some(d =>
+                d.id.name === name && d.init?.type === 'ArrayExpression')))) return null;
+        const inputs = [];
+        walk(stamp.body, call => {
+            if (call.type !== 'CallExpression' || propName(call.callee) !== 'setLore' ||
+                call.callee.object.name !== 'itemStack') return;
+            const payload = call.arguments[0], rows = payload?.arguments?.[0];
+            if (payload?.type === 'CallExpression' && payload.callee.name === 'attachPayload' &&
+                rows?.type === 'CallExpression' && rows.callee.name === 'buildLore') inputs.push(rows);
+        });
+        return inputs.length === 1 ? inputs[0] : null;
+    };
+
+    function bakedLoreHelper(rt) {
+        return `const ${rt}_lore = lines => !Array.isArray(lines) ? lines : lines.map(line => {
+  if (typeof line !== "string") return line;
+  // Fuzzy matching may recognize a label while dropping its icon and colors.
+  const prefix = /^(?:§.|[\\s\\p{S}])*/u.exec(line)[0];
+  const text = line.slice(prefix.length);
+  if (!text) return line;
+  const whole = ${rt}.B(line);
+  const value = whole.startsWith(prefix) ? whole : prefix + ${rt}.B(text);
+  return value.length <= 50 && value.slice(prefix.length).trim() && !/[\\r\\n]/.test(value) ? value : line;
+});\n`;
+    }
+
     // A nullish global hook can forward its original arguments to a direct
     // ScreenDisplay fallback. Translate forwarded options only inside it.
     function forwardedTitleOptions(call) {
@@ -3308,7 +3348,7 @@
         // ---- 把 ID 拼成英文名的函数：(id) => id.split(":").pop().split("_").map(首字母大写).join(" ") ----
         // 文字在运行时才生成，没有可提取的原文；给返回值套上 H(id, 文字)，运行时按 ID 记下对应的翻译键
         // （原版用游戏自带键，包里自定义的物品 / 方块 / 实体用 item.<id>.name 等），之后显示时就能翻译
-        let humanizers = 0, bakeSites = 0, localizerSites = 0;
+        let humanizers = 0, bakeSites = 0, localizerSites = 0, bakedLore = false;
         const humanizerNames = new Set();
         walk(ast, (n) => {
             if (!/Function/.test(n.type) || !n.params.length || n.params[0].type !== 'Identifier') return;
@@ -3759,7 +3799,11 @@
                 if (name === 'setLore' && !opts.rawLore && opts.bakeOf && injectRuntime && n.callee.type === 'MemberExpression' && n.arguments[0] && !inDebug(n)) {
                     const a = n.arguments[0];
                     if (!(a.type === 'ArrayExpression' && a.elements.every(e => isStr(e)) && !a.elements.length)) {
-                        overrides.set(a, () => `${RT}.BA(${renderOrig(a)})`);
+                        const rows = opts.equipmentLore;
+                        if (rows && a.arguments?.[0] === rows) {
+                            bakedLore = true;
+                            overrides.set(rows, () => `${RT}_lore(${renderOrig(rows)})`);
+                        } else overrides.set(a, () => `${RT}.BA(${renderOrig(a)})`);
                         usesRuntime = true;
                         bakeSites++;
                     }
@@ -5244,6 +5288,7 @@
             body = body.slice(nl + 1);
         }
         if (brandAdapter) body = brandAdapter + body;
+        if (bakedLore) body = bakedLoreHelper(RT) + body;
         const playerAlias = `${RT}_ChatPlayer`;
         const chatImport = (usesChatHelper || dailySite || reputationSite || hiredSite) ? `import { Player as ${playerAlias} } from "@minecraft/server";\n` : '';
         const chatAdapter = usesChatHelper ? `const ${chatHelper} = (player, message, prefix) => {

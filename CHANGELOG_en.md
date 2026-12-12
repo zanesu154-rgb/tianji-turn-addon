@@ -4,10 +4,11 @@ Grouped by date; each day shows the last version of that day (the current versio
 
 [简体中文](CHANGELOG.md)
 
-## 2026.12.13-159 (2026-12-13)
+## 2026.12.13-160 (2026-12-13)
 
 ### Fixed
 
+- Keep icons, colors and translations in Random Quality equipment lore when baking Simplified Chinese. Missing labels fall back independently and the encoded equipment data stays intact (#230).
 - Returning the original behavior pack with its complete generated translation pack now restores sibling folders and the dependency using the existing resource pack UUID and version (#298).
 - A single behavior pack now gets a companion resource pack with its previous script translations even when all keys are reused. Matching exported language folders without a manifest also participate in source matching (#296).
 - Extract the colored On label in Ultimate Vein Miner settings confirmations while keeping the existing Off and trigger mode translations (#231).
