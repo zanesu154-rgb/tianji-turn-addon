@@ -3225,6 +3225,7 @@ export function show(player, item) {
             JSON.stringify({ uiSplits }));
         delete globalThis[key];
     }
+    require('./issue-189')(NS, check);
     await require('./issue-195')(NS, MemFS, check);
     const concatCheck = '#188 队伍按钮拼接保留括号、颜色、译文和运行时参数';
     try {
