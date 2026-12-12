@@ -4,10 +4,11 @@ Grouped by date; each day shows the last version of that day (the current versio
 
 [简体中文](CHANGELOG.md)
 
-## 2026.12.13-152 (2026-12-13)
+## 2026.12.13-153 (2026-12-13)
 
 ### Fixed
 
+- Fill missing localized names, descriptions and language declarations for behavior packs and world templates that already reference translation keys. Preserve the manifest, existing translations and content keys (#193).
 - Keep historical action bar, menu and HUD translations separate from generated item and entity names in Jujutsu. Preserve original aliases and fall back only for the missing entry (#287).
 - Translate skill names, costs and roulette labels in the Jujutsu HUD. Reuse existing translations and center the roulette name for each locale within the original 36-byte UTF-8 field (#173).
 - Keep indexed author language tables and their switching logic intact, export only rows also used by other scripts, and retain previous translations (#222).
