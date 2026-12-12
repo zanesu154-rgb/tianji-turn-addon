@@ -829,6 +829,9 @@
                 const r = NS.processScript(content, p, ctx, {
                     info: scriptInfos.get(p), formSinksEnabled: usesServerUi, collidingMethods,
                     barUtil: rel === 'scripts/main.js' ? scriptInfos.get(p.replace(/main\.js$/, 'util.js'))?.ast : null,
+                    prefixChat: opt.injectRuntime && !collidingMethods.has('sendMessage') &&
+                        /^scripts\/(main|belt|carry)\.js$/.test(rel) &&
+                        NS.coloredChatPrefix(scriptInfos.get(p.replace(/[^/]+$/, 'util.js'))?.ast),
                     masteryGuide: rel === 'scripts/core/masteryProfiles.js'
                         ? scriptInfos.get(p.replace(/masteryProfiles\.js$/, 'masteryGuide.js'))?.ast : null,
                     btaDailySite: dailySites.get(p), btaDailyDictionary: dailyDictionaries.has(p),

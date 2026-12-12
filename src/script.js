@@ -1026,6 +1026,31 @@
     //  运行时（注入到脚本顶部）
     // ---------------------------------------------------------------
 
+    // #216: accept only an exported, constant color prefix with both chat wrappers.
+    function coloredChatPrefix(ast) {
+        if (!ast) return null;
+        const exports = ast.body.filter(n => n.type === 'ExportNamedDeclaration').map(n => n.declaration).filter(Boolean);
+        const constants = exports.filter(n => n.kind === 'const').flatMap(n => n.declarations);
+        const prefix = constants.find(n => n.id.name === 'PREFIX')?.init;
+        const code = constants.find(n => isStr(n.init) && n.init.value === '§')?.id.name;
+        if (!code || prefix?.type !== 'BinaryExpression') return null;
+        const parts = flattenConcat(prefix);
+        if (parts?.length !== 8 || parts.some((p, i) => i % 2 ? !p.lit : (p.prefixNode || p.expr)?.name !== code)) return null;
+        const value = parts.map(p => p.lit || '§').join('');
+        if (!/^§[0-9a-u]\[§[0-9a-u][^§%\r\n\]]+§[0-9a-u]\] §[0-9a-u]$/i.test(value)) return null;
+        const args = [];
+        for (const name of ['say', 'tell']) {
+            const fn = exports.find(n => n.type === 'FunctionDeclaration' && n.id.name === name);
+            const send = fn?.body.body[0]?.block?.body[0]?.expression;
+            if (send?.type !== 'CallExpression' || propName(send.callee) !== 'sendMessage' ||
+                send.callee.object.name !== (name === 'say' ? 'world' : fn.params[0]?.name) ||
+                send.arguments.length !== 1 || send.arguments[0].type !== 'Identifier' ||
+                fn.params.at(-1)?.name !== send.arguments[0].name) return null;
+            args.push(send.arguments[0]);
+        }
+        return { prefix, value, args };
+    }
+
     // #217: the wrapper accepts RawMessage directly. Split only the two
     // independently registered fields, leaving the numeric prefix intact.
     function lockBarSite(ast, util) {
@@ -4336,6 +4361,53 @@
             if (isStr(t.left) && t.right === q) return /[A-Za-z_:.\/]$/.test(t.left.value);
             return false;
         };
+        const brand = injectRuntime && !colliding.has('sendMessage') && /(?:^|\/)scripts\/util\.js$/.test(file) && coloredChatPrefix(ast);
+        let brandAdapter = '';
+        // #294: select name slots by the original expressions, before concatenation
+        // erases the distinction between a player, an item and an event.
+        const prefixChat = injectRuntime && opts.prefixChat && ast.body.some(n => n.type === 'ImportDeclaration' &&
+            n.source.value === './util.js' && n.specifiers.some(s => s.type === 'ImportNamespaceSpecifier' && s.local.name === 'U'));
+        const chatNames = (node, parts, key) => {
+            const send = node.parent;
+            // The free command sends a reply through a second wrapper. Preserve
+            // the name *after* the author's normalization, even for "lock ready".
+            if (send?.type === 'ConditionalExpression' && send.consequent === node && send.parent.callee?.name === 'reply' &&
+                parts.length === 3 && parts[0].lit === 'Freed the base of ' && parts[1].expr?.name === 'name' && parts[2].lit === '.') {
+                let scope = send;
+                while (scope && scope.type !== 'ArrowFunctionExpression') scope = scope.parent;
+                const reply = scope?.body.body?.flatMap(s => s.declarations || []).find(d => d.id.name === 'reply')?.init;
+                if (reply?.type !== 'ArrowFunctionExpression' || reply.body.type !== 'BlockStatement') return;
+                const route = reply.body.body[0];
+                if (reply?.params[0]?.name !== 't' || route?.type !== 'IfStatement' || route.test.name !== 'p') return;
+                const pair = [route.consequent.expression, route.alternate?.expression];
+                if (pair.some((c, i) => c?.type !== 'CallExpression' || propName(c.callee) !== (i ? 'say' : 'tell') ||
+                    c.callee.object.name !== 'U' || src.slice(c.arguments.at(-1)?.start, c.arguments.at(-1)?.end) !== 'U.PREFIX + "§f" + t')) return;
+                for (const c of pair) {
+                    const msg = c.arguments.at(-1);
+                    overrides.set(msg, () => `t?.translate === ${JSON.stringify(key)} ? {rawtext:[${RT}.T(U.PREFIX),{text:"§f"},t]} : ${renderOrig(msg)}`);
+                }
+                overrides.set(node, () => `{translate:${JSON.stringify(key)},with:{rawtext:[{text:String(name)}]}}`);
+                usesRuntime = true;
+                return;
+            }
+            if (send.type !== 'CallExpression' || !['say', 'tell'].includes(propName(send.callee)) ||
+                send.callee.object.name !== 'U' || send.arguments.at(-1) !== node ||
+                propName(parts[0].prefixNode) !== 'PREFIX' || parts[0].prefixNode.object.name !== 'U') return;
+            const player = e => propName(e) === 'name' && e.object.name === 'p';
+            const owner = e => propName(e) === 'n' && e.object.name === 'victim';
+            const slots = parts.filter(p => !('lit' in p));
+            if (!slots.some(({ expr: e }) => player(e) || player(e?.consequent))) return;
+            const arg = p => {
+                const e = p.expr;
+                if (player(e)) return `{text:String(${renderPart(p)})}`;
+                if (e?.type === 'ConditionalExpression' && (player(e.consequent) || owner(e.consequent)) && isStr(e.alternate)) {
+                    return `(${render(e.test)} ? {text:String(${render(e.consequent)})} : ${RT}.T(${render(e.alternate)}))`;
+                }
+                return `${RT}.T(${renderPart(p)})`;
+            };
+            overrides.set(node, () => `{rawtext:[{translate:${JSON.stringify(key)},with:{rawtext:[${slots.map(arg).join(',')}]}}]}`);
+            usesRuntime = true;
+        };
         const isPlusOperand = (n) => n.parent && n.parent.type === 'BinaryExpression' && n.parent.operator === '+';
         walk(ast, (n) => {
             if (handled.has(n)) return;
@@ -4368,7 +4440,41 @@
                 if (!parts || !parts.some(p => 'lit' in p)) return;
                 // 动态部分用 0 代入后整体判断（如 `setblock ${x} 69 -20 stone`）
                 if (looksLikeCommand(parts.map(p => ('lit' in p) ? p.lit : '0').join(''))) return;
+                if (brand && n === brand.prefix) {
+                    const base = keyBase('fmt');
+                    const prev = ctx.existingValues.get(base);
+                    const values = prev instanceof Set ? [...prev] : [prev];
+                    // Keep the original four arguments if a historical template needs them.
+                    let prefixKey;
+                    if (values.some(v => /%[1-4]\$s/.test(v))) {
+                        const i = patterns.length;
+                        registerPattern(parts);
+                        prefixKey = patterns[i]?.[0];
+                    } else {
+                        prefixKey = ctx.alloc(base, brand.value, meta('fmt'));
+                        exact.push([brand.value, prefixKey]);
+                    }
+                    if (!prefixKey) return;
+                    for (const arg of brand.args) overrides.set(arg, () => `${RT}_chat(${arg.name})`);
+                    usesRuntime = true;
+                    // Whole messages can already have the prefix as their first parameter.
+                    // Only split a plain string when the full pattern did not match.
+                    brandAdapter = `const ${RT}_chat = (value) => {
+    const first = value?.rawtext?.[0];
+    const prefix = first?.with?.rawtext?.[0] ?? first;
+    if (prefix?.rawtext?.[0]?.translate === ${JSON.stringify(prefixKey)}) return value;
+    const result = ${RT}.M(value);
+    if (typeof result !== "string" || !result.startsWith(PREFIX) || result === PREFIX) return result;
+    return { rawtext: [${RT}.T(PREFIX), ${RT}.T(result.slice(PREFIX.length))] };
+};\n`;
+                    return;
+                }
+                const before = patterns.length;
                 registerPattern(parts);
+                if (prefixChat && patterns.length === before + 1 && !parts.some(p => p.lit?.includes('\n'))) {
+                    const [key, literals] = patterns[before];
+                    if (literals.length === parts.filter(p => !('lit' in p)).length + 1) chatNames(n, parts, key);
+                }
             }
         });
 
@@ -5129,6 +5235,7 @@
             head = body.slice(0, nl + 1);
             body = body.slice(nl + 1);
         }
+        if (brandAdapter) body = brandAdapter + body;
         const playerAlias = `${RT}_ChatPlayer`;
         const chatImport = (usesChatHelper || dailySite || reputationSite || hiredSite) ? `import { Player as ${playerAlias} } from "@minecraft/server";\n` : '';
         const chatAdapter = usesChatHelper ? `const ${chatHelper} = (player, message, prefix) => {
@@ -5473,6 +5580,7 @@ const ${RT}_wantedUp = (p, level, reason) => {
         return names;
     };
 
+    NS.coloredChatPrefix = coloredChatPrefix;
     NS.btaDailySite = btaDailySite;
     NS.btaHiredSite = btaHiredSite;
     NS.btaWalletSite = btaWalletSite;
