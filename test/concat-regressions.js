@@ -41,4 +41,35 @@ function checkTeamButtonConcat() {
     }
 }
 
-module.exports = { checkTeamButtonConcat };
+// #214: the last operand before the first literal needs its closing parenthesis.
+function checkFormBodyConcat() {
+    const source = [
+        'import { ActionFormData } from "@minecraft/server-ui";',
+        'function details(item, bonus, format) {',
+        '  return new ActionFormData().body(item.color + item.name +',
+        '    (bonus ? " §7| " + bonus.name + " (x" + bonus.rate + ")" : "") +',
+        '    "\\n§6Price: $" + format(item.price) + "\\n§cRefund: $" + format(item.refund));',
+        '}',
+    ].join('\n');
+    const ctx = new NS.ExtractContext({ splitNewlines: false });
+    const { content } = NS.processScript(source, 'BP/scripts/details.js', ctx, { injectRuntime: true });
+    const ast = globalThis.acorn.parse(content, { ecmaVersion: 'latest', sourceType: 'module' });
+    const imp = ast.body.find(n => n.type === 'ImportDeclaration');
+    class ActionFormData { body(message) { return message; } }
+    const details = vm.runInNewContext(content.slice(0, imp.start) + content.slice(imp.end) + '\ndetails',
+        { ActionFormData }, { timeout: 1000 });
+    const item = { color: '§a', name: 'Pear', price: 60, refund: 24 };
+    for (const bonus of [null, { name: 'Gold', rate: 3 }]) {
+        const calls = [];
+        const body = details(item, bonus, n => { calls.push(n); return String(n); });
+        assert.deepEqual(calls, [60, 24]);
+        assert.equal(body.rawtext.length, 1);
+        const part = body.rawtext[0];
+        assert.equal(part.translate, 'script.details.body');
+        assert.equal(ctx.entries.get(part.translate).value, '%1$s\n§6Price: $%2$s\n§cRefund: $%3$s');
+        assert.deepEqual(Array.from(part.with.rawtext, v => v.text),
+            [bonus ? '§aPear §7| Gold (x3)' : '§aPear', '60', '24']);
+    }
+}
+
+module.exports = { checkTeamButtonConcat, checkFormBodyConcat };
