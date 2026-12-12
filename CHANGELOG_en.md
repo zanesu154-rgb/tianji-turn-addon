@@ -4,9 +4,11 @@ Grouped by date; each day shows the last version of that day (the current versio
 
 [简体中文](CHANGELOG.md)
 
-## 2026.12.13-145 (2026-12-13)
+## 2026.12.13-146 (2026-12-13)
 
 ### Fixed
+
+- Extract the Progress Complete heading in Jujutsu Kaisen achievement notifications without changing dynamic categories or fixed-width actionbar data (#174).
 
 - Keep the Compound V power limit notice translated across archive page line wraps and preserve player names even when they match translated terms (#177).
 
