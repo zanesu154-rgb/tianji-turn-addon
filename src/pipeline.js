@@ -424,6 +424,7 @@
                 }
                 scriptInfos.set(p, NS.collectScriptInfo(txt));
                 const info = scriptInfos.get(p);
+                if (info.ast && txt.includes('itemGive')) info.hasItemGive = true;
                 if (info.ast && txt.includes('nameTag')) info.nameSites = NS.manualNameSites(info.ast);
                 // 代码按冒号截取前半段（label.slice(0, label.indexOf(":"))、split(":")[0]）再显示
                 if (/\.indexOf\(\s*["'`]:["'`]\s*\)|\.split\(\s*["'`]:["'`]\s*\)\s*\[\s*0\s*\]/.test(txt)) colonPrefix = true;
@@ -433,6 +434,9 @@
             const msg = `有 ${convertedScripts.size} 个脚本已经转换过（含 i18n 运行时），已原样保留不再处理${upgradedRuntimes ? `（其中 ${upgradedRuntimes} 个的运行时已更新到当前版本）` : ''}。这像是转换后的附加包：想修正提取结果，请用原始附加包重新转换`;
             log(msg, 'warn');
             ctx.warn(msg);
+        }
+        for (const [file, info] of scriptInfos) if (info.hasItemGive) {
+            (info.nameSites ||= []).push(...NS.itemNameSites(info.ast, file, scriptInfos));
         }
         const nameSites = [...scriptInfos.values()].flatMap(info => info.nameSites || []);
         if (nameSites.length) {
@@ -549,7 +553,7 @@
                 }
             }
         }
-        if (indexedLanguages.size || hudSeries.size || collections.size || equipmentTables.size) ctx.indexedTables = {
+        if (indexedLanguages.size || hudSeries.size || collections.size || equipmentTables.size || nameSites.some(s => s.prefix)) ctx.indexedTables = {
             files: indexedLanguages, hudSeries, hudFiles, collections, equipmentTables, next: new Map(), authorKeys,
             sources: Array.from(packLangs.values(), langs => langs.get('en_US')?.map)
                 .concat(looseRows.get(looseRoot + 'texts/en_US.lang'), inspectionSources).filter(Boolean),
@@ -2435,6 +2439,8 @@
                 if (e && ctx.tagStrip.size) raw = raw.replace(/^([^#\s=][^=\r\n]*)=([^\r\n]*)$/gm, (line, k, v) => {
                     const t = ctx.tagStrip.get(k.trim());
                     if (!t || !entries.has(k.trim()) || !v.startsWith(t)) return line;
+                    // #203: keep malformed multi-part values intact on repeated imports.
+                    if (/^[\w.-]+:[\w.-]+\|$/.test(t) && v.slice(t.length).includes('|')) return line;
                     tagN++;
                     return `${k}=${v.slice(t.length)}`;
                 });
@@ -2728,7 +2734,7 @@
                         if (!targets.length) { skipped++; continue; }
                         for (const t of targets) {
                             const site = byRef.get(t);
-                            if (site?.nameSite && !NS.validNameEdit(site.text, norm(tr))) { skipped++; continue; }
+                            if (site?.nameSite && !NS.validNameEdit(site.text, norm(tr), site.nameSite)) { skipped++; continue; }
                             session.setValue(t, site?.nameSite ? norm(tr) : tr);
                             applied++;
                         }
@@ -2819,20 +2825,21 @@
             catch (e) { return { text: src, missed: reps.length, done: [] }; }
             const edits = [];
             const protectedNodes = new Set();
-            if (src.includes('nameTag')) {
-                const sites = NS.manualNameSites(ast, true);
+            if (src.includes('nameTag') || src.includes('itemGive')) {
+                const sites = src.includes('nameTag') ? NS.manualNameSites(ast, true) : [];
+                if (src.includes('itemGive')) sites.push(...NS.itemNameSites(ast));
                 for (const site of sites) protectedNodes.add(site.node);
                 for (const r of reps) {
-                    if (!r.nameSite || !NS.validNameEdit(r.from, r.to)) continue;
+                    if (!r.nameSite || !NS.validNameEdit(r.from, r.to, r.nameSite)) continue;
                     const matches = sites.filter(s => s.id === r.nameSite && s.text === r.from);
                     if (matches.length !== 1) continue;
-                    const {node} = matches[0];
+                    const {node, prefix = ''} = matches[0];
                     if (node.type === 'TemplateLiteral') {
                         const parts = r.to.split('%1$s');
                         if (parts.length !== node.quasis.length) continue;
                         const escape = v => v.replace(/\\/g, '\\\\').replace(/`/g, '\\`').replace(/\$\{/g, '\\${').replace(/\n/g, '\\n');
                         node.quasis.forEach((q,i) => edits.push([q.start, q.end, escape(parts[i])]));
-                    } else edits.push([node.start, node.end, JSON.stringify(r.to)]);
+                    } else edits.push([node.start, node.end, JSON.stringify(prefix + r.to)]);
                     hit.add(r);
                 }
             }

@@ -280,6 +280,73 @@
         return true;
     }
 
+    // #203: the left half is an item ID, not a name. Only follow a local
+    // default import whose second argument is split for these two uses alone.
+    function itemNameInput(other) {
+        const cls = other?.ast?.body.find(s => s.type === 'ExportDefaultDeclaration')?.declaration;
+        if (cls?.type !== 'ClassDeclaration') return;
+        if (!other.ast.body.some(s => s.type === 'ImportDeclaration' && s.source.value === '@minecraft/server' &&
+            s.specifiers.some(x => x.imported?.name === 'ItemStack' && x.local.name === 'ItemStack'))) return;
+        const methods = cls.body.body.filter(m => m.static && !m.computed && m.key.name === 'itemGive');
+        if (methods.length !== 1 || methods[0].type !== 'MethodDefinition') return;
+        const fn = methods[0].value, param = fn.params[1]?.name;
+        const vars = fn.body.body.filter(s => s.type === 'VariableDeclaration' && s.kind === 'const')
+            .flatMap(s => s.declarations);
+        const split = vars.find(d => param && d.id.name && propName(d.init?.callee) === 'split' &&
+            d.init.callee.object.name === param && d.init.arguments.length === 1 && d.init.arguments[0].value === '|');
+        if (!split) return;
+        const part = (n,i) => n?.type === 'MemberExpression' && n.object.name === split.id.name && n.computed && n.property.value === i;
+        const item = vars.find(d => d.id.name && d.init?.type === 'NewExpression' && d.init.callee.name === 'ItemStack' &&
+            part(d.init.arguments[0],0));
+        if (!item) return;
+        const input = fn.body.body.map(s => s.expression).find(n => n?.operator === '=' && propName(n.left) === 'nameTag' &&
+            n.left.object.name === item.id.name && part(n.right,1))?.right;
+        if (!input || !(split.start < item.start && item.start < input.start)) return;
+        let unsafe = false;
+        if (fn.params.some(p => p.name === 'ItemStack')) return;
+        walk(fn.body, n => {
+            if (n.type === 'Identifier' && n.name === 'ItemStack' && n !== item.init.callee) unsafe = true;
+            if (n.type === 'Identifier' && n.name === param && n !== split.init.callee.object) unsafe = true;
+            if (n.type === 'Identifier' && n.name === split.id.name && n !== split.id &&
+                n !== item.init.arguments[0].object && n !== input.object) unsafe = true;
+            if (propName(n) === 'nameTag' && n !== input.parent.left) unsafe = true;
+        });
+        if (!unsafe) return input;
+    }
+
+    NS.itemNameSites = function (ast, file, infos) {
+        const sites = [], providers = new Map();
+        for (const imp of ast.body) {
+            if (imp.type !== 'ImportDeclaration' || !/^\.\/[\w.-]+\.m?js$/.test(imp.source.value)) continue;
+            const spec = imp.specifiers.find(s => s.type === 'ImportDefaultSpecifier');
+            if (!spec) continue;
+            const other = infos?.get(file.slice(0,file.lastIndexOf('/')+1) + imp.source.value.slice(2));
+            const input = itemNameInput(other);
+            if (!infos || input) providers.set(spec.local.name, { spec, other, input });
+        }
+        if (!providers.size) return sites;
+        // Reject shadowing and escaped references.
+        walk(ast, n => {
+            if (n.type !== 'Identifier' || !providers.has(n.name) || n === providers.get(n.name).spec.local) return;
+            if (n.parent.type !== 'MemberExpression' || n.parent.object !== n ||
+                n.parent.parent?.type !== 'CallExpression' || n.parent.parent.callee !== n.parent) providers.delete(n.name);
+        });
+        walk(ast, n => {
+            if (n.type !== 'CallExpression' || propName(n.callee) !== 'itemGive' || n.arguments.length !== 2) return;
+            const provider = providers.get(n.callee.object.name), branch = n.parent.parent;
+            if (!provider || branch?.type !== 'SwitchCase' || !isStr(branch.test) ||
+                propName(branch.parent.discriminant) !== 'typeId') return;
+            let node = n.arguments[1];
+            if (!infos && node.callee?.id?.name === '__lfmcItemTag') node = node.arguments[0];
+            const m = isStr(node) && /^([\w.-]+:[\w.-]+\|)([^|\r\n]+)$/.exec(node.value);
+            if (!m) return;
+            const id = 'itemGive[' + branch.test.value + ']';
+            sites.push({ node, id, prefix:m[1], text:m[2] });
+            if (infos) (provider.other.itemNameInputs ||= new Set()).add(provider.input);
+        });
+        return sites.filter(s => sites.filter(t => t.id === s.id).length === 1);
+    };
+
     // #203: these names must stay strings. Locate editable fields again on
     // write-back, including after the optional plain-text bake wrapper.
     NS.manualNameSites = function (ast, generated = false) {
@@ -347,9 +414,10 @@
         return sites;
     };
 
-    NS.validNameEdit = function (from, to) {
+    NS.validNameEdit = function (from, to, id = '') {
         const codes = s => (s.match(/§.|\n|%\d+\$s/g) || []).join('');
-        return typeof to === 'string' && !!to.trim() && !/\r/.test(to) && codes(to) === codes(from);
+        return typeof to === 'string' && !!to.trim() && !/\r/.test(to) && codes(to) === codes(from) &&
+            !(id.startsWith('itemGive[') && to.includes('|'));
     };
 
     // #305: a sibling module can own both the RawMessage writer and
@@ -3498,7 +3566,8 @@
         };
         let debugSkipped = 0, uiDataKept = 0, loreWarned = false, nameTagWarned = false;
         const nameTemplates = new Map(), nameTables = new Map(), simpleNames = new Set();
-        if (source.includes('nameTag')) for (const site of info.nameSites || NS.manualNameSites(ast)) {
+        const itemNames = new Map();
+        if (info.nameSites || source.includes('nameTag')) for (const site of info.nameSites || NS.manualNameSites(ast)) {
             if (inDebug(site.node) || site.reads?.some(inDebug)) continue;
             const template = site.node.type === 'TemplateLiteral';
             const simple = template && /^(?:%1\$s [a-z]{2,}|[a-z]{2,} %1\$s)$/.test(site.text);
@@ -3513,9 +3582,11 @@
                 continue;
             }
             if (simple) simpleNames.add(site.text);
+            if (site.prefix) itemNames.set(site.node, site);
             (ctx.manualNames ||= []).push({
                 file, where:'.nameTag ' + site.id, text:site.text, nameSite:site.id,
-                reason:template ? '名称标签仅支持纯文本，保留玩家名 %1$s、换行和颜色码' : '按实体类型显示的名称标签，仅支持纯文本',
+                reason:site.prefix ? '物品的纯文本名称，请勿加入分隔符 | 或物品 ID' :
+                    template ? '名称标签仅支持纯文本，保留玩家名 %1$s、换行和颜色码' : '按实体类型显示的名称标签，仅支持纯文本',
             });
         }
         const skipDebug = (node) => { walk(node, (x) => { if (isStr(x) && !handled.has(x) && looksLikeText(x.value, 'loose')) debugSkipped++; handled.add(x); }); };
@@ -4125,6 +4196,8 @@
             if (opts.bakeOf && injectRuntime && n.type === 'AssignmentExpression' && n.operator === '=' && n.left.type === 'MemberExpression' &&
                 UNTRANSLATABLE_ASSIGN.has(propName(n.left)) && !isStr(n.right) && !(n.right.type === 'Literal') && !inDebug(n)) {
                 const rt0 = n.right;
+                // The linked caller owns this label. Do not translate it again by value.
+                if (info.itemNameInputs?.has(rt0)) return;
                 if (nameTemplates.get(rt0) === null) return;
                 if (nameTemplates.has(rt0)) {
                     // Never look up the player as a word, even if it matches a
@@ -4762,6 +4835,19 @@
                 return;
             }
             if (isStr(n)) {
+                if (itemNames.has(n)) {
+                    const { text, prefix, id } = itemNames.get(n);
+                    const key = ctx.alloc(keyBase('str'), text, { ...meta('str'), scope:null, itemPrefix:prefix });
+                    ctx.tagStrip.set(key, prefix);
+                    const old = injectRuntime ? opts.bakeOf?.(key) : undefined;
+                    const label = old?.startsWith(prefix) ? old.slice(prefix.length) : old;
+                    if (label !== text && NS.validNameEdit(text, label, id)) {
+                        const original = JSON.stringify(n.value);
+                        overrides.set(n, () => `(function __lfmcItemTag(s) { return s === ${original} ? ${JSON.stringify(prefix + label)} : s; })(${original})`);
+                        bakeSites++;
+                    } else if (label && label !== text) ctx.warn(file + ' ' + key + ' 物品名格式不兼容，保留原文');
+                    return;
+                }
                 if (isPlusOperand(n)) return;   // 属于某个拼接句式，由拼接根节点统一登记
                 if (isTechPosition(n)) return;
                 const v = n.value;

@@ -339,7 +339,7 @@
             return splitAs(key);
         }
 
-        _alloc(baseKey, text, { file = '', kind = '', scope = null, numbered = false } = {}) {
+        _alloc(baseKey, text, { file = '', kind = '', scope = null, numbered = false, itemPrefix = '' } = {}) {
             text = dedentCode(text);
             const base = sanitizeKey(baseKey);
             if (scope) {
@@ -355,7 +355,7 @@
             const hudSeries = indexed?.hudSeries.get(file)?.has(base);
             const hudText = indexed?.hudFiles.has(file) && (kind === 'script' || kind === 'ui');
             const reusedHead = (hudText || indexed?.scripts.has(file)) && this.claimed.has(base);
-            if ((/^(script|item|block|entity|ui)$/.test(kind) || npcName) && !this.entries.has(base) && !reusedHead) {
+            if (!itemPrefix && (/^(script|item|block|entity|ui)$/.test(kind) || npcName) && !this.entries.has(base) && !reusedHead) {
                 if (!this._nameIdx) {
                     this._nameIdx = new Map();
                     for (const [k, ev] of this.existingValues) {
@@ -450,14 +450,19 @@
             // #290: collection labels and their adjacent descriptions share the
             // same series. Keep their positions even when a label has no translation.
             const equipment = indexed?.equipmentTables?.has(file);
-            if (hudSeries || indexed?.files.has(file) || equipment ||
+            if (hudSeries || indexed?.files.has(file) || equipment || itemPrefix ||
                 (base === 'script.config.str' && indexed?.collections?.has(file))) {
                 const value = NS.toLangValue(text);
+                // #203: prior item names included the technical ID and delimiter.
+                const originals = itemPrefix ? [value, itemPrefix + value] : [value];
                 const free = k => !this.entries.has(k) && !this.referenced.has(k) && !this.claimed.has(k) &&
                     (!this.used.has(k) || (this.prevKeys.has(k) && !indexed.authorKeys.has(k) &&
-                        indexed.sources.every(m => !m.has(k) || m.get(k) === value)));
-                key = this._valIdx.get(value)?.find(k => this._seriesPos.get(base)?.has(k) && free(k) &&
-                    indexed.sources.some(m => m.get(k) === value));
+                        indexed.sources.every(m => !m.has(k) || originals.includes(m.get(k)))));
+                for (const original of originals) {
+                    key = this._valIdx.get(original)?.find(k => this._seriesPos.get(base)?.has(k) && free(k) &&
+                        indexed.sources.some(m => m.get(k) === original));
+                    if (key) break;
+                }
                 if (!key) {
                     let i = indexed.next.get(base) || 0;
                     do {
