@@ -1026,6 +1026,43 @@
     //  运行时（注入到脚本顶部）
     // ---------------------------------------------------------------
 
+    // #217: the wrapper accepts RawMessage directly. Split only the two
+    // independently registered fields, leaving the numeric prefix intact.
+    function lockBarSite(ast, util) {
+        const imported = (name, path) => ast.body.some(n => n.type === 'ImportDeclaration' && n.source.value === path &&
+            n.specifiers.some(s => s.type === 'ImportNamespaceSpecifier' && s.local.name === name));
+        if (!imported('U', './util.js') || !imported('EV', './events.js')) return null;
+        const bar = util.body.find(n => n.type === 'ExportNamedDeclaration' && n.declaration?.id?.name === 'bar')?.declaration;
+        const call = bar?.body?.body[0]?.block?.body[0]?.expression;
+        if (bar?.params?.length !== 2 || bar.body.body.length !== 1 || bar.body.body[0].block?.body.length !== 1 ||
+            call?.type !== 'CallExpression' || propName(call.callee) !== 'setActionBar' ||
+            propName(call.callee.object) !== 'onScreenDisplay' || call.callee.object.object.name !== bar.params[0].name ||
+            call.arguments.length !== 1 || call.arguments[0].name !== bar.params[1].name) return null;
+        const hud = ast.body.find(n => n.type === 'FunctionDeclaration' && n.id.name === 'hud');
+        const loop = hud?.body.body.find(n => n.type === 'ForOfStatement' && n.left.declarations?.[0]?.id.name === 'p');
+        if (loop?.body.type !== 'BlockStatement') return null;
+        const body = loop.body.body;
+        const send = body?.at(-1)?.expression, arg = send?.arguments?.[1];
+        if (send?.type !== 'CallExpression' || send.arguments.length !== 2 || propName(send.callee) !== 'bar' ||
+            send.callee.object.name !== 'U' || send.arguments[0].name !== 'p' || arg.type !== 'BinaryExpression') return null;
+        const lock = body.at(-2)?.declarations?.find(d => d.id.name === 'lk')?.init;
+        const parts = flattenConcat(arg), event = arg.right;
+        if (lock?.type !== 'ConditionalExpression' || lock.alternate.type !== 'ConditionalExpression' ||
+            !isStr(lock.alternate.alternate) || parts?.length !== 11 || parts[9].expr?.name !== 'lk' ||
+            arg.left.type !== 'BinaryExpression' || arg.left.right !== parts[9].expr || !isStr(arg.left.left.right) ||
+            parts[2].lit !== ' §7| §a+$' || parts[4].lit !== '/s §7| §f' || parts[8].lit !== ' §7| ' ||
+            event.type !== 'ConditionalExpression' || event.alternate.value !== '') return null;
+        const current = n => propName(n) === 'cur' && propName(n.object) === 'EV' && n.object.object.name === 'EV';
+        const tail = flattenConcat(event.consequent);
+        if (!current(event.test) || tail?.length !== 6 || tail[0].lit !== parts[8].lit ||
+            propName(tail[1].expr) !== 'color' || !current(tail[1].expr.object) ||
+            propName(tail[2].expr) !== 'name' || !current(tail[2].expr.object) || tail[3].lit !== ' ' ||
+            tail[4].expr?.type !== 'CallExpression' || propName(tail[4].expr.callee) !== 'secondsLeft' ||
+            tail[4].expr.callee.object.name !== 'EV' || tail[5].lit !== 's') return null;
+        return { arg, prefix: arg.left.left, status: parts[9].expr, active: event.test,
+            color: tail[1].expr, name: tail[2].expr, seconds: tail[4].expr };
+    }
+
     function btaDailySite(ast, file) {
         if (!/(?:^|\/)scripts\/bta\/achievements\.js$/.test(file)) return null;
         const imported = (from, name) => ast.body.some(n => n.type === 'ImportDeclaration' &&
@@ -4898,6 +4935,14 @@
             btaKeys.get(node), head, tail, jobs?.map(({ id, node }) => [id, node.value, btaKeys.get(node)]) ?? null, clock,
         ]);
         for (const [key] of numbered) ctx.numberedScriptKeys.set(key, true);
+        const lockBar = injectRuntime && opts.barUtil && lockBarSite(ast, opts.barUtil);
+        if (lockBar) {
+            usesRuntime = true;
+            const { arg, prefix, status, active, color, name, seconds } = lockBar;
+            overrides.set(arg, () => `{rawtext:[{text:${renderOrig(prefix)}}, ${RT}.T(${renderOrig(status)}), ` +
+                `...(${renderOrig(active)} ? [{text:" §7| " + ${renderOrig(color)}}, ${RT}.T(${renderOrig(name)}), ` +
+                `{text:" " + ${renderOrig(seconds)} + "s"}] : [])]}`);
+        }
         const dailySite = injectRuntime && opts.btaDailySite;
         if (dailySite) {
             usesRuntime = true;
