@@ -166,6 +166,120 @@
         return inputs.length === 1 ? inputs[0] : null;
     };
 
+    // #301: only split compound names made by the author's classifier. A
+    // custom baseName containing the same separator must remain opaque.
+    NS.equipmentNames = function (ast, commands) {
+        const classifier = ast?.body.find(n => n.type === 'ExportNamedDeclaration' && n.declaration?.id?.name === 'classify');
+        const fn = commands?.body.find(n => n.type === 'FunctionDeclaration' && n.id.name === 'describe');
+        if (!classifier || !fn || !commands.body.some(n => n.type === 'ImportDeclaration' && n.source.value === '../core/aggregate.js' &&
+            n.specifiers.some(s => s.imported?.name === 'readMainhand' && s.local.name === 'readMainhand'))) return null;
+        const local = name => fn.body.body.flatMap(n => n.declarations || []).find(d => d.id.name === name)?.init;
+        const held = local('held'), data = local('data');
+        if (held?.callee?.name !== 'readMainhand' || held.arguments?.[0]?.name !== 'player' ||
+            data?.object?.name !== 'held' || propName(data) !== 'data') return null;
+        const table = (name, field) => {
+            const node = ast.body.flatMap(n => n.declarations || []).find(d => d.id.name === name)?.init;
+            if (node?.type !== 'ObjectExpression') return [];
+            return node.properties.flatMap(p => {
+                const key = propKey(p), value = field ? p.value?.properties?.find(p => propKey(p) === field)?.value : p.value;
+                return key && isStr(value) ? [[key, value.value]] : [];
+            });
+        };
+        let separator;
+        walk(classifier, n => {
+            if (propKey(n) !== 'baseName') return;
+            const parts = flattenConcat(n.value);
+            if (parts?.length !== 3 || !parts[1].lit) return;
+            const a = parts[0].prefixNode, b = parts[2].expr;
+            if (a?.object?.name === 'MATERIALS' && a.computed && a.property.name === 'material' &&
+                b?.object?.name === 'info' && propName(b) === 'label') separator = parts[1].lit;
+        });
+        const materials = table('MATERIALS'), kinds = table('KINDS', 'label'), special = table('SPECIAL', 'baseName');
+        return separator && materials.length && kinds.length ? { separator, materials, kinds, special } : null;
+    };
+
+    function inspectionRows(ast, src, names, patterns, overrides, rt, nameKey) {
+        const fn = ast.body.find(n => n.type === 'FunctionDeclaration' && n.id.name === 'describe');
+        if (!fn) return false;
+        const rows = fn.body.body.flatMap(n => n.declarations || []).find(d => d.id.name === 'lines')?.init;
+        const send = fn.body.body.at(-1)?.expression, join = send?.arguments?.[0];
+        if (rows?.type !== 'ArrayExpression' || rows.elements.length !== 6 ||
+            propName(send?.callee) !== 'sendMessage' || send.callee.object.name !== 'player' ||
+            propName(join?.callee) !== 'join' || join.callee.object.name !== 'lines' ||
+            join.arguments?.[0]?.value !== '\n' || !overrides.has(join)) return false;
+        const code = n => src.slice(n.start, n.end);
+        const edits = new Map();
+        const t = expr => `${rt}.T(${expr})`;
+        const text = expr => `{text:String(${expr})}`;
+        const template = (node, fields, values) => {
+            if (!node) return false;
+            const parts = flattenConcat(node);
+            if (!parts) return false;
+            const args = [], literals = [''];
+            for (const part of parts) {
+                if ('lit' in part) literals[literals.length - 1] += part.lit;
+                else if (part.expr) { args.push(code(part.expr)); literals.push(''); }
+                else return false;
+            }
+            if (JSON.stringify(args) !== JSON.stringify(fields)) return false;
+            const match = patterns.find(([,lits]) => JSON.stringify(lits) === JSON.stringify(literals));
+            if (!match) return false;
+            edits.set(node, () => `{translate:${JSON.stringify(match[0])},with:{rawtext:[${values().join(',')}]}}`);
+            return true;
+        };
+        const item = () => {
+            const { separator, materials, kinds, special } = names;
+            return `(c => {
+  const left = new Map(${JSON.stringify(materials)}).get(c.material);
+  const right = new Map(${JSON.stringify(kinds)}).get(c.kind);
+  if (left && right && c.baseName === left + ${JSON.stringify(separator)} + right)
+    return {translate:${JSON.stringify(nameKey(separator))},with:{rawtext:[${t('left')},${t('right')}]}};
+  return c.material === "" && new Map(${JSON.stringify(special)}).get(c.kind) === c.baseName ? ${t('c.baseName')} : ${text('c.baseName')};
+})(data.cls)`;
+        };
+        const [, name, rarity, quality] = rows.elements;
+        if (!template(name, ['data.cls.baseName','held.item.typeId'], () => [item(),text('held.item.typeId')]) ||
+            !template(rarity, ['data.rarity.color','data.rarity.label'], () => [text('data.rarity.color'),t('data.rarity.label')]) ||
+            !template(quality, ['data.quality.color','data.quality.label','data.quality.mult'],
+                () => [text('data.quality.color'),t('data.quality.label'),text('data.quality.mult')])) return false;
+        const group = (list, sep) => `{rawtext:${list}.flatMap((v,i)=>i?[{text:${JSON.stringify(sep)}},${t('v')}]:[${t('v')}])}`;
+        let otherUse = false;
+        walk(fn.body, n => {
+            if (n.type !== 'Identifier' || n.name !== 'lines') return;
+            const p = n.parent, call = p.parent;
+            if (p.init === rows || call === join) return;
+            if (propName(p) !== 'push' || call?.type !== 'CallExpression' || call.arguments.length !== 1) {
+                otherUse = true;
+                return;
+            }
+            const arg = call.arguments[0], parts = flattenConcat(arg);
+            if (!parts || !parts[0].lit || !parts[1]?.expr) return;
+            const expr = parts[1].expr;
+            if (parts.length === 5 && code(expr) === 'def.label' && parts[2].lit &&
+                parts[3].expr?.name === 'total' && parts[4].expr?.name === 'suffix') {
+                const block = call.parent?.parent;
+                if (block?.type !== 'BlockStatement' || block.body.at(-1) !== call.parent) return;
+                const decl = block.body.at(-2)?.declarations;
+                const suffix = decl?.length === 1 && decl[0].id.name === 'suffix' && decl[0].init;
+                if (suffix?.type !== 'ConditionalExpression' || suffix.consequent.value !== '' ||
+                    !template(suffix.alternate, ['base','total - base'], () => [text('base'),text('total - base')])) return;
+                edits.set(arg, () => `{rawtext:[{text:${JSON.stringify(parts[0].lit)}},${t('def.label')},` +
+                    `{text:${JSON.stringify(parts[2].lit)}+total},${t('suffix')}]}`);
+            } else if (parts.length === 2 && expr.type === 'LogicalExpression' && expr.operator === '??' &&
+                code(expr).replace(/\s/g, '') === 'EFFECT_BY_ID[id]?.label??id') {
+                edits.set(arg, () => `{rawtext:[{text:${JSON.stringify(parts[0].lit)}},` +
+                    `(label=>label==null?${text('id')}:${t('label')})(${code(expr.left)})]}`);
+            } else if (parts.length === 2 && propName(expr.callee) === 'join' && expr.callee.object.name === 'bits' &&
+                isStr(expr.arguments[0])) {
+                template(arg, [code(expr)], () => [group('bits',expr.arguments[0].value)]);
+            }
+        });
+        if (otherUse) return false;
+        for (const [node, render] of edits) overrides.set(node, render);
+        overrides.set(join, () => group('lines','\n'));
+        return true;
+    }
+
     function bakedLoreHelper(rt) {
         return `const ${rt}_lore = lines => !Array.isArray(lines) ? lines : lines.map(line => {
   if (typeof line !== "string") return line;
@@ -5216,6 +5330,8 @@
                 }
             });
         }
+        if (injectRuntime && opts.inspectionNames && inspectionRows(ast, src, opts.inspectionNames, patterns, overrides, RT,
+            separator => ctx.alloc(keyBase('item_name'), '%1$s' + separator + '%2$s', meta('item_name')))) usesRuntime = true;
         if (!usesGL) srcPats.length = 0;
         const hasRegistrations = exact.length > 0 || patterns.length > 0 || srcPats.length > 0 || deferredTopics.length > 0;
         if (overrides.size === 0 && !hasRegistrations) return { content: source, changed: false };

@@ -206,6 +206,33 @@
             for (const [n, m] of pairs) map.set(news[n].j, olds[m].k);
             if (map.size) plan.set(base, map);
         }
+        // #301: older inspection exports can have all four reformatted rows
+        // appended under new names. Only bind orphan translations to empty
+        // slots when the field signature is unique on both sides.
+        if (ctx.inspectionFormats && !ctx.seriesLog.has('script.commands.fmt') &&
+            new Set(ctx.inspectionFormats.map(row => row.file)).size === 1) {
+            const base = 'script.commands.fmt';
+            const identity = value => {
+                if (typeof value !== 'string' || /%(?![1-9]\d*\$s)/.test(value)) return null;
+                const color = /^\s*(§.)/.exec(value)?.[1];
+                const args = [...value.matchAll(/%(\d+)\$s/g)].map(m => m[1]);
+                if (!color || !args.length || /[\r\n]|\\n/.test(value)) return null;
+                return [color, args.sort().join(','), /%\d+\$s%\d+\$s/.test(value)].join('|');
+            };
+            const previous = (ctx._seriesIdx.get(base) || []).map(([,key]) => key).filter(key =>
+                ctx.prevKeys.has(key) && !ctx.indexedTables.authorKeys.has(key) && !ctx.referenced.has(key) &&
+                !ctx.claimed.has(key) && !ctx.entries.has(key) && ctx.keyLangs.get(key)?.size === 1 &&
+                ctx.keyLangs.get(key).has('zh_CN') && existingList(ctx.existingValues.get(key)).length === 1);
+            const old = previous.map(key => ({ key, id:identity(existingList(ctx.existingValues.get(key))[0]) }));
+            const rows = ctx.inspectionFormats.map(row => ({...row, id:identity(row.value)}));
+            const links = new Map();
+            for (const { key, id } of old) {
+                if (!id || old.filter(r => r.id === id).length !== 1) continue;
+                const matches = rows.filter(r => r.id === id);
+                if (matches.length === 1 && !ctx.knownKeys.has(matches[0].key)) links.set(matches[0].j, key);
+            }
+            if (links.size) plan.set('#inspection', links);
+        }
         return plan;
     }
     NS.alignSeries = alignSeries;
@@ -438,6 +465,11 @@
                         i++;
                     } while (!free(key));
                     indexed.next.set(base, i);
+                    if (equipment && base === 'script.commands.fmt') {
+                        if (this.seriesLog) (this.inspectionFormats ||= []).push({ file, j:i-1, key, value });
+                        const old = this.alignPlan?.get('#inspection')?.get(i-1);
+                        if (!this.used.has(key) && old && free(old)) key = old;
+                    }
                 }
                 this.used.add(key);
                 if (this.prevKeys.has(key)) this.claimed.add(key);
