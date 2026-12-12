@@ -514,6 +514,7 @@
         // #230: the equipment renderer uses ordered tables, including shared
         // gem and material names. A missing translation must not slide the table.
         const equipmentLore = new Map(), equipmentTables = new Set(), inspections = new Map();
+        const equipmentTags = new Map();
         if (opt.injectRuntime) for (const bp of packs.filter(p => p.type === 'BP')) {
             const folder = (bp.root ? bp.root + '/' : '') + 'scripts/';
             const site = NS.equipmentLoreSite(folder, scriptInfos);
@@ -525,6 +526,8 @@
             if (names) {
                 inspections.set(commands, names);
                 equipmentTables.add(commands);
+                const tag = NS.equipmentTagSite(folder, scriptInfos, site, names);
+                if (tag) equipmentTags.set(folder + 'core/itemData.js',tag);
             }
         }
         // #301: sibling texts without an RP manifest are normally opened
@@ -1002,6 +1005,7 @@
                     btaWalletSite: walletSites.get(p), btaWalletDictionary: walletDictionaries.has(p),
                     btaReputationSite: reputationSites.get(p), btaReputationDictionary: reputationDictionaries.has(p), btaReputationBod: reputationBod.has(p),
                     ...loreOptions.get(pk), equipmentLore: equipmentLore.get(p), inspectionNames: inspections.get(p),
+                    equipmentTag: equipmentTags.get(p),
                     linkedLoreReads: loreOptions.has(pk) && content.includes('getLore') && !/\.setLore\b/.test(content)
                         ? NS.linkedLoreReads(p, scriptInfos) : undefined,
                     runtimeKey, injectRuntime: opt.injectRuntime, langFields, paramTexts: paramTexts.get(p), crossDict: crossDicts.get(p), asciiTexts, refSyntax: !!crossDicts.refSyntax, idKeys, uiCompared: ctx.uiCompared, uiPrefixes: ctx.uiPrefixes, uiMarkers: ctx.uiMarkers, achvTitles: ctx.achvTitles, uiDataChannels: ctx.uiDataChannels, colonPrefix, deferTopics: true, bakeOf, localizers, localeBakeOf,
@@ -1095,6 +1099,22 @@
             }
         }
 
+        // #203: the classifier and inspection formatter can be visited after
+        // the item writer. Reuse only keys belonging to those exact files.
+        for (const [file,tag] of equipmentTags) {
+            const src = pending.get(file), marker = '/* LFMC equipment labels */ []';
+            if (!tag.fields || !src?.includes(marker)) continue;
+            const rows = tag.fields.map(([id,text,owner]) => {
+                const nameSite = 'equipment.' + id;
+                (ctx.manualNames ||= []).push({file, where:'.nameTag ' + nameSite, text, nameSite,
+                    reason:id === 'format' ? '装备名格式，保留材质 %1$s 和类别 %2$s，可调整顺序' : '装备名称，仅修改显示文字，保留原分类和颜色'});
+                const row = [id, text, text], key = ctx.dedupe.get('script\u0000' + text);
+                const fixed = bakeOf && key && ctx.keyFiles.get(key)?.has(owner) && bakeOf(key);
+                if (fixed && fixed !== text && NS.validNameEdit(text, fixed, nameSite)) row.push(fixed);
+                return row;
+            });
+            pending.set(file, src.replace(marker, () => JSON.stringify(rows)));
+        }
         // 所有脚本提取完毕后再补登记升级冒号主题：已在其他脚本登记过的词直接复用其键（不新分配、不抢占），
         // 同时仍写入当前脚本的 reg()，确保即使其他脚本未加载或加载顺序不同，运行时查表也不会缺失
         for (const item of deferredScriptTopics) {
@@ -2828,7 +2848,7 @@
             if (src.includes('nameTag') || src.includes('itemGive')) {
                 const sites = src.includes('nameTag') ? NS.manualNameSites(ast, true) : [];
                 if (src.includes('itemGive')) sites.push(...NS.itemNameSites(ast));
-                for (const site of sites) protectedNodes.add(site.node);
+                for (const site of sites) protectedNodes.add(site.protect || site.node);
                 for (const r of reps) {
                     if (!r.nameSite || !NS.validNameEdit(r.from, r.to, r.nameSite)) continue;
                     const matches = sites.filter(s => s.id === r.nameSite && s.text === r.from);

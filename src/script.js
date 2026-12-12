@@ -198,6 +198,68 @@
         return separator && materials.length && kinds.length ? { separator, materials, kinds, special } : null;
     };
 
+    // #203: only the final plain-text label is editable. The classifier
+    // object is cached and also feeds inspection, roll and save data.
+    NS.equipmentTagSite = function (folder, infos, lore, names) {
+        const file = folder + 'core/itemData.js', ast = infos.get(file)?.ast;
+        if (!ast?.body.some(s => s.type === 'ImportDeclaration' && s.source.value === './render.js' &&
+            s.specifiers.some(x => x.local.name === 'buildName' && x.imported?.name === 'buildName'))) return;
+        const render = infos.get(folder + 'core/render.js')?.ast;
+        const fn = render?.body.find(n => n.type === 'ExportNamedDeclaration' && n.declaration?.id?.name === 'buildName')?.declaration;
+        const result = fn?.body?.body?.[0]?.argument, color = result?.left?.right;
+        if (result?.operator !== '+' || result.left.operator !== '+' || result.left.left.name !== 'R' ||
+            propName(color) !== 'color' || propName(color.object) !== 'rarity' || color.object.object.name !== fn.params[1]?.name ||
+            propName(result.right) !== 'baseName' || result.right.object.name !== fn.params[0]?.name) return;
+        const write = lore.parent.parent.parent, block = write.parent;
+        if (block.type !== 'BlockStatement') return;
+        const assign = block.body[block.body.indexOf(write)-1]?.expression, call = assign?.right;
+        if (assign?.operator !== '=' || propName(assign.left) !== 'nameTag' || assign.left.object.name !== 'itemStack' ||
+            call?.type !== 'CallExpression' || call.callee.name !== 'buildName' || call.arguments.length !== 2 ||
+            !call.arguments[0].name || call.arguments[0].name !== lore.arguments[0]?.name) return;
+        // A name used as an identity or saved separately is not an editable
+        // display. The original renderer only checks for legacy formatting.
+        for (const [path,info] of infos) {
+            if (!path.startsWith(folder) || !info.ast) continue;
+            let otherUse = false;
+            walk(info.ast, n => {
+                if (propName(n) !== 'nameTag' || n === assign.left) return;
+                const decl = n.parent.type === 'ChainExpression' ? n.parent.parent : n.parent;
+                if (info.ast !== render || decl.type !== 'VariableDeclarator' ||
+                    decl.parent.parent.parent?.id?.name !== 'needsDisplayRefresh') otherUse = true;
+            });
+            if (otherUse) return { call, identity:true };
+        }
+        const fields = [];
+        for (const [group, table] of [['material',names.materials],['kind',names.kinds],['special',names.special]]) {
+            for (const [id,text] of table) fields.push([group + '.' + id, text, folder + 'data/categories.js']);
+        }
+        fields.push(['format', '%1$s' + names.separator + '%2$s', folder + 'systems/commands.js']);
+        if (new Set(fields.map(([id])=>id)).size !== fields.length) return;
+        return { call, fields };
+    };
+
+    // Rows contain field ID, source, editable value and optionally the
+    // baked default. Editing a field never changes the classifier itself.
+    function equipmentTagHelper(rt) {
+        return `const ${rt}_equipmentLabels = /* LFMC equipment labels */ [];
+const ${rt}_equipmentTag = (name, c) => {
+  const rows = ${rt}_equipmentLabels;
+  if (!rows.length || typeof name !== "string" || !c?.baseName || !name.endsWith(c.baseName)) return name;
+  const field = id => rows.find(r => r[0] === id);
+  const value = r => r[2] === r[1] && r.length > 3 ? r[3] : r[2];
+  const prefix = name.slice(0, -c.baseName.length);
+  if (c.material === "") {
+    const single = field("special." + c.kind);
+    return single && single[1] === c.baseName ? prefix + value(single) : name;
+  }
+  const a = field("material." + c.material), b = field("kind." + c.kind), fmt = field("format");
+  if (!a || !b || !fmt) return name;
+  const join = (s, left, right) => s.replace(/%([12])\\$s/g, (_, i) => i === "1" ? left : right);
+  if (join(fmt[1], a[1], b[1]) !== c.baseName) return name;
+  return prefix + join(value(fmt), value(a), value(b));
+};\n`;
+    }
+
     function inspectionRows(ast, src, names, patterns, overrides, rt, nameKey) {
         const fn = ast.body.find(n => n.type === 'FunctionDeclaration' && n.id.name === 'describe');
         if (!fn) return false;
@@ -369,6 +431,12 @@
         };
         let index = 0;
         walk(ast, n => {
+            if (generated && n.type === 'VariableDeclarator' && /^__i18n_+equipmentLabels$/.test(n.id.name)) {
+                for (const row of n.init?.elements || []) {
+                    const [field, , node] = row?.elements || [];
+                    if (isStr(field) && isStr(node)) sites.push({node, protect:row, id:'equipment.' + field.value, text:node.value});
+                }
+            }
             if (lookup(n) && isGuard(n)) guards.add(n);
             if (propName(n) === 'nameTag' && n.object.name && n.parent?.type === 'CallExpression' &&
                 /^(setDynamicProperty|setProperty)$/.test(propName(n.parent.callee))) saved.add(n.object.name);
@@ -415,6 +483,11 @@
     };
 
     NS.validNameEdit = function (from, to, id = '') {
+        if (id === 'equipment.format') {
+            return typeof to === 'string' && !/[§\r\n]|\\n/.test(to) &&
+                (to.match(/%[12]\$s/g) || []).sort().join('') === '%1$s%2$s' && !to.replace(/%[12]\$s/g, '').includes('%');
+        }
+        if (id.startsWith('equipment.') && /§|\\n/.test(to)) return false;
         const codes = s => (s.match(/§.|\n|%\d+\$s/g) || []).join('');
         return typeof to === 'string' && !!to.trim() && !/\r/.test(to) && codes(to) === codes(from) &&
             !(id.startsWith('itemGive[') && to.includes('|'));
@@ -4186,6 +4259,15 @@
                 UNTRANSLATABLE_ASSIGN.has(propName(n.left)) && isStr(n.right) && looksLikeText(n.right.value)) {
                 ctx.report(file, `.${propName(n.left)} =`, n.right.value, '名称标签只能是纯文本，不支持翻译键');
             }
+            if (opts.equipmentTag && n === opts.equipmentTag.call.parent && !inDebug(n)) {
+                if (opts.equipmentTag.identity) {
+                    ctx.warn(file + ' 装备名称另有读取用途，保留原始 nameTag');
+                    return;
+                }
+                const call = n.right;
+                overrides.set(call, () => `${RT}_equipmentTag(${renderOrig(call)}, ${call.arguments[0].name})`);
+                return;
+            }
             // 没选固定写入：变量赋给 nameTag（物品 / 实体名）只能是原文，提醒一次
             if (!opts.bakeOf && !nameTagWarned && n.type === 'AssignmentExpression' && n.operator === '=' && n.left.type === 'MemberExpression' &&
                 UNTRANSLATABLE_ASSIGN.has(propName(n.left)) && !isStr(n.right) && n.right.type !== 'Literal' && !inDebug(n) && /[A-Z_]{3,}|name|label|title/i.test(src.slice(n.right.start, n.right.end))) {
@@ -5685,6 +5767,12 @@
         }
         if (brandAdapter) body = brandAdapter + body;
         if (bakedLore) body = bakedLoreHelper(RT) + body;
+        if (opts.equipmentTag && overrides.has(opts.equipmentTag.call)) {
+            // Keep the helper outside any shared runtime upgrade. When it is
+            // the sole addition, mark this module as converted as well.
+            if (prelude) body = equipmentTagHelper(RT) + body;
+            else prelude = equipmentTagHelper(RT);
+        }
         const playerAlias = `${RT}_ChatPlayer`;
         const chatImport = (usesChatHelper || dailySite || reputationSite || hiredSite) ? `import { Player as ${playerAlias} } from "@minecraft/server";\n` : '';
         const chatAdapter = usesChatHelper ? `const ${chatHelper} = (player, message, prefix) => {
