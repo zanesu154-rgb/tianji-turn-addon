@@ -590,13 +590,21 @@
         ctx.achvTitles = ctx.uiMarkers.has('ACHV') && NS.collectAchvTitles ? NS.collectAchvTitles(scriptInfos) : null;
         const bpManifest = packs.find(p => p.type === 'BP');
         // @minecraft/server 2.2.0（1.21.110）起 ItemStack.setLore 接受 RawMessage，物品描述也能翻译
-        const rawLore = packs.some(pk => (pk.manifest.dependencies || []).some(d => {
-            if (!d || d.module_name !== '@minecraft/server') return false;
-            const v = String(d.version || '');
-            if (/^beta$/i.test(v)) return true;
+        // 同一存档可以同时带有不同 API 版本的行为包。
+        const loreOptions = new Map();
+        for (const pk of packs) {
+            if (pk.type !== 'BP' || !Array.isArray(pk.manifest.dependencies)) continue;
+            const dep = pk.manifest.dependencies.find(d => d?.module_name === '@minecraft/server');
+            if (!dep) continue;
+            const version = dep.version;
+            const tuple = Array.isArray(version);
+            if (tuple && (version.length !== 3 || !version.every(n => Number.isSafeInteger(n) && n >= 0))) continue;
+            const v = tuple ? version.join('.') : String(version || '');
             const m = /^(\d+)\.(\d+)/.exec(v);
-            return !!m && (+m[1] > 2 || (+m[1] === 2 && +m[2] >= 2));
-        }));
+            if (/^beta$/i.test(v) || (m && (+m[1] > 2 || (+m[1] === 2 && +m[2] >= 2)))) {
+                loreOptions.set(pk, { rawLore: true, deferLoreKeys: tuple });
+            }
+        }
         const langFields = (() => {
             const raw = String(opt.scriptLangFields || '').trim();
             if (!raw || raw.toLowerCase() === 'auto') return { mode: 'auto', map: new Map() };
@@ -730,7 +738,8 @@
                     btaDutyDictionary: dutyDictionaries.has(p),
                     btaWalletSite: walletSites.get(p), btaWalletDictionary: walletDictionaries.has(p),
                     btaReputationSite: reputationSites.get(p), btaReputationDictionary: reputationDictionaries.has(p), btaReputationBod: reputationBod.has(p),
-                    runtimeKey, injectRuntime: opt.injectRuntime, langFields, paramTexts: paramTexts.get(p), crossDict: crossDicts.get(p), asciiTexts, refSyntax: !!crossDicts.refSyntax, idKeys, rawLore, uiCompared: ctx.uiCompared, uiPrefixes: ctx.uiPrefixes, uiMarkers: ctx.uiMarkers, achvTitles: ctx.achvTitles, uiDataChannels: ctx.uiDataChannels, colonPrefix, deferTopics: true, bakeOf, localizers, localeBakeOf,
+                    ...loreOptions.get(pk),
+                    runtimeKey, injectRuntime: opt.injectRuntime, langFields, paramTexts: paramTexts.get(p), crossDict: crossDicts.get(p), asciiTexts, refSyntax: !!crossDicts.refSyntax, idKeys, uiCompared: ctx.uiCompared, uiPrefixes: ctx.uiPrefixes, uiMarkers: ctx.uiMarkers, achvTitles: ctx.achvTitles, uiDataChannels: ctx.uiDataChannels, colonPrefix, deferTopics: true, bakeOf, localizers, localeBakeOf,
                 });
                 if (r.changed) {
                     pending.set(p, r.content);

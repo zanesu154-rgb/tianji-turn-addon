@@ -3214,6 +3214,7 @@
         const patterns = [];           // [键, [字面量片段…]]
         const srcPats = [];            // [键, [字面量片段…]]：只用来把读回的 lore 还原成原文
         let usesGL = false;
+        const deferredLore = [];
         let usesRuntime = false;
 
         // 流进固定长度 ASCII HUD 数据包的文字（跨文件预扫描得到）：无法本地化，不提取；
@@ -3680,7 +3681,9 @@
                         if (!el) return;
                         // setLore([...old, ...lines])：展开的数组逐行按显示文字处理
                         if (el.type === 'SpreadElement') { const x = el.argument; if (x.type !== 'ArrayExpression') { usesRuntime = true; overrides.set(x, () => `${RT}.MA(${renderOrig(x)})`); } else x.elements.forEach(y => y && y.type !== 'SpreadElement' && transformSinkExpr(y, 'lore')); return; }
-                        transformSinkExpr(el, 'lore');
+                        // 数组版本过去只登记模板。先按原顺序认领 fmt，再改写显示处，避免丢失旧译文。
+                        if (opts.deferLoreKeys && el.type === 'TemplateLiteral') deferredLore.push(el);
+                        else transformSinkExpr(el, 'lore');
                     });
                     else if (a.type !== 'Literal' && a.type !== 'SpreadElement') { usesRuntime = true; overrides.set(a, () => `${RT}.MA(${renderOrig(a)})`); }
                     return;
@@ -4326,6 +4329,8 @@
                 registerPattern(parts);
             }
         });
+
+        for (const line of deferredLore) transformSinkExpr(line, 'lore');
 
         const forceText = (v, hint = 'word') => {
             if (ctx.isKey(v) || exact.some(([x]) => x === v)) return;

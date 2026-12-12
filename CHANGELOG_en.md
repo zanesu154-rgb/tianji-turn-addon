@@ -4,10 +4,11 @@ Grouped by date; each day shows the last version of that day (the current versio
 
 [简体中文](CHANGELOG.md)
 
-## 2026.12.13-147 (2026-12-13)
+## 2026.12.13-148 (2026-12-13)
 
 ### Fixed
 
+- Localize quest item lore in packs such as Ultimate Pale Garden that declare the Script API version as an array. Preserve room and lore keys, match items by their original text on exit and reset, and check each behavior pack independently (#195).
 - Localize Jujutsu Kaisen ID card EXP, achievement categories and list hints. New previews are clipped from each language’s first hint line; existing previews are preserved (#172).
 
 - Extract the Progress Complete heading in Jujutsu Kaisen achievement notifications without changing dynamic categories or fixed-width actionbar data (#174).
