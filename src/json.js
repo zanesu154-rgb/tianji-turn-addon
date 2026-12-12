@@ -573,6 +573,23 @@
             }
         };
 
+        // #174: only the toast card heading is static. The category is sliced from
+        // a fixed-width actionbar payload; keep both the slice and its separator.
+        const card = data.jk_toast_card;
+        if (ns === 'hud' && fileName === 'hud_screen.json' && card?.type === 'panel' && Array.isArray(card.controls)) {
+            for (const control of card.controls) {
+                const head = control?.head;
+                if (head?.type !== 'label' || typeof head.text !== 'string') continue;
+                const match = /^\('(§l[\p{L} ]+§r)( +§7' \+ \$tcat\))$/u.exec(head.text);
+                if (!match || !okText(match[1])) continue;
+                const key = ctx.alloc(`ui.${fileBase}.toast_heading`, match[1], { file, kind: 'ui', scope: 'ui:toast-heading' });
+                // The space terminates the inline %key before the category colour.
+                head.text = `('%${key}${match[2]}`;
+                ensureLocalized(head, 'head', ns, file);
+                changed = true;
+            }
+        }
+
         (function walk(node, ctrl, nodeKey) {
             if (Array.isArray(node)) { node.forEach(n => walk(n, ctrl, nodeKey)); return; }
             if (!node || typeof node !== 'object') return;
