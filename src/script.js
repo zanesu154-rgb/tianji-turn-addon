@@ -4960,6 +4960,49 @@
                 overrides.set(form, () => `${renderOrig(form)}, (p, a) => ${RT}.soldierText(a, getLang(p), STR, p)`);
             }
         }
+        // #172: these ActionForm buttons carry routing bytes, not just display text.
+        // Match the original template slots after ordinary registration so existing
+        // category, grade and hint keys keep their ownership and numbering.
+        const previews = [];
+        if (injectRuntime && /(?:^|\/)scripts\/system\/phone_and_shop\.js$/.test(file) && !src.includes(`${RT}_preview`)) {
+            const rows = ast.body.flatMap(n => n.declarations || []).find(d => d.id.name === 'PROGRESS_ACHIEVEMENTS')?.init;
+            const raw = n => src.slice(n.start, n.end);
+            if (rows?.type === 'ArrayExpression') walk(ast, call => {
+                if (call.type !== 'CallExpression' || call.callee.type !== 'MemberExpression' || propName(call.callee) !== 'button' ||
+                    call.arguments[0]?.type !== 'TemplateLiteral' || !definitelyActionRecv(call.callee.object)) return;
+                const arg = call.arguments[0], slots = arg.expressions.map(raw);
+                const parts = arg.quasis.map(q => q.value.cooked);
+                const same = (...values) => parts.length === values.length && values.every((s, i) => s === parts[i]);
+                let payload;
+                if (same('C:§l', '   §r§7', ' / ', '') && slots[0] === 'g.cat.name' && slots[1] === 'g.items.filter(x => x.d).length' && slots[2] === 'g.items.length') {
+                    payload = `{"text":"C:§l"},${RT}.T(${slots[0]}),{"text":"   §r§7"},{"text":String(${slots[1]})},{"text":" / "},{"text":String(${slots[2]})}`;
+                } else if (same('G:§7 EXP  §e ', ' EXP  ', '') && slots[0] === 'exp' && arg.expressions[1].type === 'ConditionalExpression' &&
+                    slots[1].startsWith('next ? `§7Next Grade ') && slots[1].endsWith(' : "§dTop rank"')) {
+                    payload = `{"text":"G:§7 "},${RT}.T("EXP"),{"text":"  §e "},{"text":String(${slots[0]})},{"text":" "},${RT}.T("EXP"),{"text":"  "},${RT}.T(${slots[1]})`;
+                } else if (same('', '§l', '', '§r\n', '', '') && slots[0] === 'd ? "A:" : "L:"' && slots[1] === 'd ? "§f" : "§7"' &&
+                    slots[2] === 'a.name' && slots[3] === 'd ? "§7" : "§8"' && slots[4] === 'short.length > 30 ? short.slice(0, 29) + "…" : short') {
+                    const keys = new Map(exact);
+                    for (const row of rows.elements) {
+                        if (row?.type !== 'ObjectExpression') continue;
+                        const field = k => row.properties.find(p => propKey(p) === k)?.value;
+                        const id = field('id'), hint = field('hint');
+                        if (!isStr(id) || !/^[a-z0-9_]+$/i.test(id.value) || !isStr(hint)) continue;
+                        const first = hint.value.split('\n')[0], fullKey = keys.get(hint.value), firstKey = keys.get(first);
+                        if (!fullKey || !first) continue;
+                        const value = first.length > 30 ? first.slice(0, 29) + '…' : first;
+                        const key = ctx.alloc(keyBase('preview_' + id.value), value, { file, kind: 'achievement-preview' });
+                        (ctx.achievementPreviews ||= new Map()).set(key, { fullKey, firstKey, source: hint.value });
+                        previews.push([id.value, key]);
+                    }
+                    if (!previews.length) return;
+                    payload = `{"text":${slots[0]}},{"text":"§l"},{"text":${slots[1]}},${RT}.T(${slots[2]}),{"text":"§r\\n"},{"text":${slots[3]}},${RT}_preview.has(a.id) ? {"translate":${RT}_preview.get(a.id)} : ${RT}.T(${slots[4]})`;
+                }
+                if (payload) {
+                    usesRuntime = true;
+                    overrides.set(arg, () => `{"rawtext":[${payload}]}`);
+                }
+            });
+        }
         if (!usesGL) srcPats.length = 0;
         const hasRegistrations = exact.length > 0 || patterns.length > 0 || srcPats.length > 0 || deferredTopics.length > 0;
         if (overrides.size === 0 && !hasRegistrations) return { content: source, changed: false };
@@ -4974,6 +5017,7 @@
                 for (const [s, k] of exact) { if (!seen.has(s)) { seen.add(s); ex.push([s, k]); } }
                 prelude += `${RT}.reg(${JSON.stringify(ex)}, ${JSON.stringify(patterns)}${joinSeps.length || srcPats.length ? ', ' + JSON.stringify(joinSeps) : ''}${srcPats.length ? ', ' + JSON.stringify(srcPats) : ''});\n`;
             }
+            if (previews.length) prelude += `const ${RT}_preview = new Map(${JSON.stringify(previews)});\n`;
             if (soldierEntries.length) prelude += `${RT}.regForm(${JSON.stringify(soldierEntries)});\n`;
             if (numbered.length) prelude += `${RT}.regNumbered(${JSON.stringify(numbered)});\n`;
             if ((opts.uiCompared && opts.uiCompared.size) || (opts.uiPrefixes && opts.uiPrefixes.size)) prelude += `${RT}.keep(${JSON.stringify([...(opts.uiCompared || [])])}, ${JSON.stringify([...(opts.uiPrefixes || [])])});\n`;

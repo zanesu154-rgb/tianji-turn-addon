@@ -1969,6 +1969,18 @@
                 const added = [];
                 for (const [k, v] of entries) {
                     if (map.has(k) || junk.has(k)) continue;
+                    // #172: RawMessage cannot slice a client translation. Derive a separate
+                    // per-locale list preview, never shorten the detail key or an edited preview.
+                    const preview = ctx.achievementPreviews?.get(k);
+                    if (preview) {
+                        const full = map.get(preview.fullKey);
+                        const text = full && full !== toLangValue(preview.source) ? full : map.get(preview.firstKey);
+                        const first = text?.split(/\\n|\r?\n/)[0];
+                        if (first) {
+                            added.push(`${k}=${first.length > 30 ? first.slice(0, 29) + '…' : first}`);
+                            continue;
+                        }
+                    }
                     // 脚本自带的多语言表里有这种语言的译文 → 直接使用
                     const tr = ctx.translations.get(k);
                     added.push(`${k}=${numberedLangValue(k, toLangValue(tr && tr.has(lang) ? tr.get(lang) : v))}`);

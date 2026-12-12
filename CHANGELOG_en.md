@@ -4,9 +4,11 @@ Grouped by date; each day shows the last version of that day (the current versio
 
 [简体中文](CHANGELOG.md)
 
-## 2026.12.13-146 (2026-12-13)
+## 2026.12.13-147 (2026-12-13)
 
 ### Fixed
+
+- Localize Jujutsu Kaisen ID card EXP, achievement categories and list hints. New previews are clipped from each language’s first hint line; existing previews are preserved (#172).
 
 - Extract the Progress Complete heading in Jujutsu Kaisen achievement notifications without changing dynamic categories or fixed-width actionbar data (#174).
 
