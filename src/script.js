@@ -280,6 +280,78 @@
         return true;
     }
 
+    // #203: these names must stay strings. Locate editable fields again on
+    // write-back, including after the optional plain-text bake wrapper.
+    NS.manualNameSites = function (ast, generated = false) {
+        const tables = new Map(), sites = [], targets = new Map(), guards = new Set();
+        const saved = new Set();
+        for (const stmt of ast.body) {
+            if (stmt.type !== 'VariableDeclaration' || stmt.kind !== 'const') continue;
+            for (const d of stmt.declarations) {
+                if (!d.id.name || d.init?.type !== 'ObjectExpression' || !d.init.properties.length ||
+                    !d.init.properties.every(p => /^[\w.-]+:[\w.-]+$/.test(propKey(p)) && isStr(p.value))) continue;
+                tables.set(d.id.name, d);
+            }
+        }
+        const lookup = n => n?.type === 'MemberExpression' && n.computed && tables.has(n.object.name) &&
+            propName(n.property) === 'typeId' && n.property.object.type === 'Identifier';
+        const isGuard = n => {
+            let p = n;
+            while (p.parent?.type === 'LogicalExpression' && p.parent.operator === '&&') p = p.parent;
+            return p.parent?.type === 'IfStatement' && p.parent.test === p;
+        };
+        let index = 0;
+        walk(ast, n => {
+            if (lookup(n) && isGuard(n)) guards.add(n);
+            if (propName(n) === 'nameTag' && n.object.name && n.parent?.type === 'CallExpression' &&
+                /^(setDynamicProperty|setProperty)$/.test(propName(n.parent.callee))) saved.add(n.object.name);
+            if (n.type !== 'AssignmentExpression' || n.operator !== '=' || propName(n.left) !== 'nameTag') return;
+            const ordinal = ++index;
+            let value = n.right;
+            const id = (n.left.object.name || 'template') + '.' + ordinal;
+            if (generated && value.callee?.id?.name === '__lfmcNameTag' && isStr(value.arguments[0])) {
+                sites.push({ node:value.arguments[0], id, text:value.arguments[0].value });
+                return;
+            }
+            if (generated && value.callee?.id?.name === '__lfmcEntityTag' && tables.has(value.arguments[0]?.name)) {
+                targets.set(value.arguments[0], value);
+                return;
+            }
+            if (value.type === 'CallExpression' && propName(value.callee) === 'B' &&
+                /^__i18n_*$/.test(value.callee.object.name) && value.arguments.length === 1) value = value.arguments[0];
+            if (lookup(value) && n.left.object.name === value.property.object.name) targets.set(value.object, value);
+            if (value.type !== 'TemplateLiteral' || value.expressions.length !== 1) return;
+            const x = value.expressions[0], owner = x.type === 'ChainExpression' ? x.expression : x;
+            if (propName(owner) !== 'name' || !/^(player|owner)$/i.test(owner.object.name)) return;
+            const parts = value.quasis.map(q => q.value.cooked);
+            if (parts.every(s => typeof s === 'string' && !/%\d+\$s/.test(s))) {
+                sites.push({ node:value, id, text:parts.join('%1$s') });
+            }
+        });
+        for (const site of sites) if (saved.has(site.node.parent?.left?.object?.name)) site.identity = true;
+        if (!targets.size) return sites;
+        // Reject escaped, exported, shadowed or mutated dictionaries.
+        walk(ast, n => {
+            if (n.type !== 'Identifier' || !tables.has(n.name) || tables.get(n.name).id === n) return;
+            if (!guards.has(n.parent) && !targets.has(n)) tables.delete(n.name);
+        });
+        for (const name of new Set([...targets.keys()].map(n => n.name))) {
+            const properties = tables.get(name)?.init.properties || [];
+            if (new Set(properties.map(propKey)).size !== properties.length) continue;
+            const reads = [...targets].filter(([ref]) => ref.name === name).map(([,read]) => read);
+            const identity = reads.some(read => saved.has(read.parent?.left?.object?.name));
+            for (const p of properties) {
+                sites.push({ node:p.value, id:name + '[' + propKey(p) + ']', text:p.value.value, reads, type:propKey(p), identity });
+            }
+        }
+        return sites;
+    };
+
+    NS.validNameEdit = function (from, to) {
+        const codes = s => (s.match(/§.|\n|%\d+\$s/g) || []).join('');
+        return typeof to === 'string' && !!to.trim() && !/\r/.test(to) && codes(to) === codes(from);
+    };
+
     function bakedLoreHelper(rt) {
         return `const ${rt}_lore = lines => !Array.isArray(lines) ? lines : lines.map(line => {
   if (typeof line !== "string") return line;
@@ -3353,6 +3425,27 @@
             return res;
         };
         let debugSkipped = 0, uiDataKept = 0, loreWarned = false, nameTagWarned = false;
+        const nameTemplates = new Map(), nameTables = new Map(), simpleNames = new Set();
+        if (source.includes('nameTag')) for (const site of info.nameSites || NS.manualNameSites(ast)) {
+            if (inDebug(site.node) || site.reads?.some(inDebug)) continue;
+            const template = site.node.type === 'TemplateLiteral';
+            const simple = template && /^(?:%1\$s [a-z]{2,}|[a-z]{2,} %1\$s)$/.test(site.text);
+            if ((!simple && !looksLikeText(site.text.replace('%1$s', ''))) || ctx.isKey(site.text)) continue;
+            if (template) nameTemplates.set(site.node, site.identity ? null : site.text);
+            for (const read of site.reads || []) {
+                if (!nameTables.has(read)) nameTables.set(read, Object.create(null));
+                if (!site.identity) nameTables.get(read)[site.type] = site.text;
+            }
+            if (site.identity) {
+                ctx.warn(file + ' .nameTag ' + site.id + ' 也用于名字匹配或存档，保留原文');
+                continue;
+            }
+            if (simple) simpleNames.add(site.text);
+            (ctx.manualNames ||= []).push({
+                file, where:'.nameTag ' + site.id, text:site.text, nameSite:site.id,
+                reason:template ? '名称标签仅支持纯文本，保留玩家名 %1$s、换行和颜色码' : '按实体类型显示的名称标签，仅支持纯文本',
+            });
+        }
         const skipDebug = (node) => { walk(node, (x) => { if (isStr(x) && !handled.has(x) && looksLikeText(x.value, 'loose')) debugSkipped++; handled.add(x); }); };
 
         // 选一个文件中没出现过的运行时变量名
@@ -3957,7 +4050,26 @@
             if (opts.bakeOf && injectRuntime && n.type === 'AssignmentExpression' && n.operator === '=' && n.left.type === 'MemberExpression' &&
                 UNTRANSLATABLE_ASSIGN.has(propName(n.left)) && !isStr(n.right) && !(n.right.type === 'Literal') && !inDebug(n)) {
                 const rt0 = n.right;
-                overrides.set(rt0, () => `${RT}.B(${renderOrig(rt0)})`);
+                if (nameTemplates.get(rt0) === null) return;
+                if (nameTemplates.has(rt0)) {
+                    // Never look up the player as a word, even if it matches a
+                    // dictionary label. An explicit manual edit takes priority.
+                    overrides.set(rt0, () => {
+                        const original = nameTemplates.get(rt0);
+                        const match = patterns.find(([, parts]) => parts.length === 2 && parts.join('%1$s') === original);
+                        const translated = match && opts.bakeOf(match[0]);
+                        if (!NS.validNameEdit(original, translated) || translated === original) return renderOrig(rt0);
+                        const literal = JSON.stringify(original);
+                        return `(function __lfmcNameTag(fmt, name) {
+  return (fmt === ${literal} ? ${JSON.stringify(translated)} : fmt).replace("%1$s", () => name);
+})(${literal}, String(${renderOrig(rt0.expressions[0])}))`;
+                    });
+                } else if (nameTables.has(rt0)) {
+                    overrides.set(rt0, () => `(function __lfmcEntityTag(__labels, __id) {
+  const __value = __labels[__id];
+  return (${JSON.stringify(nameTables.get(rt0))})[__id] === __value ? ${RT}.B(__value) : __value;
+})(${renderOrig(rt0.object)}, ${renderOrig(rt0.property)})`);
+                } else overrides.set(rt0, () => `${RT}.B(${renderOrig(rt0)})`);
                 usesRuntime = true;
                 bakeSites++;
             }
@@ -5329,6 +5441,13 @@
                     overrides.set(arg, () => `{"rawtext":[${payload}]}`);
                 }
             });
+        }
+        // A lower-case label can look like an identifier when considered
+        // alone. Keep it in its verified player-name template.
+        if (injectRuntime) for (const text of simpleNames) {
+            if (!patterns.some(([,p])=>p.join('%1$s') === text)) {
+                patterns.push([ctx.alloc(keyBase('fmt'),text,meta('fmt')),text.split('%1$s')]);
+            }
         }
         if (injectRuntime && opts.inspectionNames && inspectionRows(ast, src, opts.inspectionNames, patterns, overrides, RT,
             separator => ctx.alloc(keyBase('item_name'), '%1$s' + separator + '%2$s', meta('item_name')))) usesRuntime = true;

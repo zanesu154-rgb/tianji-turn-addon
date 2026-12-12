@@ -423,6 +423,8 @@
                     continue;
                 }
                 scriptInfos.set(p, NS.collectScriptInfo(txt));
+                const info = scriptInfos.get(p);
+                if (info.ast && txt.includes('nameTag')) info.nameSites = NS.manualNameSites(info.ast);
                 // 代码按冒号截取前半段（label.slice(0, label.indexOf(":"))、split(":")[0]）再显示
                 if (/\.indexOf\(\s*["'`]:["'`]\s*\)|\.split\(\s*["'`]:["'`]\s*\)\s*\[\s*0\s*\]/.test(txt)) colonPrefix = true;
             }
@@ -431,6 +433,28 @@
             const msg = `有 ${convertedScripts.size} 个脚本已经转换过（含 i18n 运行时），已原样保留不再处理${upgradedRuntimes ? `（其中 ${upgradedRuntimes} 个的运行时已更新到当前版本）` : ''}。这像是转换后的附加包：想修正提取结果，请用原始附加包重新转换`;
             log(msg, 'warn');
             ctx.warn(msg);
+        }
+        const nameSites = [...scriptInfos.values()].flatMap(info => info.nameSites || []);
+        if (nameSites.length) {
+            // #203: protect names that also serve as selector or comparison
+            // identities. Probe the same references as the static rename path.
+            const candidates = new Map(nameSites.map(u => [u, u.text.includes('%1$s') ?
+                u.text.split(/%1\$s|§.|\r?\n/).map(s=>s.trim()).filter(Boolean) : [u.text]]));
+            for (const file of allFiles) {
+                if (packOf(file)?.type !== 'BP' || !/\.(m?js|mcfunction|json)$/i.test(file) || /(^|\/)texts\//.test(file)) continue;
+                let src;
+                try { src = await fs.readText(file); } catch { continue; }
+                if (!/name|getEntities|summon/i.test(src)) continue;
+                for (const [u, parts] of candidates) {
+                    if (!parts.some(s => src.includes(s) || src.includes(JSON.stringify(s).slice(1,-1)))) continue;
+                    const pairs = new Map(parts.map(s => [s, s]));
+                    const probe = /\.m?js$/i.test(file) ? NS.renameNameRefsInScript : /\.json$/i.test(file) ? NS.renameNamesInJsonText : NS.renameSelectorNames;
+                    if (probe(src, pairs).n) {
+                        candidates.delete(u);
+                        u.identity = true;
+                    }
+                }
+            }
         }
         const indexedLanguages = new Set();
         const indexedPacks = new Set();
@@ -1335,6 +1359,8 @@
                 if (keep.size) keep.add(looseRoot + 'texts/languages.json');
                 for (const f of fs.list()) if (!keep.has(f)) fs.move(f, `${newRoot}/${f}`);
                 for (const rec of ctx.structureRecords || []) rec.file = `${newRoot}/${rec.file}`;
+                for (const u of ctx.manualNames || []) u.file = newRoot + '/' + u.file;
+                for (const u of ctx.untranslatable) if (u.where === '.nameTag =') u.file = newRoot + '/' + u.file;
                 for (const [k, v] of [...pending]) { pending.delete(k); pending.set(`${newRoot}/${k}`, v); }
                 if (ctx.packEntries.has('')) { ctx.packEntries.set(newRoot, ctx.packEntries.get('')); ctx.packEntries.delete(''); }
                 if (packLangs.has('')) {
@@ -2511,6 +2537,7 @@
         for (const [p, c] of pending) fs.writeText(p, c);
 
         // ---------------- 10. 翻译工作包 ----------------
+        if (ctx.manualNames) ctx.untranslatable.push(...ctx.manualNames);
         const trLangs = [...new Set([...ctx.translations.values()].flatMap(m => [...m.keys()]))];
         const rows = [['key', 'source_text', 'file', 'type', ...trLangs.map(l => `existing_${l}`)]];
         for (const [k, e] of ctx.entries) {
@@ -2643,7 +2670,7 @@
                 for (const u of list) {
                     if (session.hiddenCats.has(catOf(u))) continue;
                     const lim = session.limitOf(u.refs[0]);
-                    const key = lim && lim.auto ? '\u0001' + u.refs[0] : `${u.text}\u0000${u.reason || ''}\u0000${catOf(u)}`;
+                    const key = u.nameSite || (lim && lim.auto) ? '\u0001' + u.refs[0] : `${u.text}\u0000${u.reason || ''}\u0000${catOf(u)}`;
                     let g = groups.get(key);
                     if (!g) { g = { u, refs: [], files: [], count: 0 }; groups.set(key, g); out.push(g); }
                     g.refs.push(...u.refs);
@@ -2666,6 +2693,7 @@
                 const head = rows[0] || [];
                 const iRef = head.indexOf('ref'), iTr = head.indexOf('translation');
                 const iText = head.indexOf('text'), iFile = head.indexOf('file');
+                const iWhere = head.indexOf('where');
                 if (iRef < 0 || iTr < 0) throw new Error('表格缺少 ref 或 translation 列');
                 let applied = 0, skipped = 0;
                 const rest = [head];
@@ -2674,6 +2702,7 @@
                 const byText = new Map();
                 const byTextAny = new Map();
                 for (const u of fileItems) {
+                    if (u.nameSite) continue;
                     const k = u.file + '\u0000' + norm(u.text); if (!byText.has(k)) byText.set(k, []); byText.get(k).push(u.refs[0]);
                     const t = norm(u.text); if (!byTextAny.has(t)) byTextAny.set(t, []); byTextAny.get(t).push(u.refs[0]);
                 }
@@ -2686,12 +2715,21 @@
                     for (const ref of refs) {
                         if (!ref.startsWith('F|')) { sRefs.push(ref); continue; }
                         let targets = [ref];
-                        if (txt != null && (!byRef.has(ref) || norm(byRef.get(ref).text) !== txt)) {
+                        if (/^\.nameTag (?!=$)/.test(r[iWhere])) {
+                            const hits = fileItems.filter(u => u.nameSite && u.file === r[iFile] && u.where === r[iWhere] && norm(u.text) === txt);
+                            if (hits.length !== 1) { skipped++; continue; }
+                            targets = hits[0].refs;
+                        } else if (byRef.get(ref)?.nameSite || (txt != null && (!byRef.has(ref) || norm(byRef.get(ref).text) !== txt))) {
                             // 合并行的 file 是“a.js 等 3 处”：按原文在所有文件里找
                             targets = (iFile >= 0 && byText.get(r[iFile] + '\u0000' + txt)) || byTextAny.get(txt) || [];
                         }
                         if (!targets.length) { skipped++; continue; }
-                        for (const t of targets) { session.setValue(t, tr); applied++; }
+                        for (const t of targets) {
+                            const site = byRef.get(t);
+                            if (site?.nameSite && !NS.validNameEdit(site.text, norm(tr))) { skipped++; continue; }
+                            session.setValue(t, site?.nameSite ? norm(tr) : tr);
+                            applied++;
+                        }
                     }
                     if (sRefs.length) { const c = r.slice(); c[iRef] = sRefs.join(';'); rest.push(c); }
                 }
@@ -2712,7 +2750,7 @@
                     const to = values.has(ref) ? values.get(ref) : u.text;
                     if (cur === to) continue;
                     if (!byFile.has(u.file)) byFile.set(u.file, []);
-                    byFile.get(u.file).push({ from: cur, to, sub: u.where.startsWith('/'), ref });
+                    byFile.get(u.file).push({ from: cur, to, sub: u.where.startsWith('/'), nameSite:u.nameSite, ref });
                 }
                 let files = 0, missed = 0;
                 for (const [file, reps] of byFile) {
@@ -2749,16 +2787,17 @@
 
     function replaceInFile(file, src, reps) {
         let missed = 0;
+        const plain = reps.filter(r => !r.nameSite);
         const sub = (str) => {
             let out = str;
-            for (const r of reps) {
+            for (const r of plain) {
                 if (out === r.from) out = r.to;
                 else if (r.sub && out.includes(r.from)) out = out.split(r.from).join(r.to);
             }
             return out;
         };
         const hit = new Set();
-        const mark = (before, after) => { for (const r of reps) if (before !== after && (before === r.from || (r.sub && before.includes(r.from)))) hit.add(r); };
+        const mark = (before, after) => { for (const r of plain) if (before !== after && (before === r.from || (r.sub && before.includes(r.from)))) hit.add(r); };
         if (/\.json$/i.test(file)) {
             const data = parseJsonLenient(src);
             if (data === undefined) return { text: src, missed: reps.length, done: [] };
@@ -2777,8 +2816,26 @@
             try { ast = root.acorn.parse(src, { ecmaVersion: 'latest', sourceType: 'module', allowHashBang: true }); }
             catch (e) { return { text: src, missed: reps.length, done: [] }; }
             const edits = [];
+            const protectedNodes = new Set();
+            if (src.includes('nameTag')) {
+                const sites = NS.manualNameSites(ast, true);
+                for (const site of sites) protectedNodes.add(site.node);
+                for (const r of reps) {
+                    if (!r.nameSite || !NS.validNameEdit(r.from, r.to)) continue;
+                    const matches = sites.filter(s => s.id === r.nameSite && s.text === r.from);
+                    if (matches.length !== 1) continue;
+                    const {node} = matches[0];
+                    if (node.type === 'TemplateLiteral') {
+                        const parts = r.to.split('%1$s');
+                        if (parts.length !== node.quasis.length) continue;
+                        const escape = v => v.replace(/\\/g, '\\\\').replace(/`/g, '\\`').replace(/\$\{/g, '\\${').replace(/\n/g, '\\n');
+                        node.quasis.forEach((q,i) => edits.push([q.start, q.end, escape(parts[i])]));
+                    } else edits.push([node.start, node.end, JSON.stringify(r.to)]);
+                    hit.add(r);
+                }
+            }
             const visit = (n, inReg) => {
-                if (!n || typeof n.type !== 'string') return;
+                if (!n || typeof n.type !== 'string' || protectedNodes.has(n)) return;
                 if (n.type === 'CallExpression' && n.callee.type === 'MemberExpression' && n.callee.object && n.callee.object.name === '__i18n') inReg = true;
                 if (!inReg && n.type === 'Literal' && typeof n.value === 'string') {
                     const nv = sub(n.value);
