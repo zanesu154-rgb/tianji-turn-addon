@@ -1586,6 +1586,9 @@
     }
     return null;
   };
+  // #177: distinguish the player slot from translatable subjects, even for a name matching a registered ability.
+  const powerLimit = (lits) => lits?.length === 3 && lits[0] === "\\u00a7c" && lits[1] === " is at the max power limit (" &&
+    lits[2] === "). \\u00a77Remove one first, or raise the cap in Supes Config.";
   const one = (s) => {
     let k = m.get(s);
     if (k) return [{ translate: k }];
@@ -1637,6 +1640,7 @@
           if (ord && ord.length) { const a = []; ord.forEach((g, i) => { if (a[g - 1] === undefined) a[g - 1] = caps[i]; }); for (let i = 0; i < a.length; i++) if (a[i] === undefined) a[i] = ""; caps = a; }
           // "- Goal: %s." 的句号是字面量，里面的目标句自己也以句号结尾，对不上。句号改算进参数再试一次。
           const args = caps.map((cap, i) => {
+            if (i === 0 && powerLimit(lits)) return { text: cap };
             const next = lits[i + 1];
             if (next && /^[.!?]+$/.test(next)) {
               const withDot = T(cap + next), plain = T(cap);
@@ -2038,6 +2042,17 @@
       const lines = (t, els, endR) => {
         let hit = false;
         const ls = t.split("\\n");
+        // #177: the first parameter is a player name, not untranslated prose.
+        // Accept only the registered power-limit notice at its actual 62-column wrap.
+        const wrappedLimit = (nodes, left, right) => {
+          if (nodes.length !== 1 || !left.endsWith(" ") || !right) return false;
+          const node = nodes[0], args = node.with?.rawtext;
+          if (args?.length !== 2 || !args[0]?.text || /[\\u00a7\\r\\n]/.test(args[0].text) || !/^\\d+$/.test(args[1]?.text)) return false;
+          const lits = srcPat.get(node.translate)?.[0];
+          if (!powerLimit(lits)) return false;
+          const col = left.replace(/\\u00a7./g, "").length;
+          return col <= 63 && col + right.split(" ", 1)[0].length > 62 && back(node) === left + right;
+        };
         // 作者把几段拼成一页（"标题\\n\\n" + 说明 + "\\n\\n结尾"）：先找连续几行合起来正好是一条登记文字的（只查表，不做模糊匹配）
         const exactRun = (x) => {
           let k = m.get(x) || m.get(N(x));
@@ -2064,7 +2079,7 @@
             if (j === i) continue;
             const joined = ls.slice(i, j + 1).join(" ").replace(/[ \\t]{2,}/g, " ");
             const hitJ = exactRun(joined) || one(joined);
-            if (hitJ && residue(hitJ) === 0) {
+            if (hitJ && (residue(hitJ) === 0 || (j === i + 1 && wrappedLimit(hitJ, ls[i], ls[j])))) {
               // 每一行自己就能译完时，不要用跨行的短句式把它们粘成一行（学习监控的进度条）。
               let apart = true;
               for (let k = i; k <= j; k++) {

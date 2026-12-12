@@ -4,9 +4,11 @@ Grouped by date; each day shows the last version of that day (the current versio
 
 [简体中文](CHANGELOG.md)
 
-## 2026.12.13-144 (2026-12-13)
+## 2026.12.13-145 (2026-12-13)
 
 ### Fixed
+
+- Keep the Compound V power limit notice translated across archive page line wraps and preserve player names even when they match translated terms (#177).
 
 - Make the generated Directions label in the Compound V mastery guide translatable without changing the stat ID or value (#175).
 
