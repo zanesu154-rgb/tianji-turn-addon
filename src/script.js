@@ -3781,6 +3781,11 @@
                 if (!(v.type === 'TemplateLiteral' && v.expressions.length) && !(v.type === 'BinaryExpression' && v.operator === '+')) continue;
                 const parts = flattenConcat(v);
                 if (!parts || !parts.some(x => 'lit' in x)) continue;
+                // 动态键必须作为一个 translate 节点交给客户端，拆成 text 会直接显示键名。
+                if ((p.key.name || p.key.value) === 'translate' && isKeyTemplate(parts)) {
+                    markHandled(el);
+                    continue;
+                }
                 const els = buildElements(parts, 'rawtext');
                 if (!els || !els.length) continue;
                 markHandled(el);
