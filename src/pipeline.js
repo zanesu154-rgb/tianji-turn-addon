@@ -1705,7 +1705,11 @@
                 if (ui && !NS.btaSlotBetUi(pending.get(ui))) continue;
                 const hud = site.escort || site.countdown ? folder + 'hud.js' : null;
                 const missions = site.countdown ? folder + 'missions.js' : null;
-                if (!NS.btaSingleSlotSite(pending.get(file), pending.get(dictionary), scriptInfos.get(dictionary)?.ast,
+                // The caller may have no literals of its own and thus no pending rewrite.
+                const balanceScript = site.menuBalance && scriptInfos.get(file)?.ast &&
+                    NS.btaMenuBalanceCalls(pending.get(file) ?? await fs.readText(file), site.file);
+                if (site.menuBalance ? !balanceScript :
+                    !NS.btaSingleSlotSite(pending.get(file), pending.get(dictionary), scriptInfos.get(dictionary)?.ast,
                     site, pending.get(hud), pending.get(missions))) continue;
                 if ((site.balanceBody || site.slotBalance || site.coinBalance) && !NS.btaBalanceLine(pending.get(siteFolder + 'ui.js'))) continue;
                 const shared = site.sharedDictionary && (bp ? `${bp}/${site.sharedDictionary}` : site.sharedDictionary);
@@ -1740,7 +1744,7 @@
                 }
                 if (!templates.length && !site.narrator) continue;
                 if (!singleSlotSitesByRp.has(resource.root)) singleSlotSitesByRp.set(resource.root, []);
-                singleSlotSitesByRp.get(resource.root).push({ file, site, templates, hud, missions, ui });
+                singleSlotSitesByRp.get(resource.root).push({ file, site, templates, hud, missions, ui, balanceScript });
                 if (site.narrator) {
                     if (!narratorAliasesByRp.has(resource.root)) narratorAliasesByRp.set(resource.root, new Set());
                     const aliases = narratorAliasesByRp.get(resource.root);
@@ -2212,8 +2216,8 @@
             const statsForms = new Map();
             const slotMenus = new Map();
             const luckyResults = new Map();
-            const coinResults = new Map();
-            for (const { file, site, templates, hud, missions, ui } of sites) {
+            const coinResults = new Map(), menuBalances = new Map();
+            for (const { file, site, templates, hud, missions, ui, balanceScript } of sites) {
                 if (site.narrator) {
                     writeNarratorFallbacks(file, narratorAliasesByRp.get(pk.root), templates, output);
                     continue;
@@ -2241,6 +2245,9 @@
                 } else if (site.luckyWin || site.luckyMult || site.luckyDaily) {
                     if (!luckyResults.has(file)) luckyResults.set(file, { ui });
                     luckyResults.get(file)[site.luckyDaily ? 'daily' : site.luckyMult ? 'mult' : 'win'] = routes;
+                } else if (site.menuBalance) {
+                    pending.set(file, balanceScript);
+                    menuBalances.set(ui, routes);
                 } else if (site.coinResult) {
                     if (!coinResults.has(file)) coinResults.set(file, { ui });
                     coinResults.get(file)[site.field] = routes;
@@ -2272,6 +2279,7 @@
                 pending.set(file, NS.patchBtaCoinResult(pending.get(file), routes));
                 pending.set(ui, NS.patchBtaCasinoMenuBody(pending.get(ui)));
             }
+            for (const [ui, routes] of menuBalances) pending.set(ui, NS.patchBtaMenuBalances(pending.get(ui), routes));
             for (const [file, fields] of statsForms) pending.set(file, NS.patchBtaCasinoStats(pending.get(file), fields));
             for (const [file, { hud, sites }] of countdowns) {
                 const [mission, display] = NS.patchBtaCountdowns(pending.get(file), pending.get(hud), sites);

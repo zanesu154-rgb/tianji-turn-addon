@@ -6747,7 +6747,17 @@ function __lfmcBtaCombatLine(text) {
             ['es', 'script.lang.str_682', 'El {0}% de cada apuesta va al Mega Jackpot. ¡3 coronas se lo llevan todo!'],
         ],
     };
+    // #199: only hand a mapper to the menu that consumed this balance. No
+    // player cache, second economy read, or scan for numbers in player text.
+    const btaBalanceConsumers = {
+        'games/cards.js': ['playBlackjack', 'playBaccarat', 'playWar'],
+        'games/dice.js': ['playCraps', 'playLuckyDice'],
+        'games/poker.js': ['playPoker', 'humanAct'],
+        'games/shared.js': ['sharedLoop'],
+        'npcs.js': ['exchangeMenu', 'bankMenu', 'vaultMenu', 'pressMenu', 'guideMenu', 'npcInteract'],
+    };
     const btaSingleSlotSites = [
+        ...Object.keys(btaBalanceConsumers).map(file => ({ ...btaSlotBalance, file, menuBalance: true })),
         btaPaytableBonusSite, btaPaytableWildSite, btaPaytableJackpotSite,
         btaSlotCurrentBet,
         btaSlotBalance,
@@ -6989,6 +6999,88 @@ function __lfmcBtaCombatLine(text) {
 
     const btaReadLocale = `        let locale = "";
         try { locale = String(p.clientSystemInfo?.locale || "").toLowerCase().replace(/-/g, "_"); } catch { }`;
+
+    NS.btaMenuBalanceCalls = (script, path) => {
+        const names = btaBalanceConsumers[path];
+        const capture = '__lfmcMapBalance';
+        if (!script?.includes('balanceLine(p)') || script.includes(capture)) return;
+        let ast;
+        try { ast = parse(script); } catch { return; }
+        const ui = path.includes('/') ? '../ui.js' : './ui.js';
+        const imports = ast.body.filter(n => n.type === 'ImportDeclaration' && n.source.value === ui)
+            .flatMap(n => n.specifiers.filter(s => s.imported?.name === s.local.name).map(s => s.local.name));
+        if (!imports.includes('balanceLine') || !imports.includes('menu')) return;
+        const edits = [], blocks = new Set();
+        const text = n => script.slice(n.start,n.end);
+        walk(ast, n => {
+            if (n.type !== 'CallExpression' || n.callee.name !== 'menu' || n.arguments.length !== 4 ||
+                n.arguments[0].name !== 'p' || n.parent.type !== 'AwaitExpression') return;
+            const stmt = n.parent.parent.parent, block = stmt?.parent;
+            if (stmt?.type !== 'VariableDeclaration' || stmt.declarations.length !== 1 ||
+                block?.type !== 'BlockStatement' || blocks.has(block)) return;
+            let fn = block;
+            while (fn && fn.type !== 'FunctionDeclaration') fn = fn.parent;
+            if (!names.includes(fn?.id?.name)) return;
+            let body = n.arguments[2], start = stmt;
+            if (body.name === 'body') {
+                start = block.body.find(s => s.type === 'VariableDeclaration' && s.kind === 'const' &&
+                    s.declarations.length === 1 && s.declarations[0].id.name === 'body');
+                if (!start || start.start >= stmt.start) return;
+                body = start.declarations[0].init;
+                if (body?.type !== 'CallExpression' || propName(body.callee) !== 'join' || body.arguments[0]?.value !== '\n' ||
+                    body.callee.object.type !== 'ArrayExpression') return;
+                body = body.callee.object.elements[fn.id.name === 'humanAct' ? 4 : 0];
+                if (!body || text(body) !== 'balanceLine(p)') return;
+            } else {
+                const s = text(body);
+                if (path === 'npcs.js' ? !/ \+ '\\n(?:\\n)?' \+ balanceLine\(p\)(?: \+ '\\n' \+ |$)/.test(s)
+                    : s !== "balanceLine(p) + '\\n\\n' + last") return;
+            }
+            const call = 'balanceLine(p)', at = text(body).indexOf(call);
+            if (at < 0 || at !== text(body).lastIndexOf(call)) return;
+            blocks.add(block);
+            edits.push([start.start, `let ${capture}; `], [body.start + at + call.length - 1, `, f => ${capture} = f`],
+                [n.arguments[3].end, `, ${capture}`]);
+        });
+        if (!edits.length) return;
+        for (const [at, value] of edits.sort((a,b) => b[0] - a[0])) script = script.slice(0,at) + value + script.slice(at);
+        return script;
+    };
+    NS.patchBtaMenuBalances = (ui, routes) => {
+        const pairs = btaCasinoBalanceKeys.filter(([lang]) => routes[lang]).map(([lang,,s]) => [s,routes[lang]]);
+        const helper = `export function balanceLine(p, collect = null) {
+  const funds = [fmt(chips(p)), fmt(cash(p))];
+  const line = t(p, 'balance', ...funds);
+  if (typeof collect === 'function') collect(mapped => {
+    const match = ${JSON.stringify(pairs)}.find(([s]) => s.replace('{0}',funds[0]).replace('{1}',funds[1]) === line);
+    if (!match) return mapped;
+    const route = match[1];
+${btaReadLocale}
+    if (!(locale ? route.locales.includes(locale) : route.legacy)) return mapped;
+    const parts = typeof mapped === 'string' ? [{text:mapped}] : mapped?.rawtext;
+    if (!Array.isArray(parts)) return mapped;
+    const translation = {translate:route.key, with:funds};
+    for (let i = 0; i < parts.length; i++) {
+      const text = parts[i].text;
+      if (typeof text !== 'string') continue;
+      const rawtext = parts.slice();
+      // M() may move the final formatting reset onto a following newline.
+      if (text === line.slice(0,-2) && parts[i+1]?.text?.startsWith('§r\\n')) {
+        rawtext.splice(i,2,translation,{text:parts[i+1].text.slice(2)});
+        return {rawtext};
+      }
+      const at = text.indexOf(line), end = at + line.length;
+      if (at < 0 || (at && text[at-1] !== '\\n') || (end < text.length && text[end] !== '\\n')) continue;
+      rawtext.splice(i,1,...(at ? [{text:text.slice(0,at)}] : []),translation,
+        ...(end < text.length ? [{text:text.slice(end)}] : []));
+      return {rawtext};
+    }
+    return mapped;
+  });
+  return line;
+}`;
+        return NS.patchBtaCasinoMenuBody(ui).replace(btaBalanceLine, () => helper);
+    };
 
     NS.btaSlotBetFields = (script, ast) => ast && btaSlotBetCall(script) &&
         btaSingleSlotNodes(ast, btaSlotCurrentBet).length === btaSlotCurrentBet.keys.length
