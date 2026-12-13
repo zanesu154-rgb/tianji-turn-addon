@@ -6747,10 +6747,76 @@ function __lfmcBtaCombatLine(text) {
             ['es', 'script.lang.str_682', 'El {0}% de cada apuesta va al Mega Jackpot. ¡3 coronas se lo llevan todo!'],
         ],
     };
+    // #318: only the array expanded into the roulette form. The same
+    // dictionary also supplies plain strings for results and game logic.
+    NS.btaRouletteOptions = (game, dict, source) => {
+        if (!game || !dict) return;
+        const imported = (name,path) => game.body.some(n => n.type === 'ImportDeclaration' && n.source.value === path &&
+            n.specifiers.some(s => s.imported?.name === name && s.local.name === name));
+        if (!imported('t','../core.js') || !imported('ModalFormData','@minecraft/server-ui')) return;
+        const anchor = "types.map(k => t(pp, 'rl.t.' + k))";
+        if (source.indexOf(anchor) < 0 || source.indexOf(anchor) !== source.lastIndexOf(anchor)) return;
+        let found = false;
+        walk(game, n => {
+            if (n.type !== 'SpreadElement' || source.slice(n.argument.start,n.argument.end) !== anchor) return;
+            const array = n.parent, call = array.parent;
+            if (array.type !== 'ArrayExpression' || call?.arguments?.[1] !== array || propName(call.callee) !== 'dropdown') return;
+            let callback = call.parent;
+            while (callback && callback.type !== 'ArrowFunctionExpression') callback = callback.parent;
+            const loop = callback?.parent;
+            if (loop?.type !== 'CallExpression' || propName(loop.callee) !== 'forEach' ||
+                loop.callee.object.name !== 'R_GROUPS' || loop.arguments[0] !== callback ||
+                callback.params[0]?.elements?.[1]?.name !== 'types') return;
+            let fn = loop.parent;
+            while (fn && fn.type !== 'FunctionDeclaration') fn = fn.parent;
+            if (fn?.id?.name !== 'playRoulette' || call.callee.object?.name !== 'f' ||
+                call.parent?.parent !== callback.body || loop.parent?.type !== 'ExpressionStatement') return;
+            // The form and the loop must share a block. Reject local aliases,
+            // rebindings or parameters that hide the imports or group table.
+            const block = loop.parent.parent;
+            const form = block?.body?.flatMap?.(s => s.kind === 'const' ? s.declarations : []).find(d => d.id.name === 'f');
+            let init = form?.init;
+            if (init?.type === 'CallExpression' && propName(init.callee) === 'title') init = init.callee.object;
+            if (init?.type !== 'NewExpression' || init.callee.name !== 'ModalFormData' || form.start >= loop.start) return;
+            found = true;
+            walk(fn, id => {
+                if (id.type !== 'Identifier') return;
+                const p = id.parent;
+                if (id.name === 't' && !(p.type === 'CallExpression' && p.callee === id)) found = false;
+                if (id.name === 'ModalFormData' && id !== init.callee) found = false;
+                if (id.name === 'R_GROUPS' && !(p.object === id && propName(p) === 'forEach')) found = false;
+                if (id.name === 'f' && id !== form.id && p.object !== id && p.type !== 'ReturnStatement' &&
+                    !(p.type === 'CallExpression' && p.callee.name === 'show' && p.arguments[1] === id)) found = false;
+            });
+        });
+        if (!found) return;
+        const decl = (ast,id) => ast.body.flatMap(n => (n.declaration || n).declarations || []).find(d => d.id.name === id)?.init;
+        const codes = decl(game,'R_GROUPS')?.elements?.flatMap(g => g?.elements?.[1]?.elements?.map(s=>s?.value) || []);
+        const pairs = {red:[312,758],black:[108,574],even:[313,759],odd:[314,760],
+            dozen1:[315,761],dozen2:[316,762],dozen3:[317,763],col1:[318,764],col2:[319,765],col3:[320,766]};
+        if (codes?.length !== 12 || ![...Object.keys(pairs),'low','high'].every(k=>codes.includes(k))) return;
+        const fields = [];
+        for (const [i,lang] of ['en','es'].entries()) {
+            const table = decl(dict,lang);
+            const value = name => {
+                const props = table?.properties?.filter(p => propKey(p) === name);
+                if (props?.length === 1 && isStr(props[0].value)) return props[0].value.value;
+            };
+            if (value('rl.t.red') !== value('color.red') || value('rl.t.black') !== value('color.black') ||
+                value('rl.t.black') !== value('col.black') || !['low','high'].every(k=>/^\d+-\d+$/.test(value('rl.t.'+k)))) return;
+            for (const [id,keys] of Object.entries(pairs)) {
+                const label = value('rl.t.'+id);
+                if (!label || fields.some(row => row.source === label)) return;
+                fields.push({key:'script.lang.str_'+keys[i], source:label});
+            }
+        }
+        return {fields,anchor};
+    };
+
     // #316/#318: A previous bilingual export may have used a resource name
     // instead of a script key. Reproduce that choice only for the original
     // language and the corresponding ID, never from an arbitrary equal value.
-    NS.btaMenuHistory = (sando, casino, en, es, previous, authorNames) => {
+    NS.btaMenuHistory = (sando, casino, en, es, previous, authorNames, roulette) => {
         if (!sando || !casino || !en || !es) return;
         const property = (obj, field) => {
             const found = obj?.properties?.filter(p => propKey(p) === field);
@@ -6844,6 +6910,14 @@ function __lfmcBtaCombatLine(text) {
         if (['rl.t.red','color.red'].every(f => literal(a,f) === 'Red' && literal(b,f) === 'Rojo')) {
             menu.set('Red',null);
             controls.push([key(312),'Red']);
+        }
+        // A deleted label must not be matched to the next option.
+        if (roulette?.fields.some(({key:k}) => !en.has(k)) &&
+            roulette.fields.every(({key:k,source}) => !en.has(k) || en.get(k) === source)) {
+            for (const {key:k, source} of roulette.fields) if (!menu.has(source)) {
+                menu.set(source,null);
+                controls.push([k,source]);
+            }
         }
         for (const { k, alias, value } of linked) {
             const used = legacy && missing(k) && previous.get(alias)?.trim();

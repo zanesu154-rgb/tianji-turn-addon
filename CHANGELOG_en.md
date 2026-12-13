@@ -4,10 +4,11 @@ Grouped by date; each day shows the last version of that day (the current versio
 
 [简体中文](CHANGELOG.md)
 
-## 2026.12.13-171 (2026-12-13)
+## 2026.12.13-172 (2026-12-13)
 
 ### Fixed
 
+- Use the existing English and Spanish labels for BTA6 roulette dropdowns. Missing options fall back individually, preserving numeric ranges and default selections (#318, #199).
 - Keep BTA6 menu titles and buttons aligned when importing only Chinese from a bilingual export. Preserve separate translations for game titles, colors and resources with matching names (#316, #318).
 - BTA6 repeat, deal, poker stakes and other amount buttons now use the matching author language. Chinese-only histories with numbered arguments keep call and fold on their own keys (#199, #315).
 - BTA6 dice, card, racing and counter menus now use the original English and Spanish balance keys while preserving amounts, formatting and adjacent rows (#199).
