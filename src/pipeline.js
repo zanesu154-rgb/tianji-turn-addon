@@ -114,7 +114,7 @@
 
     // #211: subpack texts overlay the same paths in their own RP. Keep them
     // out of the global history indices and use the final parent lang files.
-    async function fillSubpackTexts(fs, pending, pk, packOf, sourceLang, targets) {
+    async function fillSubpackTexts(fs, pending, pk, packOf, sourceLang, targets, overrides) {
         const folders = pk.manifest.subpacks;
         if (!Array.isArray(folders) || !folders.length) return;
         const root = pk.root ? pk.root + '/' : '';
@@ -170,7 +170,8 @@
                     const value = shared && translated?.trim() && translated !== main?.get(k) ? translated : fallback;
                     if (value == null) continue;
                     if (!old?.map.has(k)) additions.push(k + '=' + value);
-                    else if (old.map.get(k) === fallback && value !== fallback) refresh.set(k,value);
+                    else if (old.map.get(k) !== value && (old.map.get(k) === fallback ||
+                        overrides.get(k)?.oldLabels?.get(lang) === old.map.get(k))) refresh.set(k,value);
                 }
                 let raw = old?.raw ?? '';
                 // Refresh only untouched generated fallbacks. Leave authored
@@ -2688,6 +2689,7 @@
                 if (e && ctx.sourceOverride.size) raw = raw.replace(/^([^#\s=][^=\r\n]*)=([^\r\n]*)$/gm, (line, k, v) => {
                     const o = ctx.sourceOverride.get(k.trim());
                     if (!o || !entries.has(k.trim())) return line;
+                    if (o.oldLabels && (authorKeys.has(k.trim()) || o.oldLabels.get(lang) !== v)) return line;
                     const nv = toLangValue(o.value);
                     if (v === nv) return line;
                     // 只替换还是旧原文的（源语言、还没翻译的语言）；已经翻好的译文保留
@@ -2783,7 +2785,7 @@
                 writeBankHistory(pk, written);
                 writeTaxiEntry(pk, written);
                 writePaytable(pk, written);
-                if (opt.fillMissing) await fillSubpackTexts(fs, pending, pk, packOf, sourceLang, opt.targetLangs);
+                if (opt.fillMissing) await fillSubpackTexts(fs, pending, pk, packOf, sourceLang, opt.targetLangs, ctx.sourceOverride);
             }
             if (written.length) await writeLanguagesJson(fs, pending, pk.root, written);
         }
