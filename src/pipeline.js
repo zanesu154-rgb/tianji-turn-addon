@@ -472,7 +472,7 @@
                 for (const file of tables) indexedLanguages.add(file);
             }
         }
-        const gangTags = new Map(), menuAmountSites = new Map();
+        const gangTags = new Map(), menuAmountSites = new Map(), rouletteOptions = new Map();
         const skillHuds = new Map(), hudSeries = new Map(), hudFiles = new Set();
         if (opt.injectRuntime) for (const bp of packs.filter(pk => pk.type === 'BP')) {
             const folder = (bp.root ? bp.root + '/' : '') + 'scripts/';
@@ -480,6 +480,10 @@
                 for (const [path,site] of NS.btaGangTagSites(folder,scriptInfos) || []) gangTags.set(path,site);
                 const casino = folder + 'casino/';
                 menuAmountSites.set(casino, await NS.btaMenuAmountSites(casino, scriptInfos, fs));
+                const game = casino + 'games/shared.js', lang = casino + 'lang.js';
+                const options = scriptInfos.has(game) && NS.btaRouletteOptions(scriptInfos.get(game).ast,
+                    scriptInfos.get(lang)?.ast, await fs.readText(game));
+                if (options) rouletteOptions.set(lang,options);
             }
             // #173: the HUD transmits byte offsets, and uses the order of the dispatch and mode tables.
             const file = folder + 'system/ce_gauge.js', life = folder + 'system/player_lifecycle.js';
@@ -642,7 +646,7 @@
                 ![...packLangs].some(([root,tables]) => root !== rp.root && [...tables.values()].some(({map}) =>
                     [...map.keys()].some(k => /^script\.lang\.str(?:_\d+)?$/.test(k))))) {
                 const names = NS.btaMenuHistory(scriptInfos.get(sandoLang).ast, scriptInfos.get(casinoDictionary).ast,
-                    languages.get('en_US')?.map, languages.get('es_ES')?.map, historical, authorKeys);
+                    languages.get('en_US')?.map, languages.get('es_ES')?.map, historical, authorKeys, rouletteOptions.get(casinoDictionary));
                 if (names && [...names.controls, ...names.itemControls].every(([k,v]) =>
                     !authorKeys.has(k) && (!languages.get('en_US').map.has(k) || languages.get('en_US').map.get(k) === v))) {
                     ctx.btaMenuNames ??= new Map();
@@ -1714,6 +1718,15 @@
             const slots = casino + 'games/slots.js', casinoCore = casino + 'core.js', casinoDict = casino + 'lang.js';
             const slotScript = pending.get(slots), casinoLang = pending.get(casinoDict), casinoAst = scriptInfos.get(casinoDict)?.ast;
             const ownsCasinoKey = ({ key }) => ctx.keyFiles.get(key)?.size === 1 && ctx.keyFiles.get(key).has(casinoDict);
+            const options = rouletteOptions.get(casinoDict), game = casino + 'games/shared.js';
+            const shared = pending.get(game);
+            if (options && shared && options.fields.every(row => ownsCasinoKey(row) &&
+                    casinoLang?.includes(JSON.stringify([row.source,row.key])))) {
+                const head = /f\.dropdown\(([\w$]+)\.M\(t\(pp, key\)\), \[\1\.M\(t\(pp, 'none'\)\), \.\.\./.exec(shared);
+                if (head && shared.startsWith(options.anchor,head.index + head[0].length)) {
+                    pending.set(game,shared.replace(options.anchor, () => `${head[1]}.MA(${options.anchor})`));
+                }
+            }
             const symbols = NS.btaPaytableRoutes(slotScript, pending.get(casinoCore), casinoLang, casinoAst).filter(ownsCasinoKey);
             if (symbols.length) {
                 const notes = NS.btaPaytableNoteGroups(slotScript, casinoAst).flat().filter(({ key, source }) =>

@@ -1,5 +1,5 @@
 // Synthetic dictionaries. Identical display values have different owners.
-module.exports = async function menuHistory(NS, MemFS, check) {
+function makeMenuHistory(NS, MemFS) {
     const root = 'BP/scripts/', file = root + 'casino/lang.js', rp = 'RP/texts/';
     const manifest = (type,i,v = 0) => JSON.stringify({format_version:2,
         header:{version:[2,7,v],name:type,description:type,uuid:'dfcee750-6a52-4242-a6cd-c52a48c69c2'+i},modules:[{type}]});
@@ -28,7 +28,7 @@ module.exports = async function menuHistory(NS, MemFS, check) {
     names.set(net,['Net','Red']);
     const join = rows => rows.map(([k,v])=>k+'='+v+'\n').join('');
     const mark = '## ==== addon-i18n ====\n';
-    async function run({legacy=false,omit,version=0,other=false,conflict=false,feedback,zhOnly=false}={}) {
+    async function run({legacy=false,omit,version=0,other=false,conflict=false,feedback,zhOnly=false,extra=[],runtime=true}={}) {
         const series = [...labels].filter(([n])=>!legacy || n < 100);
         const files = new MemFS([
             ['BP/manifest.json',manifest('data',1,version)], ['RP/manifest.json',manifest('resources',2)],
@@ -39,17 +39,23 @@ module.exports = async function menuHistory(NS, MemFS, check) {
             [rp+'es_ES.lang',join([...names].map(([k,[,v]])=>[k,v]))],
             [rp+'zh_CN.lang',feedback ?? mark+join([...names.keys()].map(k=>[k,'资源名'+k]))+
                 join(series.filter(([n])=>n!==omit).map(([n])=>[key(n),'标题'+n]))],
+            ...extra,
             ...other ? [['RP2/manifest.json',manifest('resources',3)],['RP2/texts/en_US.lang',key(208)+'=Foreign\n']] : [],
         ]);
-        const {ctx} = await NS.runPipeline(files,{targetLangs:['en_US','zh_CN'],fillMissing:true});
+        const {ctx} = await NS.runPipeline(files,{targetLangs:['en_US','zh_CN'],fillMissing:true,injectRuntime:runtime});
         const source = files.files.get(file);
         const ast = acorn.parse(source,{sourceType:'module',ecmaVersion:'latest'});
         const pairs = ast.body.filter(s=>s.expression?.callee?.property?.name==='reg')
             .flatMap(s=>s.expression.arguments[0].elements.map(e=>e.elements.map(n=>n.value)));
         const id = v => new Map(pairs).get(v);
         const raw = files.files.get(rp+'zh_CN.lang');
-        return {id, raw, zh:NS.parseLang(raw), pinned:ctx.btaMenuNames?.has(file)};
+        return {id, raw, files:files.files, zh:NS.parseLang(raw), pinned:ctx.btaMenuNames?.has(file)};
     }
+    return {en,es,labels,key,net,horse,run};
+}
+
+module.exports = async function menuHistory(NS, MemFS, check) {
+    const {en,es,labels,key,net,horse,run} = makeMenuHistory(NS,MemFS);
     const a = await run();
     check('#318 different script and resource translations survive bilingual input',
         a.id(en['game.horse_race'])===key(208) && a.id(es['game.horse_race'])===key(661) &&
@@ -91,3 +97,4 @@ module.exports = async function menuHistory(NS, MemFS, check) {
     check('#316 two independent multiline conflicts decline the layout, one custom line break does not',
         (await run({feedback:single,zhOnly:true})).pinned && !(await run({feedback:shifted,zhOnly:true})).pinned);
 };
+module.exports.makeMenuHistory = makeMenuHistory;
