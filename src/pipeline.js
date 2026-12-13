@@ -426,6 +426,9 @@
                 const info = scriptInfos.get(p);
                 if (info.ast && txt.includes('itemGive')) info.hasItemGive = true;
                 if (info.ast && txt.includes('nameTag')) info.nameSites = NS.manualNameSites(info.ast);
+                if (info.ast && /\bsummon[ \t]/.test(txt) && txt.includes('minecraft:entity_spawned')) {
+                    (info.nameSites ||= []).push(...NS.summonNameSites(info.ast));
+                }
                 // 代码按冒号截取前半段（label.slice(0, label.indexOf(":"))、split(":")[0]）再显示
                 if (/\.indexOf\(\s*["'`]:["'`]\s*\)|\.split\(\s*["'`]:["'`]\s*\)\s*\[\s*0\s*\]/.test(txt)) colonPrefix = true;
             }
@@ -450,10 +453,11 @@
                 try { src = await fs.readText(file); } catch { continue; }
                 if (!/name|getEntities|summon/i.test(src)) continue;
                 for (const [u, parts] of candidates) {
-                    if (!parts.some(s => src.includes(s) || src.includes(JSON.stringify(s).slice(1,-1)))) continue;
+                    const probeText = u.summon ? src.replace(/\\(?:x[aA]7|u00[aA]7)/g,'§') : src;
+                    if (!parts.some(s => probeText.includes(s) || probeText.includes(JSON.stringify(s).slice(1,-1)))) continue;
                     const pairs = new Map(parts.map(s => [s, s]));
                     const probe = /\.m?js$/i.test(file) ? NS.renameNameRefsInScript : /\.json$/i.test(file) ? NS.renameNamesInJsonText : NS.renameSelectorNames;
-                    if (probe(src, pairs).n) {
+                    if (probe(probeText, pairs).n) {
                         candidates.delete(u);
                         u.identity = true;
                     }
@@ -968,6 +972,21 @@
                 return value;
             };
             log(`[脚本] 名字标签等只认纯文字的位置按简体中文固定写入${userLang ? `（使用上传的译文 ${userLang.size} 条）` : ''}`, 'warn');
+        }
+
+        // #225: a custom name may differ from the entity's default name.
+        // Only use a uniquely owned resource with the same original label.
+        if (bakeOf && opt.injectRuntime) for (const site of nameSites) {
+            if (!site.summon || site.identity) continue;
+            const k = 'entity.' + site.summon + '.name';
+            const owners = [...packLangs.values()].filter(langs => [...langs.values()].some(t => t.map.has(k)));
+            const original = owners.length === 1 && owners[0].get('en_US')?.map.get(k);
+            const color = site.text.match(/^(?:§.)*/)[0];
+            if (!original || (original !== site.text && original !== site.text.slice(color.length))) continue;
+            const translated = bakeOf(k);
+            if (!translated || typeof translated !== 'string') continue;
+            const value = translated.startsWith('§') ? translated : color + translated;
+            if (value !== site.text && NS.validNameEdit(site.text,value,site.id)) site.summonFixed = value;
         }
 
         // 包里自定义的物品 / 方块 / 实体 ID → 名称翻译键（给“把 ID 拼成英文名”的脚本函数用）
@@ -2737,7 +2756,7 @@
         ctx.untranslatable.forEach((u, i) => { if (!u.refs.length) u.refs.push(`F|${i}`); });
         const manualSession = makeAddonManualSession(ctx.untranslatable, structureSession);
         // 结构里的条目带 ref：在 translation 列填译文后可在编辑器里“导入翻译表”写回结构
-        const untrRows = [['ref', 'file', 'where', 'text', 'reason', 'count', 'translation'], ...ctx.untranslatable.map(u => [u.refs.join(';'), u.file, u.where, u.text, u.reason, u.count, ''])];
+        const untrRows = [['ref', 'file', 'where', 'text', 'reason', 'count', 'translation'], ...ctx.untranslatable.map(u => [u.refs.join(';'), u.file, u.where, u.text, u.reason, u.count, u.summonFixed ?? ''])];
         const untranslatableCsv = '﻿' + untrRows.map(r => r.map(csvCell).join(',')).join('\r\n');
         // 玩家输入匹配表：按内部标记 / 回答汇总，列出已支持的语言，留空列给要补充的语言
         let inputCsv = null;
@@ -2807,6 +2826,7 @@
         const byRef = new Map(fileItems.map(u => [u.refs[0], u]));
         const values = new Map();      // F 引用 → 新文字
         const writtenVals = new Map(); // F 引用 → 已写进文件的文字
+        const initial = ref => byRef.get(ref).summonFixed ?? byRef.get(ref).text;
         const appliedNames = new Map(); // 实体原名 → 已同步进命令 / 脚本的新名
         const S = structureSession;
         const T = NS.NBT && NS.NBT.T;
@@ -2822,11 +2842,11 @@
                 return S ? S.resolve(ref) : null;
             },
             getText(ref) {
-                if (byRef.has(ref)) return values.has(ref) ? values.get(ref) : byRef.get(ref).text;
+                if (byRef.has(ref)) return values.has(ref) ? values.get(ref) : initial(ref);
                 return S ? S.getText(ref) : null;
             },
             setValue(ref, v) {
-                if (byRef.has(ref)) { if (v === byRef.get(ref).text) values.delete(ref); else values.set(ref, v); return v; }
+                if (byRef.has(ref)) { if (v === initial(ref)) values.delete(ref); else values.set(ref, v); return v; }
                 return S.setValue(ref, v);
             },
             limitOf(ref) { return byRef.has(ref) ? null : (S && S.limitOf ? S.limitOf(ref) : null); },
@@ -2917,11 +2937,11 @@
                 // 已经写回过一次（先下载、又改了）：从上次写进去的文字改起，改回原文也能写回
                 for (const ref of new Set([...values.keys(), ...writtenVals.keys()])) {
                     const u = byRef.get(ref);
-                    const cur = writtenVals.has(ref) ? writtenVals.get(ref) : u.text;
-                    const to = values.has(ref) ? values.get(ref) : u.text;
+                    const cur = writtenVals.has(ref) ? writtenVals.get(ref) : initial(ref);
+                    const to = values.has(ref) ? values.get(ref) : initial(ref);
                     if (cur === to) continue;
                     if (!byFile.has(u.file)) byFile.set(u.file, []);
-                    byFile.get(u.file).push({ from: cur, to, sub: u.where.startsWith('/'), nameSite:u.nameSite, ref });
+                    byFile.get(u.file).push({ from: cur, to, sub: u.where.startsWith('/'), nameSite:u.nameSite, quoted:u.quoted, ref });
                 }
                 let files = 0, missed = 0;
                 for (const [file, reps] of byFile) {
@@ -2930,7 +2950,7 @@
                     const r = replaceInFile(file, src, reps);
                     missed += r.missed;
                     if (r.text !== src) { fs.writeText(file, r.text); files++; }
-                    for (const x of (r.done || reps)) { if (x.to === byRef.get(x.ref).text) writtenVals.delete(x.ref); else writtenVals.set(x.ref, x.to); }
+                    for (const x of (r.done || reps)) { if (x.to === initial(x.ref)) writtenVals.delete(x.ref); else writtenVals.set(x.ref, x.to); }
                 }
                 // 实体名（脚本 .nameTag = / 结构里的实体名字标签）改了：别的文件里按名字找它的地方一起改，
                 // 不然 @e[name=旧名]、nameTag === "旧名"、getEntities({ name: "旧名" }) 会找不到这个实体
@@ -2989,16 +3009,19 @@
             const edits = [];
             const protectedNodes = new Set();
             const hasLabels = src.includes('nameTag') || src.includes('_collectionLabels');
-            if (hasLabels || src.includes('itemGive')) {
+            const summons = /\bsummon[ \t]/.test(src) && src.includes('minecraft:entity_spawned');
+            if (hasLabels || src.includes('itemGive') || summons) {
                 const sites = hasLabels ? NS.manualNameSites(ast, true) : [];
                 if (src.includes('itemGive')) sites.push(...NS.itemNameSites(ast));
+                if (summons) sites.push(...NS.summonNameSites(ast));
                 for (const site of sites) protectedNodes.add(site.protect || site.node);
                 for (const r of reps) {
                     if (!r.nameSite || !NS.validNameEdit(r.from, r.to, r.nameSite)) continue;
                     const matches = sites.filter(s => s.id === r.nameSite && s.text === r.from);
                     if (matches.length !== 1) continue;
-                    const {node, prefix = ''} = matches[0];
-                    if (node.type === 'TemplateLiteral') {
+                    const {node, prefix = '', tail, renderName} = matches[0];
+                    if (renderName) edits.push([tail.start, tail.end, renderName(r.to,r.quoted)]);
+                    else if (node.type === 'TemplateLiteral') {
                         const parts = r.to.split('%1$s');
                         if (parts.length !== node.quasis.length) continue;
                         const escape = v => v.replace(/\\/g, '\\\\').replace(/`/g, '\\`').replace(/\$\{/g, '\\${').replace(/\n/g, '\\n');
