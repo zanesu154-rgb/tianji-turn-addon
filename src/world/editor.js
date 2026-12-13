@@ -250,6 +250,10 @@
         manual.append(
             el('div', { class: 'nbt-tools' },
                 el('button', { class: 'btn btn-secondary btn-sm', text: L('e_export'), onclick: () => downloadCsv && downloadCsv(session.workbook()['untranslatable.csv']) }),
+                ...(session.embedded?.manualSession ? [el('button', {
+                    class: 'btn btn-secondary btn-sm', text: L('e_export_packs'),
+                    onclick: () => downloadCsv && downloadCsv(session.workbook()['packs_untranslatable.csv'], 'packs_untranslatable'),
+                })] : []),
                 el('button', { class: 'btn btn-secondary btn-sm', text: L('e_import'), onclick: () => fileIn.click() }),
                 fileIn, importMsg),
             el('p', { class: 'nbt-hint', text: L('e_csv_hint') }),
