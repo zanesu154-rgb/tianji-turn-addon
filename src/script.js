@@ -5349,7 +5349,7 @@ function ${tag}Bar(lines, entries, sep) {
         tables.notes.forEach(nt => ctx.warn(`${file}: ${nt}`));
 
         // ---- 玩家输入匹配表：只导出供补充其他语言的说法 ----
-        for (const r of collectInputTables(ast, file)) ctx.inputTables.push(r);
+        if (!opts.offlineLanguage) for (const r of collectInputTables(ast, file)) ctx.inputTables.push(r);
 
         // ---- 第三遍：登记其余“像玩家文本”的字符串到运行时映射 ----
         // 属于玩家输入归一化表（INPUT_TERMS、WHOLE_INPUT、aliases…）的字符串不登记
@@ -7066,6 +7066,84 @@ const ${RT}_wantedUp = (p, level, reason) => {
     }
     NS.upgradeRuntime = upgradeRuntime;
     NS.collectScriptInfo = collectScriptInfo;
+
+    // #227: recognize paired dialogue translators first. An unimported filename
+    // (or a "locales" directory) alone is not evidence of a private dictionary.
+    NS.offlineLanguageFiles = function (root, modules, files, infos) {
+        const translators = new Set(), helpers = new Set();
+        for (const file of files) {
+            if (!file.startsWith(root + 'scripts/')) return [];
+            const body = infos.get(file)?.ast?.body;
+            if (!body) return [];
+            const exports = body.filter(n => n.type.startsWith('Export'));
+            const pair = (a, b) => exports.length === 2 && [a, b].every(name =>
+                exports.some(n => n.declaration?.type === 'FunctionDeclaration' && n.declaration.id.name === name));
+            if (pair('protectProperNames', 'enforceProperNamesInOutput')) helpers.add(file);
+            if (!pair('translateInput', 'translateOutput')) continue;
+            const rows = body.flatMap(n => n.kind === 'const' ? n.declarations : [])
+                .find(d => d.id.name === 'DIALOGUE_DATA')?.init?.elements;
+            if (rows?.length && rows.every(r => r?.properties?.length === 3 &&
+                ['s', 'v', 'd'].every(k => r.properties.some(p => propKey(p) === k &&
+                    (k === 'd' ? typeof p.value.value === 'boolean' : isStr(p.value)))))) translators.add(file);
+        }
+        if (!translators.size) return [];
+
+        // Trace every script entry, including re-exports and literal import().
+        // Ambiguous, missing or computed dependencies keep the normal extraction.
+        const pending = [], reachable = new Set(), scripts = root + 'scripts/';
+        for (const mod of modules) {
+            if (mod?.type !== 'script') continue;
+            if (typeof mod.entry !== 'string' || (mod.language && mod.language !== 'javascript')) return [];
+            const file = root + mod.entry;
+            if (!files.has(file)) return [];
+            pending.push(file);
+        }
+        if (!pending.length) return [];
+        const resolve = (file, spec) => {
+            if (typeof spec !== 'string' || !/^\.\.?\//.test(spec)) return;
+            const parts = file.slice(scripts.length).split('/');
+            parts.pop();
+            for (const part of spec.split('/')) {
+                if (part === '.') continue;
+                if (part === '..') {
+                    if (!parts.length) return;
+                    parts.pop();
+                } else if (!part || /[\\%?#]/.test(part)) return;
+                else parts.push(part);
+            }
+            const path = scripts + parts.join('/');
+            const matches = [path, path + '.js', path + '.mjs'].filter(p => files.has(p));
+            if (matches.length === 1) return matches[0];
+        };
+        while (pending.length) {
+            const file = pending.pop();
+            if (reachable.has(file)) continue;
+            reachable.add(file);
+            let unknown = false;
+            walk(infos.get(file).ast, n => {
+                if (n.type === 'ImportDeclaration' || n.type === 'ImportExpression' ||
+                    (n.source && (n.type === 'ExportAllDeclaration' || n.type === 'ExportNamedDeclaration'))) {
+                    const spec = n.source.value;
+                    if (/^@minecraft\/[\w-]+$/.test(spec)) return;
+                    const target = resolve(file, spec);
+                    if (target) pending.push(target);
+                    else unknown = true;
+                }
+                if ((n.type === 'CallExpression' || n.type === 'NewExpression') &&
+                    ['require', 'eval', 'Function'].includes(n.callee.name || propName(n.callee))) unknown = true;
+            });
+            if (unknown) return [];
+        }
+        const offline = [...translators].filter(file => !reachable.has(file));
+        for (const file of offline.slice()) {
+            for (const imp of infos.get(file).ast.body) {
+                if (imp.type !== 'ImportDeclaration' || !imp.specifiers.some(s => s.imported?.name === 'protectProperNames')) continue;
+                const target = resolve(file, imp.source.value);
+                if (helpers.has(target) && !reachable.has(target) && !offline.includes(target)) offline.push(target);
+            }
+        }
+        return reachable.size + offline.length === files.size ? offline : [];
+    };
 
     // #222: paired source rows and parallel arrays indexed by the author's language switch.
     // Require the entry point, consumer and all pure data modules. A lang_*.js name alone is not evidence.

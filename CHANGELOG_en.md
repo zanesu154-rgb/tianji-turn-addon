@@ -4,10 +4,11 @@ Grouped by date; each day shows the last version of that day (the current versio
 
 [简体中文](CHANGELOG.md)
 
-## 2026.12.13-187 (2026-12-13)
+## 2026.12.13-188 (2026-12-13)
 
 ### Fixed
 
+- Verity now omits unused private dictionaries and their input rules from translation sheets. Shared chat lines keep their original keys and translations across partial Chinese imports and repacked archives (#227, #343).
 - Switching line splitting in Music Player keeps Delete, Sort and Search mapped to their own translations across imports. The score screen reuses translated lines or complete messages (#340).
 - Rhythm game hit feedback now has a separate translation for each score counter. Original colors, spacing, controls and scoring are preserved (#223).
 - Keep the original argument list for translated playback messages when toggling line splitting so progress appears once. Untranslated messages follow the current setting (#337).
