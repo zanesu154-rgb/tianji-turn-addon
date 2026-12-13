@@ -6800,14 +6800,21 @@ function __lfmcBtaCombatLine(text) {
                 names.push({ k:key(n), alias, value });
             }
         }
-        // An individual missing translation is not proof of name reuse.
-        // Prove reuse on distinct IDs in both languages. A partly recovered
-        // history can then keep its restored script keys on subsequent runs.
+        // The earlier dictionary shares this series. Its paired form keys
+        // record whether the last export used a resource ID or a script key.
+        const shared = {spas_12:78, revolver:79, thompson:92, glock:93};
+        const linked = [];
+        for (const [id,n] of Object.entries(shared)) {
+            const alias = 'item.sando:' + id, value = literal(items,'w.'+id);
+            if (value && authorNames.has(alias) && en.get(alias) === value) linked.push({k:key(n),alias,value});
+        }
+        // Missing translations alone cannot distinguish a partial edit from
+        // a legacy export. Without form metadata require the complete gap.
         const missing = k => !previous.has(k) && !en.has(k);
-        const evidence = new Map();
-        for (const { k, alias } of names) if (missing(k) && previous.get(alias)?.trim())
-            evidence.set(alias, (evidence.get(alias) || 0) + 1);
-        const legacy = [...evidence.values()].filter(n => n === 2).length >= 2;
+        const formPair = k => ['en','es'].every(l => previous.has(k+'.lfmc_form_'+l));
+        const legacy = !linked.some(({k}) => formPair(k)) &&
+            (linked.some(({k,alias}) => missing(k) && formPair(alias)) ||
+             names.concat(linked).every(({k}) => missing(k)));
         const menu = new Map();
         for (const { k, alias, value } of names) {
             if (menu.has(value)) return;
@@ -6838,15 +6845,10 @@ function __lfmcBtaCombatLine(text) {
             menu.set('Red',null);
             controls.push([key(312),'Red']);
         }
-        // This earlier table shares the same key series. Use only its own
-        // named item fields that match the author's English resource by ID.
-        const shared = {spas_12:78, revolver:79, thompson:92, glock:93};
-        for (const [id,n] of Object.entries(shared)) {
-            const alias = 'item.sando:' + id, value = literal(items,'w.'+id);
-            if (!value || !authorNames.has(alias) || en.get(alias) !== value) continue;
-            const used = legacy && missing(key(n)) && previous.get(alias)?.trim();
+        for (const { k, alias, value } of linked) {
+            const used = legacy && missing(k) && previous.get(alias)?.trim();
             itemNames.set(value,used ? alias : null);
-            if (!used) itemControls.push([key(n),value]);
+            if (!used) itemControls.push([k,value]);
         }
         // Formatting in these translations differs from the source. The
         // ordinary series alignment can otherwise put them in the name gaps.

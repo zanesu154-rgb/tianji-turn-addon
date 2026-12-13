@@ -77,6 +77,15 @@ module.exports = async function menuHistory(NS, MemFS, check) {
     }
     check('#316 decline conflicting history, another owner or another build',
         !(await run({conflict:true})).pinned && !(await run({other:true})).pinned && !(await run({version:1})).pinned);
+    const deleted = [201,659,208,661];
+    const partial = a.raw.split('\n').filter(row=>!deleted.some(i=>row.startsWith(key(i)+'='))).join('\n');
+    const gap = await run({zhOnly:true,feedback:partial});
+    const next = await run({zhOnly:true,feedback:gap.raw});
+    for (const [i,r] of [gap,next].entries()) {
+        check('#316 missing two pairs of titles does not prove legacy resource reuse '+i,
+            deleted.every(n=>r.id(labels.get(n))===key(n) && r.zh.get(key(n))===labels.get(n)) &&
+            r.zh.get(horse)==='资源名'+horse && r.zh.get(key(202))==='标题202');
+    }
     const single = a.raw+'\n'+key(562)+'=第一行\\n第二行\n';
     const shifted = single+key(447)+'=甲\\n乙\\n丙\n';
     check('#316 two independent multiline conflicts decline the layout, one custom line break does not',
