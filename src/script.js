@@ -495,7 +495,33 @@ const ${rt}_equipmentTag = (name, c) => {
         return sites;
     };
 
+    // #225: a summon name is a plain string. Keep all five coordinate and
+    // rotation expressions intact and edit only the final template element.
+    NS.summonNameSites = function (ast) {
+        const sites = new Map();
+        walk(ast, call => {
+            if (call.type !== 'CallExpression' || propName(call.callee) !== 'runCommand' || call.arguments.length !== 1) return;
+            const arg = call.arguments[0];
+            if (arg.type !== 'TemplateLiteral' || arg.expressions.length !== 5) return;
+            const q = arg.quasis, args = arg.expressions;
+            const head = /^\/?summon[ \t]+([\w.-]+:[\w.-]+)[ \t]+$/.exec(q[0].value.cooked);
+            if (!head || !q.slice(1,5).every(l => /^[ \t]+$/.test(l.value.cooked)) ||
+                !args.every((a,i) => propName(a) === 'xyzxy'[i] && a.object.type === 'Identifier' &&
+                    a.object.name === args[i < 3 ? 0 : 3].object.name)) return;
+            const tail = q[5], m = /^([ \t]+minecraft:entity_spawned[ \t]+)(?:"([^"\\\r\n]+)"|([^\s"\\]+))([ \t]*)$/.exec(tail.value.cooked);
+            if (!m) return;
+            const text = m[2] || m[3], id = 'summon[' + head[1] + ']';
+            if (!NS.hasLetters(NS.stripFormatting(text)) || !NS.validNameEdit(text,text,id)) return;
+            const renderName = (v,quoted = !!m[2]) => templateEscape(m[1] + (quoted || /\s/.test(v) ? '"' + v + '"' : v) + m[4]);
+            // A repeated entity ID in this file has no unique CSV identity.
+            sites.set(id,sites.has(id) ? null : {node:arg, tail, text, id, renderName, quoted:!!m[2], summon:head[1]});
+        });
+        return [...sites.values()].filter(Boolean);
+    };
+
     NS.validNameEdit = function (from, to, id = '') {
+        if (id.startsWith('summon[') && (typeof to !== 'string' || to !== to.trim() ||
+            /["\\\x00-\x1f\u2028\u2029]/.test(to) || !NS.hasLetters(NS.stripFormatting(to)))) return false;
         if (id === 'equipment.format') {
             return typeof to === 'string' && !/[§\r\n]|\\n/.test(to) &&
                 (to.match(/%[12]\$s/g) || []).sort().join('') === '%1$s%2$s' && !to.replace(/%[12]\$s/g, '').includes('%');
@@ -3736,9 +3762,14 @@ const ${rt}_equipmentTag = (name, c) => {
         };
         let debugSkipped = 0, uiDataKept = 0, loreWarned = false, nameTagWarned = false;
         const nameTemplates = new Map(), nameTables = new Map(), simpleNames = new Set();
-        const itemNames = new Map();
+        const itemNames = new Map(), summonNames = new Map();
         if (info.nameSites || source.includes('nameTag')) for (const site of info.nameSites || NS.manualNameSites(ast)) {
             if (inDebug(site.node) || site.reads?.some(inDebug)) continue;
+            if (site.summon) {
+                if (!site.identity) summonNames.set(site.node,site);
+                else ctx.warn(file + ' ' + site.id + ' 也用于名字匹配，保留原文');
+                continue;
+            }
             const template = site.node.type === 'TemplateLiteral';
             const simple = template && /^(?:%1\$s [a-z]{2,}|[a-z]{2,} %1\$s)$/.test(site.text);
             if ((!simple && !looksLikeText(site.text.replace('%1$s', ''))) || ctx.isKey(site.text)) continue;
@@ -4173,6 +4204,18 @@ const ${rt}_equipmentTag = (name, c) => {
 
         /** 处理 runCommand 的参数 */
         function transformCommandExpr(e) {
+            const site = summonNames.get(e);
+            if (site) {
+                markHandled(e);
+                const {id, text, quoted, summonFixed:fixed} = site;
+                (ctx.manualNames ||= []).push({file, where:'.nameTag ' + id, text, nameSite:id, quoted, summonFixed:fixed,
+                    reason:'召唤实体的纯文本名称，保留颜色码，勿加入双引号、反斜杠或换行'});
+                if (fixed) {
+                    overrides.set(site.tail, () => site.renderName(fixed));
+                    bakeSites++;
+                }
+                return;
+            }
             if (isStr(e)) {
                 const r = translateCommand(e.value, ctx, keyBase('command'), file);
                 if (r.changed) { markHandled(e); overrides.set(e, () => JSON.stringify(r.cmd)); }
