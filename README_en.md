@@ -109,6 +109,19 @@ Game limits: written books allow at most 256 characters and 14 lines per page, 5
 | Download translation sheets | `source_<lang>.lang`: all original text, ready to translate<br>`strings.csv`: every key with its text and location, plus existing translations<br>`untranslatable.csv`: text needing manual translation (fill in and import)<br>`input_aliases.csv`: chat keywords matched by scripts, so authors can add phrases in other languages |
 | Download log | Detailed processing log; please attach it when reporting a problem |
 
+When LFMC recognizes a chat input pipeline, it appends an `input_stage` column to `input_aliases.csv`. Translators can suggest phrases in `add_<lang>`. The pack author can then review and implement them in the script. Keep the original `maps_to` targets and regular expressions intact. LFMC does not import this sheet into scripts.
+
+| input_stage | How the script uses the input |
+|---|---|
+| `normalize` | Replace a player phrase with a standard term. Start here when adding another language. |
+| `expand` | Append a standard term when a synonym matches, keeping the original text. |
+| `raw` | Match the original question, possibly ignoring case or surrounding spaces. |
+| `normalized` | Match the normalized and expanded question. |
+| `raw_or_normalized` | Test patterns on either version and score keywords on the processed version. |
+| `math` | Replace arithmetic words with operators. |
+
+A blank stage means the processing step could not be verified. `phrases_now` gives examples. See `regex` for the full pattern.
+
 ---
 
 ## FAQ

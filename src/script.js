@@ -1700,7 +1700,140 @@ function ${tag}Bar(lines, entries, sep) {
         return [...set];
     }
 
-    function collectInputTables(ast, file) {
+    // #228: expand only bounded literal spellings. Keep the source regex in
+    // its own column, including any operators which cannot be shown as words.
+    function questionPhrases(pattern) {
+        let words = [''];
+        const parts = pattern.replace(/\\b/g, '').replace(/\\s[+*]?/g, ' ');
+        for (const match of parts.matchAll(/\[([\p{L}]+)\]|\(([\p{L} |]+)\)\?|([\p{L} ]+)|./gu)) {
+            if (match[3]) words = words.map(w => w + match[3]);
+            else {
+                const choices = match[1] ? [...match[1]] : match[2] ? ['', ...match[2].split('|')] : [];
+                if (!choices.length || choices.length * words.length > 32) return [];
+                words = words.flatMap(w => choices.map(s => w + s));
+            }
+        }
+        return words.map(s => s.trim()).filter(Boolean);
+    }
+
+    // Walk the question transformation, not arbitrary replace() calls in
+    // the module. Only literal words assigned back to the input are aliases.
+    function questionRows(fn, file) {
+        const [init, write, ret, extra] = fn.body.body;
+        const local = init?.declarations?.[0], start = local?.init, assign = write?.expression;
+        if (extra || fn.params.length !== 1 || !fn.params[0].name || !local?.id.name ||
+            start?.type !== 'CallExpression' || propName(start.callee) !== 'toLowerCase' ||
+            start.callee.object.name !== fn.params[0].name || assign?.operator !== '=' ||
+            assign.left.name !== local.id.name || ret?.type !== 'ReturnStatement' ||
+            propName(ret.argument?.callee) !== 'trim') return [];
+        const rows = [];
+        function chain(node, collect) {
+            while (node?.type === 'CallExpression' && propName(node.callee) === 'replace') {
+                const [pattern, word] = node.arguments;
+                if (!pattern?.regex || !isStr(word) || node.arguments.length !== 2) return false;
+                const target = word.value.trim();
+                if (!collect && target) return false;
+                if (collect && /^[\p{L}]+(?: [\p{L}]+)*$/u.test(target)) {
+                    const phrases = questionPhrases(pattern.regex.pattern);
+                    if (phrases.length) rows.push({ file, kind: '归一化', stage: 'normalize', target, answer: '', phrases,
+                        keywords: [], regex: pattern.raw });
+                }
+                node = node.callee.object;
+            }
+            return node?.name === local.id.name;
+        }
+        if (!chain(ret.argument.callee.object, false) || !chain(assign.right, true)) return [];
+        // Short spellings with accents can be ambiguous. Use evidence from
+        // the same replacement chain for Latin spellings only.
+        const language = guessLang(rows.flatMap(r => r.phrases).join(' '));
+        for (const r of rows) {
+            const latin = r.phrases.every(s => /^[\p{Script=Latin} ]+$/u.test(s));
+            r.langs = latin && language === 'vi_VN' ? [language] : langsOf(r.phrases);
+        }
+        return rows.reverse();
+    }
+
+    // Associate tables with their consumers before rows from separate files
+    // are merged. The same string can be a normalizer, an expansion and a reply.
+    NS.questionInputStages = function (infos) {
+        const extra = new Map(), stages = new WeakMap();
+        const body = file => infos.get(file)?.ast?.body || [];
+        const fn = (file, name) => body(file).map(n => n.declaration || n)
+            .find(n => n.type === 'FunctionDeclaration' && n.id?.name === name);
+        const table = (file, name) => body(file).map(n => n.declaration || n)
+            .flatMap(n => n.kind === 'const' ? n.declarations : []).find(n => n.id.name === name)?.init;
+        const imported = (file, name) => {
+            const imp = body(file).find(n => n.type === 'ImportDeclaration' &&
+                n.specifiers.some(s => s.local.name === name && s.imported?.name === name));
+            if (/^\.\/[\w/-]+\.js$/.test(imp?.source.value)) return file.slice(0, file.lastIndexOf('/') + 1) + imp.source.value.slice(2);
+        };
+        const has = (node, test) => {
+            let yes = false;
+            if (node) walk(node, n => { if (test(n)) yes = true; });
+            return yes;
+        };
+        const call = (n, name) => n?.type === 'CallExpression' && n.callee.name === name;
+        const expanded = f => has(f, n => call(n, 'expandMessage') && call(n.arguments[0], 'normalizeQuestion'));
+        const loop = (f, name, method) => has(f, n => n.type === 'ForOfStatement' && n.right.name === name &&
+            has(n.body, x => x.type === 'CallExpression' && propName(x.callee) === method));
+        const mark = (file, name, stage) => {
+            for (const el of table(file, name)?.elements || []) if (el) stages.set(el, stage);
+        };
+        for (const [file, info] of infos) {
+            const norm = info.ast?.body.find(n => n.type === 'ExportNamedDeclaration' &&
+                n.declaration?.type === 'FunctionDeclaration' && n.declaration.id.name === 'normalizeQuestion');
+            if (!norm || !expanded(fn(file, 'getMessageExpanded'))) continue;
+            const expand = fn(file, 'expandMessage');
+            const synonyms = table(file, 'SYNONYM_EXPAND');
+            if (synonyms?.type !== 'ObjectExpression' || !has(expand, n => {
+                if (n.type !== 'ForOfStatement' || propName(n.right.callee) !== 'entries' ||
+                    n.right.callee.object.name !== 'Object' || n.right.arguments[0]?.name !== 'SYNONYM_EXPAND') return false;
+                const [term, list] = n.left.declarations?.[0]?.id.elements || [];
+                return term?.name && list?.name && has(n.body, loop => {
+                    const alias = loop.left?.declarations?.[0]?.id.name;
+                    if (loop.type !== 'ForOfStatement' || loop.right.name !== list.name || !alias) return false;
+                    return has(loop.body, branch => branch.type === 'IfStatement' &&
+                        propName(branch.test.callee) === 'includes' && branch.test.arguments[0]?.name === alias &&
+                        has(branch.consequent, x => x.type === 'AssignmentExpression' && x.operator === '+=' &&
+                            x.left.name === branch.test.callee.object.name &&
+                            x.right.expressions?.some(e => e.name === term.name)));
+                });
+            })) continue;
+            const rows = questionRows(norm.declaration, file);
+            if (!rows.length) continue;
+            for (const p of synonyms.properties) {
+                const target = propKey(p), syn = p.value?.elements;
+                if (!target || !syn?.length || !syn.every(isStr)) continue;
+                const phrases = syn.map(n => n.value);
+                rows.push({ file, kind: '同义扩展', stage: 'expand', target, answer: '', phrases,
+                    keywords: [], langs: langsOf(phrases), regex: '' });
+            }
+            extra.set(file, rows);
+            for (const [name, list] of [['tryOreTip', 'ORE_TIPS'], ['tryGameplayTip', 'GAMEPLAY_TIPS']]) {
+                const f = fn(file, name);
+                if (expanded(f) && loop(f, list, 'test')) mark(file, list, 'normalized');
+            }
+        }
+        if (extra.size) for (const file of infos.keys()) {
+            const source = imported(file, 'normalizeQuestion');
+            if (!extra.has(source) || imported(file, 'expandMessage') !== source) continue;
+            if (loop(fn(file, 'parseMathFragment'), 'WORD_OPS', 'replace')) mark(file, 'WORD_OPS', 'math');
+            if (loop(fn(file, 'tryBasicChat'), 'CHAT_ENTRIES', 'test')) mark(file, 'CHAT_ENTRIES', 'raw');
+            const score = fn(file, 'scoreEntry');
+            const tests = name => has(score, n => n.type === 'CallExpression' &&
+                propName(n.callee) === 'test' && n.arguments[0]?.name === name);
+            if (!expanded(score) || !tests('raw') || !tests('n')) continue;
+            const pack = imported(file, 'KNOWLEDGE_ENTRIES');
+            for (const n of table(pack, 'KNOWLEDGE_ENTRIES')?.elements || []) {
+                if (n?.type !== 'SpreadElement' || !n.argument.name) continue;
+                const name = n.argument.name;
+                mark(imported(pack, name) || pack, name, 'raw_or_normalized');
+            }
+        }
+        return { extra, stages };
+    };
+
+    function collectInputTables(ast, file, inputs) {
         const rows = [];
         walk(ast, (n) => {
             // [/正则/, "内部标记"]
@@ -1708,7 +1841,7 @@ function ${tag}Bar(lines, entries, sep) {
                 const [a, b] = n.elements;
                 if (a && a.type === 'Literal' && a.regex && isStr(b)) {
                     const phrases = regexPhrases(a.regex.pattern);
-                    rows.push({ file, kind: '归一化', target: b.value, answer: '', phrases, keywords: [],
+                    rows.push({ file, kind: '归一化', stage: inputs?.stages.get(n), target: b.value, answer: '', phrases, keywords: [],
                         langs: langsOf([...phrases, b.value]), regex: `/${a.regex.pattern}/${a.regex.flags}` });
                 }
             }
@@ -1725,7 +1858,7 @@ function ${tag}Bar(lines, entries, sep) {
                 if (!regs.length && !kws.length) return;
                 const answers = arr(ap).filter(isStr).map(e => e.value);
                 const phrases = regs.flatMap(r => regexPhrases(r.regex.pattern));
-                rows.push({ file, kind: '触发', target: '', answer: answers[0] || '', phrases, keywords: kws,
+                rows.push({ file, kind: '触发', stage: inputs?.stages.get(n), target: '', answer: answers[0] || '', phrases, keywords: kws,
                     langs: langsOf([...phrases, ...kws]), regex: regs.map(r => `/${r.regex.pattern}/${r.regex.flags}`).join(' ') });
             }
         });
@@ -5349,7 +5482,10 @@ function ${tag}Bar(lines, entries, sep) {
         tables.notes.forEach(nt => ctx.warn(`${file}: ${nt}`));
 
         // ---- 玩家输入匹配表：只导出供补充其他语言的说法 ----
-        if (!opts.offlineLanguage) for (const r of collectInputTables(ast, file)) ctx.inputTables.push(r);
+        if (!opts.offlineLanguage) {
+            for (const r of opts.questionInputs?.extra.get(file) || []) ctx.inputTables.push(r);
+            for (const r of collectInputTables(ast, file, opts.questionInputs)) ctx.inputTables.push(r);
+        }
 
         // ---- 第三遍：登记其余“像玩家文本”的字符串到运行时映射 ----
         // 属于玩家输入归一化表（INPUT_TERMS、WHOLE_INPUT、aliases…）的字符串不登记

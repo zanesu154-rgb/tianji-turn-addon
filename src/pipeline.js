@@ -1148,6 +1148,7 @@
         const paramTexts = NS.collectParamTexts(scriptInfos);
         // 包作者自己的“按玩家语言返回纯文字”函数（localizeText(player, …)）：调用处套 BL(player, …)，
         // 把转换时已有的各语言译文写进脚本，作者没做的语言也能显示译文
+        const questionInputs = NS.questionInputStages(scriptInfos);
         const localizers = NS.collectLocalizers ? NS.collectLocalizers(scriptInfos) : new Set();
         let localeBakeOf = null;
         if (localizers.size) {
@@ -1344,7 +1345,8 @@
                 if (!opt.processScripts || convertedScripts.has(p)) continue;
                 const content = await fs.readText(p);
                 const r = NS.processScript(content, p, ctx, {
-                    info: scriptInfos.get(p), formSinksEnabled: usesServerUi, collidingMethods, offlineLanguage: offlineLanguages.has(p),
+                    info: scriptInfos.get(p), formSinksEnabled: usesServerUi, collidingMethods,
+                    offlineLanguage: offlineLanguages.has(p), questionInputs,
                     barUtil: rel === 'scripts/main.js' ? scriptInfos.get(p.replace(/main\.js$/, 'util.js'))?.ast : null,
                     prefixChat: opt.injectRuntime && !collidingMethods.has('sendMessage') &&
                         /^scripts\/(main|belt|carry)\.js$/.test(rel) &&
@@ -3074,7 +3076,7 @@
             const want = [...new Set([...opt.targetLangs, sourceLang, 'en_US', ...tableLangs])];
             const merged = new Map();
             for (const r of ctx.inputTables) {
-                const id = r.kind === '归一化' ? `归一化\u0000${r.target}` : `触发\u0000${r.answer || r.regex}`;
+                const id = `${r.kind}\u0000${r.stage || ''}\u0000${r.kind === '触发' ? r.answer || r.regex : r.target}`;
                 if (!merged.has(id)) merged.set(id, { ...r, phrases: [], keywords: [], langs: new Set(), regex: [], files: new Set() });
                 const m = merged.get(id);
                 m.phrases.push(...r.phrases); m.keywords.push(...r.keywords);
@@ -3082,13 +3084,15 @@
             }
             const head = ['type', 'maps_to', 'answer_key', 'phrases_now', 'keywords_now', 'languages_now', 'missing_languages', 'regex', 'file',
                 ...want.map(l => `add_${l}`)];
+            const staged = ctx.inputTables.some(r => r.stage);
+            if (staged) head.push('input_stage');
             const lines = [head];
             for (const m of merged.values()) {
                 const answerKey = m.answer ? (ctx.dedupe.get('script\u0000' + m.answer) || '') : '';
                 const missing = want.filter(l => !m.langs.has(l));
                 lines.push([m.kind, m.target || m.answer.slice(0, 60), answerKey, [...new Set(m.phrases)].join(' | '),
                     [...new Set(m.keywords)].join(' | '), [...m.langs].join(' '), missing.join(' '), m.regex.join(' '),
-                    [...m.files].join(' '), ...want.map(() => '')]);
+                    [...m.files].join(' '), ...want.map(() => ''), ...(staged ? [m.stage || ''] : [])]);
             }
             inputCsv = '\ufeff' + lines.map(r => r.map(csvCell).join(',')).join('\r\n');
             log(`玩家输入匹配（聊天关键词/正则）${merged.size} 组：游戏不会翻译玩家输入，已导出到翻译表 input_aliases.csv，可按语言补充说法`, 'warn');
