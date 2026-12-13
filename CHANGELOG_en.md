@@ -4,10 +4,11 @@ Grouped by date; each day shows the last version of that day (the current versio
 
 [简体中文](CHANGELOG.md)
 
-## 2026.12.13-191 (2026-12-13)
+## 2026.12.13-192 (2026-12-13)
 
 ### Fixed
 
+- Soul Craft keeps each enchantment notice with its own translation when a row is missing from a Chinese-only import (#347).
 - Soul Craft harvest messages now use the localized entity name and a separate rarity label while preserving drops and unknown names (#191).
 - The More Mobs! input sheet now groups sloth name tag aliases by block and omits internal potion effect IDs. Block lookups and the fallback for unknown names stay unchanged (#226).
 - The Verity input alias sheet now lists question normalization and synonym expansion. A final column distinguishes raw, processed and arithmetic matches while preserving patterns and reply keys (#228).
