@@ -3726,7 +3726,7 @@ function ${tag}Bar(lines, entries, sep) {
 
     // Only local, read-only Ore UI flows can change their Observable type. In
     // particular, a method on an object says nothing about its other callers.
-    function collectReadonlyOreObservables(ast) {
+    function collectOreDisplays(ast) {
         const imports = new Map();
         for (const node of ast.body) {
             if (node.type !== 'ImportDeclaration' || node.source.value !== '@minecraft/server-ui') continue;
@@ -3734,7 +3734,7 @@ function ${tag}Bar(lines, entries, sep) {
                 if (spec.type === 'ImportSpecifier') imports.set(spec.imported.name || spec.imported.value, spec);
             }
         }
-        if (!imports.has('CustomForm') || !imports.has('ObservableString')) return null;
+        if (!imports.has('CustomForm')) return null;
 
         const isFunction = node => !!node.params && /Function/.test(node.type);
         const scopeOf = (node, lexical) => {
@@ -3801,7 +3801,7 @@ function ${tag}Bar(lines, entries, sep) {
         });
         if (dynamicScope) return null;
 
-        const directNew = (node, name) => node?.type === 'NewExpression' &&
+        const directNew = (node, name) => node?.type === 'NewExpression' && imports.has(name) &&
             resolve(node.callee)?.declaration === imports.get(name) &&
             node.arguments.every(arg => arg.type !== 'SpreadElement');
         const isForm = node => directNew(node, 'CustomForm');
@@ -3948,8 +3948,9 @@ function ${tag}Bar(lines, entries, sep) {
             return null;
         };
 
-        const initializers = new Set(), updates = new Set();
+        const titles = new Set(), initializers = new Set(), updates = new Set();
         for (const node of constructors) {
+            if (isForm(node) && isStr(node.arguments[1]) && node.arguments.length <= 3) titles.add(node.arguments[1]);
             if (isReadonly(node) && displayArg(node)) initializers.add(node);
         }
         for (const d of locals) {
@@ -3980,7 +3981,7 @@ function ${tag}Bar(lines, entries, sep) {
             for (const init of inits) initializers.add(init);
             for (const arg of setters) updates.add(arg);
         }
-        return initializers.size ? { initializers, updates } : null;
+        return { titles, initializers, updates };
     }
 
     function processScript(source, file, ctx, opts = {}) {
@@ -4389,6 +4390,8 @@ function ${tag}Bar(lines, entries, sep) {
         const wordy = (t) => /[A-Za-z]{2,}|[\u3040-\u30ff\u4e00-\u9fff]/.test(NS.stripKeyRefs(NS.stripFormatting(t))) && !looksLikeCommand(t);
         const meta = (hint) => ({ file, kind: 'script', scope: 'script', hint });
         const keyBase = (hint) => `script.${fb}.${hint}`;
+        const ore = injectRuntime ? collectOreDisplays(ast) : null;
+        if (ore?.titles.size && ore.initializers.size) (ctx.orePanels ||= new Map()).set(file, keyBase(''));
 
         // `potion.${id}.splash.name`、`item.${ns}:${id}.name`：拼出来的是翻译键 / ID，不是文字
         const isKeyTemplate = (parts) => {
@@ -5193,6 +5196,12 @@ function ${tag}Bar(lines, entries, sep) {
                 const ownName = !ctx.dedupe.has('script\u0000' + t) && (factionNodes.has(sourceNode) || gangNodes.has(sourceNode));
                 const slotStyle = numbered || singleSlotNodes.get(sourceNode);
                 const k = ctx.alloc(keyBase('str'), t, slotStyle ? { ...meta('str'), numbered: slotStyle } : meta('str'));
+                // Keep the literal's own registration and allocation order. A
+                // CustomForm title accepts UIRawMessage directly, even without
+                // an ObservableString import. Never borrow a key from a fragment.
+                if (ore?.titles.has(sourceNode) && !multi && t === text) {
+                    overrides.set(sourceNode, () => `{translate:${JSON.stringify(k)}}`);
+                }
                 if (numbered === true) btaKeys.set(sourceNode, k);
                 if (typeof numbered === 'string' && (k === keyBase('str') || k.startsWith(keyBase('str') + '_')) &&
                     ctx.keyFiles.get(k)?.size === 1 &&
@@ -6084,9 +6093,8 @@ function ${tag}Bar(lines, entries, sep) {
 
         // Adapt the display values after extraction so the existing keys and
         // registrations stay in their original order.
-        const ore = injectRuntime && collectReadonlyOreObservables(ast);
         let oreImport = '', oreAdapter = '';
-        if (ore) {
+        if (ore?.initializers.size) {
             usesRuntime = true;
             const Observable = `${RT}_UIRaw`, toRaw = `${RT}_oreText`;
             oreImport = `import { ObservableUIRawMessage as ${Observable} } from "@minecraft/server-ui";\n`;

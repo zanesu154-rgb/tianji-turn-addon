@@ -84,6 +84,46 @@
         return a.cjk ? r >= 0.8 && r <= 10 : r >= 0.1 && r <= 1.2;
     }
 
+    // #332. A mixed CustomForm uses the same strings in labels, buttons,
+    // callbacks and literal titles. Check the entire previous export before
+    // removing exact hits: long unchanged runs are not gaps in the history.
+    function planOreControls(ctx, file, prefix, plan) {
+        const groups = new Map(), anchors = new Set();
+        const slots = s => (s.match(/%[1-9]\d*\$s/g) || []).sort().join(',');
+        let omittedColors = false;
+        for (const hint of ['fmt', 'label', 'button', 'str']) {
+            const base = prefix + hint, rows = ctx.seriesLog.get(base), old = ctx._seriesIdx.get(base);
+            if (!rows?.length || !old?.length || rows.some(row => row.file !== file)) return;
+            // Check the signatures of the surviving messages even if one
+            // of these controls is also missing from the translated file.
+            if (hint === 'fmt' && !old.some(([i]) => rows[i] && slots(rows[i].text))) return;
+            const source = rows.map(r => NS.toLangValue(r.text));
+            const owner = new Map(source.map((v,i) => [v,i]));
+            if (owner.size !== source.length) return;
+            for (const [i,key] of old) {
+                const row = rows[i];
+                if (!row || row.exact && row.exact !== key || !ctx.prevKeys.has(key) ||
+                    ctx.authorKeys?.has(key) || ctx.referenced.has(key)) return;
+                const values = existingList(ctx.existingValues.get(key));
+                if (values.some(v => owner.has(v) && owner.get(v) !== i)) return;
+                if (values.includes(source[i])) { anchors.add(hint); continue; }
+                if (ctx.keyLangs.get(key)?.has('en_US')) return;
+                const shape = seriesFeat(source[i]);
+                const compatible = values.filter(v => slots(v) === slots(source[i])).map(seriesFeat)
+                    .filter(f => f.ph === shape.ph && f.nl === shape.nl);
+                if (!compatible.some(f => f.codes === shape.codes)) {
+                    if (!compatible.some(f => !f.codes)) return;
+                    omittedColors = true;
+                }
+            }
+            groups.set(base, new Map(rows.map(({j}) => [j, j ? base + '_' + j : base])));
+        }
+        // If the translator removed formatting, require matching originals
+        // in two different groups as additional evidence of identity.
+        if (omittedColors && anchors.size < 2) return;
+        for (const [base, mapping] of groups) plan.set(base, mapping);
+    }
+
     // #330. Inline request fields leave holes in the same series as the
     // visible labels. Reconstruct the original slots from the dry run only
     // for a single verified form module with a matching previous export.
@@ -164,7 +204,9 @@
     function alignSeries(ctx) {
         const plan = new Map();
         if (!ctx.seriesLog || !ctx._seriesIdx) return plan;
+        for (const [file, prefix] of ctx.orePanels || []) planOreControls(ctx, file, prefix, plan);
         for (const [base, seq] of ctx.seriesLog) {
+            if (plan.has(base)) continue;
             const request = requestFormPlan(ctx,base,seq);
             if (request) { plan.set(base,request); continue; }
             const styles = new Set(seq.map(row => row.numbered).filter(Boolean));
@@ -447,7 +489,11 @@
                 if (scope) this.dedupe.set(scope + '\u0000' + text, menuKey);
                 return menuKey;
             }
-            const reusedHead = (hudText || indexed?.scripts.has(file)) && this.claimed.has(base);
+            // A native panel's first row has occupied a slot even if the dry
+            // run couldn't claim its key. A later name must not remove a slot.
+            const panel = this.orePanels?.get(file);
+            const reusedHead = (hudText || indexed?.scripts.has(file)) && this.claimed.has(base) ||
+                panel && base === panel + 'str' && this._seriesState?.get(base)?.ord > 0;
             if (!(menuNames && menuNames.has(text)) && !itemPrefix && (/^(script|item|block|entity|ui)$/.test(kind) || npcName) && !this.entries.has(base) && !reusedHead) {
                 if (!this._nameIdx) {
                     this._nameIdx = new Map();
