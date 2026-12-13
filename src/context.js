@@ -642,7 +642,15 @@
             const literalOnly = text.replace(SENTINEL_RE, ' ');
             // mode 'display'：已确定是给玩家看的位置（告示牌、NPC 对话），只要有文字就翻译
             // "%stats.total" 这类键引用不算文字：只剩引用、格式码、标点的整段不提取
-            const textOk = (t) => meta.mode === 'display' ? (NS.hasLetters(NS.stripKeyRefs(t)) || NS.isPunctText(t)) : (looksLikeText(t, meta.mode || 'loose') || (meta.punct && NS.isShownText(t)));
+            const textOk = (t) => {
+                if (meta.mode === 'display') return NS.hasLetters(NS.stripKeyRefs(t)) || NS.isPunctText(t);
+                // #194: paired arrows on a tellraw heading are decoration.
+                // Test the inner text for code, but allocate the original line.
+                if (meta.tellraw && t.includes('=>')) {
+                    t = NS.stripFormatting(t).replace(/^[ \t]*=>[ \t]([^<>\r\n]*)[ \t]<=[ \t]*$/gm, '$1');
+                }
+                return looksLikeText(t, meta.mode || 'loose') || (meta.punct && NS.isShownText(t));
+            };
             if (!textOk(literalOnly)) return null;
             // 带键引用又有别的文字：写进 lang 后 % 会被转义成 %%，引用就失效了 → 不改，列入需人工翻译
             if (NS.hasKeyRefs(literalOnly)) {
