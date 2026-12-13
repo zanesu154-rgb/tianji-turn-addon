@@ -48,6 +48,12 @@ module.exports = async function packSheet(NS, MemFS, check, readSyntheticWorld) 
     await s.build(mem);
     check('#310 second edit, undo and ordinary world import survive repeated downloads',
         normal.applied === 1 && s.getText(entity[0]) === 'Keeper' && await has(a,'First') && await has(b,rb[3]));
+    const columns = [2,5,6,0,4,1,3];
+    const reordered = [pack[0],edit(rb,'West'),edit(ra,'East')].map(r => columns.map(i => r[i]));
+    const moved = s.importCsv(csv(reordered));
+    await s.build(mem);
+    check('#310 moving the ref and translation columns does not join consecutive records',
+        moved.applied === 2 && !moved.skipped && await has(a,'East') && await has(b,'West'));
     const plain = await NS.openWorld(new MemFS(readSyntheticWorld()));
     const ignored = plain.importCsv(csv([pack[0],edit(ra,'wrong',entity[0])]));
     check('#310 a world without packs rejects pack rows even on a valid numeric path',

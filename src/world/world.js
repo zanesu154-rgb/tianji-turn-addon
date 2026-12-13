@@ -975,7 +975,7 @@
                 // 别的软件 / 翻译工具填写最后一列（translation）时，多行译文常常没加引号：
                 // 正在最后一列、下一行又不像新的一条（不以 “编号|” 开头）时，当成同一格里的换行
                 const head = rows[0];
-                if (head && row.length === head.length - 1) {
+                if (head && /^\uFEFF?ref$/.test(head[0]) && head[head.length - 1] === 'translation' && row.length === head.length - 1) {
                     const rest = text.slice(i + nl);
                     const next = rest.slice(0, rest.search(/\r?\n|$/));
                     if (rest.trim() && !/^"?[^,"\r\n]*\|/.test(next)) { cell += '\n'; i += nl - 1; continue; }
