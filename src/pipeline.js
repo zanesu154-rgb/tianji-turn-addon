@@ -114,7 +114,7 @@
 
     // #213: the client cannot strip colors from a translation. Use each locale's
     // full name to fill only untouched (or just added) plain names.
-    function trackerNames(raw, lang, ctx, old) {
+    function trackerNames(raw, lang, ctx, old, parent) {
         if (!ctx.trackerNames?.size || !raw.includes(MARK)) return raw;
         const map = parseLang(raw);
         const at = raw.indexOf(MARK);
@@ -125,7 +125,11 @@
             const initial = tr.get(lang) ?? tr.get('en_US');
             const text = map.get(full).replace(/§./g,'');
             const printed = map.get(key);
-            if (old?.has(key) && old.get(key) !== initial || !text.trim() || /\\n|~LINEBREAK~/.test(text) ||
+            // A newly filled child row may already carry an explicitly
+            // translated short name from the parent. Inherit that choice.
+            if (parent?.get(key) === printed && printed !== initial &&
+                printed !== parent.get(full)?.replace(/§./g,'')) return line;
+            if ((old?.has(key) && old.get(key) !== initial) || !text.trim() || /\\n|~LINEBREAK~/.test(text) ||
                 !value.startsWith(printed) || !/^(?:$|##|\t#)/.test(value.slice(printed.length))) return line;
             return key + '=' + text + value.slice(printed.length);
         });
@@ -215,7 +219,7 @@
                     if (raw && !raw.endsWith('\n')) raw += '\n';
                     raw += marker + '\n' + additions.join('\n') + '\n';
                 }
-                raw = trackerNames(raw,lang,ctx,old?.map);
+                raw = trackerNames(raw,lang,ctx,old?.map,to);
                 if (raw !== (old?.raw ?? '')) pending.set(dir + lang + '.lang',raw);
                 if (old || additions.length) written.add(lang);
             }
