@@ -1833,6 +1833,73 @@ function ${tag}Bar(lines, entries, sep) {
         return { extra, stages };
     };
 
+    // #191. Keep the drop ID and the entity display name separate. A
+    // renamed entity can be linked by its two loot table registrations.
+    function harvestSlots(ast, ctx) {
+        const table = ast.body.flatMap(n => n.declarations || []).find(d => d.id.name === 'SOUL_MAPPING')?.init;
+        if (table?.type !== 'ObjectExpression' || !table.properties.length ||
+            !table.properties.every(p => /^[a-z][a-z0-9_]*$/.test(propKey(p) || '') && isStr(p.value))) return;
+        if (new Set(table.properties.map(propKey)).size !== table.properties.length) return;
+        const pairs = new Map(), slots = new Map();
+        let refs = 0;
+        walk(ast, call => {
+            if (call.type === 'Identifier' && call.name === 'SOUL_MAPPING') refs++;
+            if (call.type !== 'CallExpression') return;
+            const [msg, id] = call.arguments;
+            if (call.callee.name === 'handleMobDeathSnail' && isStr(msg) && isStr(id)) {
+                const path = /^entities\/ssmc_sc_([a-z0-9_]+)$/.exec(msg.value);
+                const item = /^ssmc_sc:([a-z0-9_]+)_soul_(common|rare)$/.exec(id.value);
+                if (!path || !item) return;
+                if (!pairs.has(item[1])) pairs.set(item[1], []);
+                pairs.get(item[1]).push([path[1], item[2]]);
+            }
+            if (propName(call.callee) !== 'sendMessage' || call.callee.object.name !== 'player' ||
+                msg?.type !== 'TemplateLiteral' || msg.expressions.length !== 2) return;
+            const [name, type] = msg.expressions;
+            if (name.name !== 'cleanName' || type.name !== 'soulType') return;
+            const inner = call.parent?.parent?.parent, outer = inner?.parent?.parent;
+            if (inner?.type !== 'BlockStatement' || outer?.type !== 'BlockStatement' ||
+                outer.parent?.type !== 'ForOfStatement' || call.parent.parent.test?.name !== 'player' ||
+                call.parent.parent.consequent !== call.parent) return;
+            const init = (block, id) => block.body.flatMap(n => n.kind === 'const' ? n.declarations : [])
+                .find(d => d.id.name === id)?.init;
+            const base = init(outer, 'baseName'), rare = init(outer, 'isRare'), clean = init(outer, name.name);
+            const label = init(inner, type.name), drop = init(inner, 'soulId');
+            if (propName(base?.callee) !== 'replace' || propName(base.callee.object) !== 'typeId' ||
+                !outer.parent.left.declarations?.[0]?.id.name ||
+                base.callee.object.object.name !== outer.parent.left.declarations[0].id.name ||
+                base.arguments[0]?.value !== 'ntap:' || base.arguments[1]?.value !== '' ||
+                propName(rare?.callee) !== 'endsWith' || rare.callee.object.name !== 'baseName' ||
+                rare.arguments[0]?.value !== '_rare' || clean?.test?.name !== 'isRare' ||
+                propName(clean.consequent?.callee) !== 'replace' || clean.consequent.callee.object.name !== 'baseName' ||
+                clean.consequent.arguments[0]?.value !== '_rare' || clean.consequent.arguments[1]?.value !== '' ||
+                clean.alternate?.name !== 'baseName' || label?.test?.name !== 'isRare' ||
+                label.consequent?.value !== 'rare' || label.alternate?.value !== 'common' ||
+                drop?.type !== 'TemplateLiteral' || drop.expressions.length !== 2 ||
+                drop.quasis.map(q => q.value.cooked).join('|') !== 'ssmc_sc:|_soul_|' ||
+                !drop.expressions[0].computed || drop.expressions[0].object?.name !== 'SOUL_MAPPING' ||
+                drop.expressions[0].property?.name !== name.name || drop.expressions[1].name !== type.name) return;
+            slots.set(name, 'entity');
+            slots.set(type, 'rarity');
+        });
+        // Declaration and one computed lookup only. Another write or
+        // shadowed binding would make this static association unsafe.
+        if (refs !== 2 || !slots.size) return;
+        const names = Object.create(null);
+        for (const p of table.properties) {
+            const id = propKey(p), key = name => 'entity.ssmc_sc:' + name + '.name';
+            if (ctx.knownKeys.has(key(id))) names[id] = key(id);
+            else {
+                const group = pairs.get(p.value.value);
+                if (group?.length !== 2 || group[0][0] !== group[1][0] || group[0][1] === group[1][1] ||
+                    table.properties.some(q => q !== p && q.value.value === p.value.value)) continue;
+                const alias = key(group[0][0]);
+                if (ctx.knownKeys.has(alias)) names[id] = alias;
+            }
+        }
+        if (Object.keys(names).length) return { slots, names };
+    }
+
     // #226: distinguish user-supplied name tags from engine component IDs.
     // Follow the bindings and consumers, not the names used by a minifier.
     function itemInputTables(ast, file, rows) {
@@ -4944,8 +5011,20 @@ function ${tag}Bar(lines, entries, sep) {
             usesRuntime = true;
         }
 
+        const harvest = injectRuntime && source.includes('SOUL_MAPPING') && harvestSlots(ast, ctx);
         function messageSlot(part) {
             const value = renderPart(part), normal = `${RT}.T(${value})`;
+            const slot = harvest && harvest.slots.get(part.expr);
+            if (slot === 'entity') {
+                for (const key of Object.values(harvest.names)) ctx.ref(key, file);
+                const names = JSON.stringify(harvest.names);
+                return `(k => typeof k === "string" ? {translate:k} : ${normal})(${names}[${value}])`;
+            }
+            if (slot === 'rarity') {
+                const label = id => JSON.stringify(ctx.alloc(keyBase('soul_type.' + id), id,
+                    {file, kind:'script', nameAlias:false}));
+                return `{translate:${value} === "rare" ? ${label('rare')} : ${label('common')}}`;
+            }
             if (!native?.songs?.has(part.expr)) return normal;
             const text = '{text:`${' + value + '}`}';
             const d = native.songs.get(part.expr);
