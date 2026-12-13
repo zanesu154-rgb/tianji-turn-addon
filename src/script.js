@@ -1841,11 +1841,12 @@ function ${tag}Bar(lines, entries, sep) {
             !table.properties.every(p => /^[a-z][a-z0-9_]*$/.test(propKey(p) || '') && isStr(p.value))) return;
         if (new Set(table.properties.map(propKey)).size !== table.properties.length) return;
         const pairs = new Map(), slots = new Map();
-        let refs = 0;
+        let refs = 0, book = false;
         walk(ast, call => {
             if (call.type === 'Identifier' && call.name === 'SOUL_MAPPING') refs++;
             if (call.type !== 'CallExpression') return;
             const [msg, id] = call.arguments;
+            if (propName(call.callee) === 'hasTag' && msg?.value === 'ssmc_sc:sword_enchant_book') book = true;
             if (call.callee.name === 'handleMobDeathSnail' && isStr(msg) && isStr(id)) {
                 const path = /^entities\/ssmc_sc_([a-z0-9_]+)$/.exec(msg.value);
                 const item = /^ssmc_sc:([a-z0-9_]+)_soul_(common|rare)$/.exec(id.value);
@@ -1897,7 +1898,7 @@ function ${tag}Bar(lines, entries, sep) {
                 if (ctx.knownKeys.has(alias)) names[id] = alias;
             }
         }
-        if (Object.keys(names).length) return { slots, names };
+        if (Object.keys(names).length) return { slots, names, book };
     }
 
     // #226: distinguish user-supplied name tags from engine component IDs.
@@ -5011,10 +5012,13 @@ function ${tag}Bar(lines, entries, sep) {
             usesRuntime = true;
         }
 
-        const harvest = injectRuntime && source.includes('SOUL_MAPPING') && harvestSlots(ast, ctx);
+        const harvest = (injectRuntime || ctx.seriesLog) && source.includes('SOUL_MAPPING') && harvestSlots(ast, ctx);
+        if (ctx.seriesLog && harvest?.book && ast.body.some(n => n.id?.name === 'handleEnchantmentTableInteraction')) {
+            (ctx.enchantmentNotices ||= new Map()).set(keyBase('sendmessage'), file);
+        }
         function messageSlot(part) {
             const value = renderPart(part), normal = `${RT}.T(${value})`;
-            const slot = harvest && harvest.slots.get(part.expr);
+            const slot = injectRuntime && harvest && harvest.slots.get(part.expr);
             if (slot === 'entity') {
                 for (const key of Object.values(harvest.names)) ctx.ref(key, file);
                 const names = JSON.stringify(harvest.names);

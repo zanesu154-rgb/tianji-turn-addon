@@ -214,6 +214,43 @@
         }
     }
 
+    // #347. Translated-only enchantment notices have few distinguishing
+    // features. Check the neighboring dynamic messages before trusting the
+    // original positions, including any empty positions in this export.
+    function enchantmentPlan(ctx, base, seq) {
+        const file = ctx.enchantmentNotices?.get(base);
+        if (!file || seq.some(r => r.file !== file)) return;
+        const signature = s => (s.match(/%\d+\$[sd]/g) || []).sort().join(',');
+        const source = seq.map(r => NS.toLangValue(r.text));
+        const owners = new Map(source.map((s,i) => [s,i]));
+        if (owners.size !== seq.length) return;
+        const rows = ctx._seriesIdx.get(base) || [];
+        let anchored = false;
+        for (const [i,key] of rows) {
+            const row = seq[i], langs = ctx.keyLangs.get(key);
+            if (!row || !ctx.prevKeys.has(key) || ctx.authorKeys?.has(key) ||
+                ctx.referenced.has(key) || langs?.size !== 1 || !langs.has('zh_CN') ||
+                row.exact && row.exact !== key) return;
+            const values = existingList(ctx.existingValues.get(key));
+            if (values.length !== 1 || owners.has(values[0]) && owners.get(values[0]) !== i ||
+                signature(values[0]) !== signature(source[i]) ||
+                seriesFeat(values[0]).nl !== seriesFeat(source[i]).nl) return;
+            if (signature(source[i])) anchored = true;
+        }
+        // Both dynamic rows can be missing. In that case corroborate the
+        // export with the count and cooldown templates in the same script.
+        if (!anchored) {
+            for (const hint of ['fmt','command']) {
+                const key = base.replace(/sendmessage$/,hint), group = ctx.seriesLog.get(key);
+                if (group?.length !== 1 || group[0].file !== file || !ctx.prevKeys.has(key) ||
+                    ctx.authorKeys?.has(key) || ctx.referenced.has(key) ||
+                    !signature(group[0].text) || !existingList(ctx.existingValues.get(key))
+                        .some(v => signature(v) === signature(group[0].text))) return;
+            }
+        }
+        return new Map(seq.map(({j}) => [j, j ? base + '_' + j : base]));
+    }
+
     // #330. Inline request fields leave holes in the same series as the
     // visible labels. Reconstruct the original slots from the dry run only
     // for a single verified form module with a matching previous export.
@@ -296,8 +333,8 @@
         if (!ctx.seriesLog || !ctx._seriesIdx) return plan;
         for (const [file, prefix] of ctx.orePanels || []) planOreControls(ctx, file, prefix, plan);
         for (const [base, seq] of ctx.seriesLog) {
-            const request = requestFormPlan(ctx,base,seq);
-            if (request) { plan.set(base,request); continue; }
+            const anchored = enchantmentPlan(ctx,base,seq) || requestFormPlan(ctx,base,seq);
+            if (anchored) { plan.set(base,anchored); continue; }
             if (plan.has(base)) continue;
             const styles = new Set(seq.map(row => row.numbered).filter(Boolean));
             const exactKeys = new Set(seq.map(x => x.exact).filter(Boolean));
