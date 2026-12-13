@@ -4,10 +4,11 @@ Grouped by date; each day shows the last version of that day (the current versio
 
 [简体中文](CHANGELOG.md)
 
-## 2026.12.13-174 (2026-12-13)
+## 2026.12.13-175 (2026-12-13)
 
 ### Fixed
 
+- Recognize paired decorative arrows in the Adrift tellraw credits while preserving the original symbols, colors and line breaks (#194).
 - Edit the two Caves & Kingdoms summon names in the manual translation sheet. Fixed Chinese output verifies the entity ID and original label while preserving colors, quotes and spawn arguments (#225).
 - Show the executing entity for command blocks using execute as with say in tellraw mode. Ordinary command blocks retain their own names (#229).
 - Use the existing English and Spanish labels for BTA6 roulette dropdowns. Missing options fall back individually, preserving numeric ranges and default selections (#318, #199).

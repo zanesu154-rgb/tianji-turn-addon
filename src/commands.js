@@ -209,6 +209,7 @@
                     rt[1] = { translate: ctx.alloc(baseKey.replace(/\.command\.[^.]+$/, '.sender'), rt[1].text, meta) };
                     senderChanged = true;
                 }
+                if (kw === 'tellraw') meta.tellraw = true;
                 if (!ctx.processRawMessage(data, baseKey, meta) && !senderChanged) return { cmd, changed: false };
                 return { cmd: head + JSON.stringify(data), changed: true };
             }
