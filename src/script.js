@@ -3981,7 +3981,135 @@ function ${tag}Bar(lines, entries, sep) {
             for (const init of inits) initializers.add(init);
             for (const arg of setters) updates.add(arg);
         }
-        return { titles, initializers, updates };
+
+        // #223. A control may also be read as a string by its callback.
+        // Keep the source object. Only mirror a local field when we can
+        // account for every update, including rows kept in a button array.
+        const views = new Map(), setters = new Map(), options = new Set();
+        const field = (obj, name) => {
+            if (obj?.type !== 'ObjectExpression' || obj.properties.some(p =>
+                p.type !== 'Property' || p.computed || p.kind !== 'init')) return;
+            const props = obj.properties.filter(p => (p.key.name || p.key.value) === name);
+            if (props.length === 1) return props[0].value;
+        };
+        const local = id => {
+            const b = resolve(id), d = b?.declaration;
+            if (d?.type === 'VariableDeclarator' && d.parent.kind === 'const' &&
+                isFunction(scopeOf(d, false)) && d.id.type === 'Identifier') return b;
+        };
+        const members = (binding, name) => {
+            const found = [];
+            for (const ref of binding.refs) {
+                const m = ref.parent;
+                if (m.type !== 'MemberExpression' || m.object !== ref || m.computed) return null;
+                if (propName(m) === name) found.push(m);
+            }
+            return found;
+        };
+        const observe = (arg, init, uses) => {
+            if (!uses || !isReadonly(init) || initializers.has(init)) return;
+            const calls = [];
+            for (const use of uses) {
+                if (use === arg) continue;
+                const m = use.parent;
+                if (m.object !== use || m.computed || m.optional || m.parent.type !== 'CallExpression' ||
+                    m.parent.callee !== m || m.parent.optional) return;
+                if (setterArg(use)) calls.push(m.parent);
+                else if (!['getData','subscribe','unsubscribe'].includes(propName(m))) return;
+            }
+            views.set(arg, init.arguments[0]);
+            for (const call of calls) setters.set(call, calls);
+        };
+        const record = (arg, key) => {
+            if (arg?.type !== 'MemberExpression' || arg.computed || propName(arg) !== key) return;
+            const owner = local(arg.object);
+            if (!owner) return;
+            const init = field(owner.declaration.init, key), uses = members(owner, key);
+            if (key !== 'items') return observe(arg, init, uses);
+            // Only the native dropdown reads these rows. Preserve numeric IDs.
+            if (uses?.length !== 1 || init?.type !== 'ArrayExpression' || !init.elements.every(item => {
+                const id = field(item, 'value');
+                return id?.type === 'Literal' && typeof id.value === 'number' && isStr(field(item, 'label'));
+            })) return;
+            for (const item of init.elements) options.add(field(item, 'label'));
+        };
+        const button = arg => {
+            const b = local(arg);
+            if (!b || !isReadonly(b.declaration.init) || b.refs.length !== 2) return;
+            const prop = b.refs.find(ref => ref !== arg)?.parent;
+            if (prop?.type !== 'Property' || prop.value.name !== arg.name ||
+                field(prop.parent, 'title') !== prop.value) return;
+            const push = prop.parent.parent, member = push.callee;
+            if (push.type !== 'CallExpression' || propName(member) !== 'push' || member.computed ||
+                push.arguments.length !== 1) return;
+            const array = local(member.object), init = array?.declaration.init;
+            if (init?.type !== 'ArrayExpression' || init.elements.length) return;
+            const uses = [];
+            for (const ref of array.refs) {
+                const access = ref.parent;
+                if (access === member) continue;
+                let row;
+                if (access.type === 'ForOfStatement' && access.right === ref) {
+                    row = access.left.declarations?.[0];
+                } else if (access.type === 'MemberExpression' && access.computed && access.object === ref) {
+                    const p = access.parent;
+                    if (p.type === 'MemberExpression' && !p.computed && p.object === access && propName(p) !== 'title') continue;
+                    if (p.type === 'VariableDeclarator' && p.init === access) row = p;
+                }
+                const alias = row && local(row.id);
+                const group = alias && members(alias, 'title');
+                if (!group) return;
+                uses.push(...group);
+            }
+            observe(arg, b.declaration.init, uses);
+        };
+        for (const form of forms) {
+            const d = form.declaration;
+            if (!isForm(d.init) || d.parent.kind !== 'const') continue;
+            const calls = form.refs.map(r => r.parent).filter(m => m.type === 'MemberExpression' &&
+                !m.computed && m.parent.type === 'CallExpression' && m.parent.callee === m);
+            const methods = new Set(calls.map(propName));
+            if (!(methods.has('dropdown') && methods.has('textField') ||
+                methods.has('slider') && methods.has('toggle'))) continue;
+            for (const m of calls) {
+                const name = propName(m), args = m.parent.arguments;
+                if (args.some(a => a.type === 'SpreadElement')) continue;
+                if (name === 'button' && args[0]?.type === 'Identifier') button(args[0]);
+                if (!['label','button','toggle','dropdown','textField'].includes(name)) continue;
+                record(args[0], 'title');
+                if (name === 'dropdown') record(args[2], 'items');
+                if (name === 'dropdown' || name === 'textField') {
+                    record(field(args[name === 'dropdown' ? 3 : 2], 'description'), 'description');
+                }
+            }
+        }
+        const forwarded = id => {
+            const fn = resolve(id)?.declaration;
+            if (fn?.type !== 'FunctionDeclaration' || !fn.id) return [];
+            const helper = directHelpers.get(resolve(fn.id, fn.parent));
+            const i = fn.params.findIndex(n => n.type === 'Identifier' && n.name === id.name);
+            if (i < 0 || !helper || resolve(fn.params[i]) !== resolve(id)) return [];
+            return helper.calls.map(c => c.arguments[i]).filter(Boolean);
+        };
+        // Also keep the actual labels of native sliders and toggles in
+        // this module. Missing translations can displace their neighbours.
+        const controls = new Map();
+        if (views.size && options.size) for (const d of locals) {
+            if (d.parent.kind !== 'const' || !(isForm(d.init) || directNew(d.init, 'ModalFormData'))) continue;
+            const b = resolve(d.id);
+            if (b?.declaration !== d || b.refs.some(ref => isWrite(ref) || isWrite(ref.parent))) continue;
+            for (const ref of b.refs) {
+                const m = ref.parent, call = m.parent, name = propName(m);
+                if (m.object !== ref || m.computed || !['slider','toggle'].includes(name) ||
+                    call.type !== 'CallExpression' || call.callee !== m || !isStr(call.arguments[0])) continue;
+                if (!controls.has(name)) controls.set(name, new Set());
+                const labels = controls.get(name);
+                labels.add(call.arguments[0].value);
+                const tip = field(call.arguments.at(-1), 'tooltip');
+                if (isStr(tip)) labels.add(tip.value);
+            }
+        }
+        return { titles, initializers, updates, options, views, setters, forwarded, controls };
     }
 
     function processScript(source, file, ctx, opts = {}) {
@@ -4391,7 +4519,14 @@ function ${tag}Bar(lines, entries, sep) {
         const meta = (hint) => ({ file, kind: 'script', scope: 'script', hint });
         const keyBase = (hint) => `script.${fb}.${hint}`;
         const ore = injectRuntime ? collectOreDisplays(ast) : null;
-        if (ore?.titles.size && ore.initializers.size) (ctx.orePanels ||= new Map()).set(file, keyBase(''));
+        if (ore?.titles.size && (ore.initializers.size || ore.views.size && ore.options.size)) {
+            (ctx.orePanels ||= new Map()).set(file, keyBase(''));
+            if (ctx.seriesLog && ore.views.size && ore.options.size) {
+                (ctx.oreDropdowns ||= new Map()).set(file, {
+                    choices:new Set([...ore.options].map(n => n.value)), controls:ore.controls
+                });
+            }
+        }
 
         // `potion.${id}.splash.name`、`item.${ns}:${id}.name`：拼出来的是翻译键 / ID，不是文字
         const isKeyTemplate = (parts) => {
@@ -5197,9 +5332,9 @@ function ${tag}Bar(lines, entries, sep) {
                 const slotStyle = numbered || singleSlotNodes.get(sourceNode);
                 const k = ctx.alloc(keyBase('str'), t, slotStyle ? { ...meta('str'), numbered: slotStyle } : meta('str'));
                 // Keep the literal's own registration and allocation order. A
-                // CustomForm title accepts UIRawMessage directly, even without
-                // an ObservableString import. Never borrow a key from a fragment.
-                if (ore?.titles.has(sourceNode) && !multi && t === text) {
+                // CustomForm title or a display-only dropdown label accepts
+                // UIRawMessage directly. Never borrow a key from a fragment.
+                if ((ore?.titles.has(sourceNode) || ore?.options.has(sourceNode)) && !multi && t === text) {
                     overrides.set(sourceNode, () => `{translate:${JSON.stringify(k)}}`);
                 }
                 if (numbered === true) btaKeys.set(sourceNode, k);
@@ -6113,6 +6248,179 @@ function ${tag}Bar(lines, entries, sep) {
                 wrap(node.arguments[0]);
             }
             for (const arg of ore.updates) wrap(arg);
+        }
+
+
+        if (ore?.views.size) {
+            usesRuntime = true;
+            const ui = RT + '_controls', Observable = RT + '_UIRaw';
+            if (!oreImport) oreImport = `import { ObservableUIRawMessage as ${Observable} } from "@minecraft/server-ui";\n`;
+            // Only literals and the module's own extracted templates are UI.
+            // A search term or a user-chosen title is always a text argument.
+            const literal = n => isStr(n) ? n.value :
+                n?.type === 'TemplateLiteral' && !n.expressions.length ? n.quasis[0].value.cooked : null;
+            const staticKey = n => exact.find(([s]) => s === literal(n))?.[1];
+            const formatKey = lits => patterns.find(([,p]) =>
+                p.length === lits.length && p.every((s,i) => s === lits[i]))?.[0];
+            const staticMessage = s => {
+                if (!s) return;
+                const key = exact.find(([v]) => v === s)?.[1];
+                if (key) return {translate:key};
+                if (ctx.splitNewlines && s.includes('\n')) {
+                    return {rawtext:s.split(/(\n)/).filter(Boolean).map(line =>
+                        line !== '\n' && staticMessage(line) || {text:line})};
+                }
+                const core = s.trim(), k = core && exact.find(([v]) => v === core)?.[1];
+                if (!k) return;
+                const i = s.indexOf(core);
+                return {rawtext:[{text:s.slice(0,i)}, {translate:k}, {text:s.slice(i+core.length)}].filter(v => v.text !== '')};
+            };
+            const literals = n => n.quasis.map(q => q.value.cooked);
+            const template = lits => {
+                const whole = formatKey(lits);
+                if (whole || !ctx.splitNewlines || !lits.some(s => s.includes('\n'))) return whole;
+                const rows = [[]];
+                for (const s of lits) {
+                    const [first,...rest] = s.split('\n');
+                    rows.at(-1).push(first);
+                    for (const part of rest) rows.push([part]);
+                }
+                const lines = [];
+                for (const row of rows) {
+                    if (lines.length) lines.push({text:'\n'});
+                    if (row.length === 1) lines.push(staticMessage(row[0]) || {text:row[0]});
+                    else {
+                        const key = formatKey(row);
+                        if (!key) return;
+                        lines.push([key,row.length-1]);
+                    }
+                }
+                return {lines};
+            };
+            // A read-back progress label retains the beginning of an earlier
+            // message and replaces its parenthesized status with dots and a
+            // percentage. Tie that variant to the setter of this very control.
+            const progress = (call, group) => {
+                const arg = call.arguments[0], repeat = arg.left?.right, tail = arg.right;
+                if (arg.type !== 'BinaryExpression' || arg.operator !== '+' || arg.left.type !== 'BinaryExpression' ||
+                    arg.left.operator !== '+' || arg.left.left.type !== 'Identifier' ||
+                    repeat.type !== 'CallExpression' || propName(repeat.callee) !== 'repeat' ||
+                    literal(repeat.callee.object) !== '.' || tail.type !== 'TemplateLiteral' || tail.expressions.length !== 1) return;
+                const [mid,end] = literals(tail);
+                if (!/^ (?:§.)?\($/.test(mid) || end !== ')') return;
+                for (let child = call, p = child.parent; p; child = p, p = p.parent) {
+                    if (p.type !== 'BlockStatement') continue;
+                    const seed = p.body.slice(0,p.body.indexOf(child)).map(s => s.expression).filter(s => group.includes(s)).at(-1);
+                    if (!seed) continue;
+                    const src = seed.arguments[0];
+                    if (src.type !== 'TemplateLiteral' || src.expressions.length > 1) return;
+                    const parts = literals(src), last = parts.at(-1), i = last.lastIndexOf(mid);
+                    const prefix = parts.length === 1 ? last.slice(0,i) : parts[0];
+                    const original = parts.length === 1 ? staticKey(src) : formatKey(parts);
+                    if (!original || i < 0 || parts.length === 2 && i !== 0 || !last.endsWith(end) || !prefix.trim()) return;
+                    const key = ctx.alloc(original + '.progress', prefix + '%1$s' + mid + '%2$s' + end, meta('progress'));
+                    return [key,[prefix,mid,end]];
+                }
+            };
+            const pair = (n, slot = false) => {
+                if (n.type === 'ConditionalExpression') {
+                    return `((${render(n.test)}) ? ${pair(n.consequent,slot)} : ${pair(n.alternate,slot)})`;
+                }
+                if (n.type === 'TemplateLiteral' && n.expressions.length) {
+                    const lits = n.quasis.map(q => q.value.cooked), args = [];
+                    n.expressions.forEach((e,i) => {
+                        if (/^%(?![%sd]|[0-9]+\$)/.test(lits[i+1])) {
+                            lits[i+1] = lits[i+1].slice(1);
+                            args.push('[`${' + render(e) + '}%`]');
+                        } else args.push(pair(e,true));
+                    });
+                    let key = template(lits);
+                    const tail = n.expressions.at(-1);
+                    // Extraction expands a conditional suffix into two entries.
+                    // Choose the same variant, without evaluating the test twice.
+                    if (!key && !lits.at(-1) && tail.type === 'ConditionalExpression') {
+                        const choices = [literal(tail.consequent),literal(tail.alternate)];
+                        if (!choices.includes(null)) {
+                            const variants = choices.map(s => [s,template([...lits.slice(0,-2),lits.at(-2) + s])]);
+                            if (variants.every(([,k]) => k)) key = variants;
+                        }
+                    }
+                    if (key) return `${ui}.format(${JSON.stringify(lits)}, [${args.join(',')}], ${JSON.stringify(key)})`;
+                }
+                if (slot) return '[`${' + render(n) + '}`]';
+                if (n.type === 'Identifier') {
+                    // Closed local callbacks can forward a prompt as an argument.
+                    const rules = [];
+                    for (const a of ore.forwarded(n)) {
+                        if (staticKey(a)) rules.push([staticKey(a),[literal(a)]]);
+                        if (a.type === 'TemplateLiteral' && a.expressions.length === 1) {
+                            const parts = literals(a), key = formatKey(parts);
+                            if (key && parts[0]) rules.push([key,parts]);
+                        }
+                    }
+                    if (rules.length) return `${ui}.read(${render(n)},${JSON.stringify(rules)})`;
+                }
+                const msg = staticMessage(literal(n));
+                return `[(${render(n)})${msg ? ',' + JSON.stringify(msg) : ''}]`;
+            };
+            for (const [arg,init] of ore.views) {
+                const msg = staticMessage(literal(init));
+                overrides.set(arg, () => `${ui}.bind(${renderOrig(arg)}${msg ? ', ' + JSON.stringify(msg) : ''})`);
+            }
+            for (const [call,group] of ore.setters) {
+                const arg = call.arguments[0], rule = progress(call, group);
+                const word = literal(arg);
+                if (word && /^[A-Z][a-z]$/.test(word) && !opts.uiCompared?.has(word)) forceText(word,'option');
+                const data = () => rule ? `${ui}.read(${render(arg)},${JSON.stringify([rule])})` : pair(arg);
+                overrides.set(call, () => `${ui}.set(${render(call.callee.object)}, ${data()})`);
+            }
+            oreAdapter += `const ${ui} = (() => {
+    const records = new WeakMap();
+    const message = ([text,raw]) => raw || {text};
+    return {
+        bind(source,initial) {
+            let state = records.get(source);
+            if (!state) records.set(source,state = {});
+            if (!state.view) state.view = new ${Observable}(state.data || initial || {text:source.getData()});
+            return state.view;
+        },
+        set(source,pair) {
+            const result = source.setData(pair[0]);
+            if (source.getData() !== pair[0]) return result;
+            const state = records.get(source);
+            if (state?.view) state.view.setData(message(pair));
+            else records.set(source,{data:message(pair)});
+            return result;
+        },
+        read(text,rules) {
+            for (const [key,lits] of rules) {
+                if (lits.length === 1) {
+                    if (text === lits[0]) return [text,{translate:key}];
+                    continue;
+                }
+                if (typeof text !== 'string' || !text.startsWith(lits[0]) || !text.endsWith(lits[lits.length-1])) continue;
+                const last = text.length - lits[lits.length-1].length;
+                const at = lits.length === 3 ? text.lastIndexOf(lits[1],last) : last;
+                if (at < lits[0].length) continue;
+                const rawtext = [{text:text.slice(lits[0].length,at)}];
+                if (lits.length === 3) rawtext.push({text:text.slice(at+lits[1].length,last)});
+                return [text,{translate:key,with:{rawtext}}];
+            }
+            return [text];
+        },
+        format(lits,values,key) {
+            const text = values.reduce((s,[v],i) => s + v + lits[i+1],lits[0]);
+            if (Array.isArray(key)) {
+                const suffix = values.pop()[0];
+                key = key.find(([s]) => s === suffix)?.[1];
+            }
+            if (key?.lines) return [text,{rawtext:key.lines.map(line => Array.isArray(line) ?
+                {translate:line[0],with:{rawtext:values.splice(0,line[1]).map(message)}} : line)}];
+            return [text, key && {translate:key,with:{rawtext:values.map(message)}}];
+        }
+    };
+})();
+`;
         }
 
         // ---- 生成输出 ----
