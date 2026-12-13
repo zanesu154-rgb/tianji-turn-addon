@@ -116,7 +116,7 @@
         }
         // A fully translated list can still be identified by the independent
         // parameterized messages from the same form. Require the same slot
-        // signatures and two distinct, unchanged control fields as anchors.
+        // signatures and corroborate them with the other UI controls.
         if (!before || !after) {
             const prefix = base.slice(0,-3);
             const fmt = prefix + 'fmt', formats = ctx.seriesLog.get(fmt);
@@ -131,7 +131,27 @@
             const anchored = [...ctx.seriesLog].filter(([k,list]) => k.startsWith(prefix) && k !== base &&
                 list.length && list.every(({j,exact,file}) => file === panel.file &&
                     exact === (j ? k + '_' + j : k) && ctx.prevKeys.has(exact)));
-            if (anchored.length < 2) return null;
+            if (anchored.length < 2) {
+                // All controls may have been translated as well. In that case
+                // require a matching set of complete control groups, including
+                // a dynamic display, with no displaced originals or extra rows.
+                const groups = [...ctx.seriesLog].filter(([k]) => k.startsWith(prefix) && k !== base && k !== fmt);
+                if (groups.length < 2 || !groups.some(([,rows])=>rows.some(r=>slots(r.text)))) return null;
+                for (const [group,rows] of groups) {
+                    const old = ctx._seriesIdx.get(group);
+                    if (old?.length !== rows.length) return null;
+                    for (const [i,key] of old) {
+                        const row = rows[i];
+                        if (!row || row.file !== panel.file || !ctx.prevKeys.has(key) || row.exact && row.exact !== key ||
+                            ctx.indexedTables?.authorKeys.has(key) || ctx.referenced.has(key)) return null;
+                        const expected = seriesFeat(row.text);
+                        if (!existingList(ctx.existingValues.get(key)).some(v => {
+                            const f = seriesFeat(v);
+                            return slots(v) === slots(row.text) && f.nl === expected.nl && f.codes === expected.codes;
+                        })) return null;
+                    }
+                }
+            }
         }
         return new Map(seq.map(({j})=>[j,keyOf(j)]));
     }

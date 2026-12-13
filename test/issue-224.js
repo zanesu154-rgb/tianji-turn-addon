@@ -78,6 +78,29 @@ module.exports = async function requestFields(NS, MemFS, check) {
         }
         check('#330 keep both paging directions separate with '+(start===previous?'old':'new')+' '+(bilingual?'bilingual':'Chinese-only')+' history',ok);
     }
+    const panels=code+[
+        '', 'export function notify(player,n){',
+        ' player.onScreenDisplay.setActionBar(`Queue: ${n}`);',
+        ' player.sendMessage("Screen ready");',
+        ' return `Step ${n} of 4`;',
+        '}'
+    ].join('\n');
+    const complete=await run(panels);
+    const left=complete.key('Previous page'), right=complete.key('Next page');
+    const full=complete.raw('zh_CN').split('\n').flatMap((line,i)=>{
+        const [k,v]=line.split('=');
+        if(!k.startsWith('script.ui.'))return [line];
+        if(k===left)return [];
+        return [k+'='+(k===right?'下一页':v.replace(/[A-Za-z]+/g,s=>s==='s'?'s':'项目'+i))];
+    }).join('\n');
+    let only=full, stable=true;
+    for(let i=0;i<3;i++){
+        const out=await run(panels,{zh_CN:only});
+        stable &&= out.registered('Previous page')===left&&out.registered('Next page')===right&&
+            out.zh.get(left)==='Previous page'&&out.zh.get(right)==='下一页';
+        only=out.raw('zh_CN');
+    }
+    check('#330 keep missing page separate even when all sibling UI fields were translated',stable);
     const alt=await run(code.replace('method:"GET"','message:"Test box"'));
     const other=await run(code.replace('sendHttpRequest','otherFunction'));
     check('#224 no suppression based on property names alone', [alt,other].every(r=>r.key(agent)&&r.key(accept)));
