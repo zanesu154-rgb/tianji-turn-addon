@@ -112,6 +112,29 @@
         if (changed) pending.set(p, JSON.stringify(list, null, 2));
     }
 
+    // #213: the client cannot strip colors from a translation. Use each locale's
+    // full name to fill only untouched (or just added) plain names.
+    function trackerNames(raw, lang, ctx, old, parent) {
+        if (!ctx.trackerNames?.size || !raw.includes(MARK)) return raw;
+        const map = parseLang(raw);
+        const at = raw.indexOf(MARK);
+        return raw.slice(0,at) + raw.slice(at).replace(/^([^#\s=]+)=([^\r\n]*)$/gm, (line,key,value) => {
+            const full = ctx.trackerNames.get(key);
+            if (!full || !map.has(full)) return line;
+            const tr = ctx.translations.get(key);
+            const initial = tr.get(lang) ?? tr.get('en_US');
+            const text = map.get(full).replace(/§./g,'');
+            const printed = map.get(key);
+            // A newly filled child row may already carry an explicitly
+            // translated short name from the parent. Inherit that choice.
+            if (parent?.get(key) === printed && printed !== initial &&
+                printed !== parent.get(full)?.replace(/§./g,'')) return line;
+            if ((old?.has(key) && old.get(key) !== initial) || !text.trim() || /\\n|~LINEBREAK~/.test(text) ||
+                !value.startsWith(printed) || !/^(?:$|##|\t#)/.test(value.slice(printed.length))) return line;
+            return key + '=' + text + value.slice(printed.length);
+        });
+    }
+
     // #211: subpack texts overlay the same paths in their own RP. Keep them
     // out of the global history indices and use the final parent lang files.
     async function fillSubpackTexts(fs, pending, pk, packOf, sourceLang, targets, ctx) {
@@ -196,6 +219,7 @@
                     if (raw && !raw.endsWith('\n')) raw += '\n';
                     raw += marker + '\n' + additions.join('\n') + '\n';
                 }
+                raw = trackerNames(raw,lang,ctx,old?.map,to);
                 if (raw !== (old?.raw ?? '')) pending.set(dir + lang + '.lang',raw);
                 if (old || additions.length) written.add(lang);
             }
@@ -309,6 +333,7 @@
             lastBreathe = now;
             await new Promise(resolve => setTimeout(resolve, 0));
         };
+        const trackerFields = new Map();
         const soldierFormScripts = new Map();
         const shopCatalogs = new Map(), shopNameTables = new Map();
         const pending = new Map();                 // 路径 → 新内容
@@ -711,7 +736,8 @@
                 }
             };
             if (picker) {
-                const fields = NS.namedMessageHistory(picker, historical, languages.get('en_US')?.map);
+                const fields = NS.namedMessageHistory(picker, historical, languages.get('en_US')?.map,
+                    NS.trackerIds(menu, scriptInfos));
                 if (fields.length) reserve(menu, fields);
                 const body = NS.languageMenuBody(picker, historical);
                 if (body) {
@@ -1208,6 +1234,7 @@
                 if (indexedLanguages.has(p)) continue;
                 if (r.changed) {
                     pending.set(p, r.content);
+                    if (r.trackerFields) trackerFields.set(p, r.trackerFields);
                     if (r.soldierForms) soldierFormScripts.set(p, r.rtName);
                     if (dailySites.has(p)) dailyRuntimes.set(p, r.rtName);
                     if (r.dailyKeys?.length === 2) dailyKeys.set(p, r.dailyKeys);
@@ -1271,6 +1298,8 @@
                 if (rel !== 'manifest.json') log(`[JSON] ${p}`);
             }
         }
+
+        for (const [file,fields] of trackerFields) NS.bindTracker(file,fields,scriptInfos,pending,ctx);
 
         // 被翻译文本所在标签原来是 "localize": false 的，已改成 true —— 这些文件可能不是当前处理的文件
         if (info.uiDirty && info.uiDirty.size) {
@@ -2671,8 +2700,9 @@
                         if (welcomeByRp.get(pk.root)?.aliases.has(k)) continue;
                         const soldierBase = /^(.*)\.lfmc_form_(?:en|es)$/.exec(k)?.[1];
                         if (soldierKeys?.has(soldierBase) && !authorKeys.has(k)) continue;
-                        // Reused soldier-form keys still have author-localized values for missing locales.
-                        const authored = soldierKeys?.has(k) ? ctx.translations.get(k).get(lang) : undefined;
+                        // Reused form keys still have author-localized values for missing locales.
+                        const authored = soldierKeys?.has(k) || ctx.trackerKeys?.has(k)
+                            ? ctx.translations.get(k)?.get(lang) : undefined;
                         const v = authored == null ? fillFrom(k) : toLangValue(authored);
                         if (v != null) {
                             const value = numberedKeys?.has(k) ? numberedLangValue(k, v) : v;
@@ -2756,12 +2786,19 @@
                     return false;
                 }).join('\n');
                 const otherChanges = added.length || filled.length || fixedN || junkN || overN || aliasN || tagN || copyN;
-                if (!otherChanges && !numberedN) { if (e) written.push(lang); continue; }
+                if (!otherChanges && !numberedN) {
+                    if (e) {
+                        const updated = isRP ? trackerNames(raw,lang,ctx,map) : raw;
+                        if (updated !== raw) pending.set(e.path,updated);
+                        written.push(lang);
+                    }
+                    continue;
+                }
                 let out = e ? (otherChanges ? raw.replace(/\s*$/, '\n') : raw) : '';
                 if (added.length) out += `\n${MARK} 自动提取（源语言 ${sourceLang}${lang === sourceLang ? '' : '，待翻译'}）\n${added.join('\n')}\n`;
                 if (filled.length) out += `\n${MARK} 从其他语言补全（待翻译）\n${fmtFilled(filled)}\n`;
                 const path = e ? e.path : `${texts}/${lang}.lang`;
-                pending.set(path, out);
+                pending.set(path, isRP ? trackerNames(out,lang,ctx,map) : out);
                 written.push(lang);
                 log(`[lang] ${path}：新增 ${added.length}${filled.length ? `，补全 ${filled.length}` : ''}${fixedN + numberedN ? `，修正占位符 ${fixedN + numberedN}` : ''}${junkN ? `，删除无效条目 ${junkN}` : ''}${overN ? `，名称按 display_name 更新 ${overN}` : ''}${aliasN ? `，合并重复名称键 ${aliasN}` : ''}${tagN ? `，界面标识移出译文 ${tagN}` : ''}`);
             }

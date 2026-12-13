@@ -1015,6 +1015,214 @@ const ${rt}_equipmentTag = (name, c) => {
         return read && replace ? table : null;
     }
 
+    NS.trackerIds = function (file,infos) {
+        const dir = file.slice(0, -'i18n.js'.length);
+        if (!infos.has(dir + 'trackerUI.js') || !infos.has(dir + 'ambience.js')) return new Set();
+        const items = new Set();
+        for (const [module, id] of [['config','BODIES'],['catalog','SYSTEMS']]) {
+            const data = infos.get(dir + module + '.js')?.ast?.body
+                .flatMap(n => n.type === 'ExportNamedDeclaration' ? n.declaration?.declarations || [] : [])
+                .find(d => d.id?.name === id)?.init;
+            for (const row of data?.elements || []) {
+                const key = row?.properties?.find(p => propKey(p) === 'id')?.value;
+                if (isStr(key) && /^[a-z][a-z_0-9]*$/.test(key.value)) items.add(key.value);
+            }
+        }
+        return items;
+    };
+
+    // #213. Tracker labels include words that are also channel IDs. Resolve
+    // them by field at the display boundary, never via a global string alias.
+    NS.bindTracker = function (file, fields, infos, pending, ctx) {
+        const dir = file.slice(0, -'i18n.js'.length);
+        const ast = infos.get(file).ast;
+        const exported = (tree, id) => tree?.body.filter(n => n.type === 'ExportNamedDeclaration')
+            .map(n => n.declaration).find(n => n?.id?.name === id);
+        const table = namedMessageTable(ast);
+        const names = ast.body.flatMap(n => n.type === 'VariableDeclaration' && n.kind === 'const' ? n.declarations : [])
+            .find(d => d.id.name === 'NOMES')?.init;
+        const nome = exported(ast, 'nome');
+        if (!table || names?.type !== 'ObjectExpression' || nome?.params?.length !== 3) return;
+        let keyed = false;
+        walk(nome, n => {
+            if (n.type === 'MemberExpression' && n.computed && n.object.name === 'NOMES' &&
+                n.property.name === nome.params[1].name) keyed = true;
+        });
+        if (!keyed) return;
+        const prop = (obj, id) => obj?.properties?.find(p => propKey(p) === id)?.value;
+        const items = NS.trackerIds(file,infos);
+        const records = [];
+        for (const id of items) {
+            const node = prop(names,id), key = fields.get(node);
+            if (!key || !isStr(prop(node,'en')) || !node.properties.every(p => localeOfKey(propKey(p)) && isStr(p.value))) continue;
+            records.push([id,key,node.properties.map(p => p.value.value)]);
+        }
+        if (!records.length) return;
+        const edits = [];
+        // Inspect the actual generated sinks. Bind only direct imports in
+        // these sibling modules, independently of script traversal order.
+        for (const ui of [true,false]) {
+            const path = dir + (ui ? 'trackerUI.js' : 'ambience.js');
+            const source = pending.get(path), marker = '// ---- end i18n runtime ----';
+            const index = source?.indexOf(marker) ?? -1;
+            if (index < 0) continue;
+            const body = source.slice(index + marker.length);
+            const rt = /const (__i18n_*) = /.exec(source.slice(0,index))?.[1];
+            if (!rt) continue;
+            const tree = collectScriptInfo(body).ast;
+            const spec = tree?.body.find(n => n.type === 'ImportDeclaration' && n.source.value === './i18n.js');
+            if (!spec || !['nome','t'].every(id => spec.specifiers.some(s =>
+                s.local.name === id && s.imported?.name === id))) continue;
+            const fn = exported(tree, ui ? 'openTracker' : 'showCompass');
+            if (!fn || fn.params[0]?.name !== 'player') continue;
+            const local = id => tree.body.find(n => n.type === 'FunctionDeclaration' && n.id.name === id);
+            const changes = [], tag = rt + '_tracker';
+            const raw = n => body.slice(n.start,n.end);
+            const code = n => raw(n).replace(/\s/g,'');
+            const edit = (n, emit) => changes.push([n.start,n.end,emit]);
+            if (ui) {
+                const system = local('openSystem');
+                const channel = local('canal')?.body?.body;
+                if (!system || !local('stripColor') || !local('say') || channel?.length !== 1 ||
+                    channel[0].type !== 'ReturnStatement' || !channel[0].argument ||
+                    code(channel[0].argument) !== 't(player,`tracker.canal_${id}`)') continue;
+                const ids = ['ligado','desligado','ligado_cor','desligado_cor','canal_sidebar'];
+                const rows = ids.map(id => prop(table,'tracker.' + id));
+                const notice = fields.get(prop(table,'tracker.agora'));
+                if (ctx.numberedScriptKeys.get(notice) !== 'gh:canal' || rows.some(r => !isStr(prop(r,'en')) || r.properties.length < 2 ||
+                    !r.properties.every(p => localeOfKey(propKey(p)) && isStr(p.value) && p.value.value.trim()))) continue;
+                const status = (node, flag, suffix) => node?.callee?.name === 't' && node.arguments.length === 2 &&
+                    node.arguments[0].name === 'player' && code(node.arguments[1].test || node) === flag &&
+                    node.arguments[1].consequent?.value === 'tracker.ligado' + suffix &&
+                    node.arguments[1].alternate?.value === 'tracker.desligado' + suffix;
+                const name = (item, plain) => `${tag}Name(${item}.id,nome(player, ${item}.id, ${item}.name),${plain})`;
+                for (const owner of [fn,system]) walk(owner, n => {
+                    if (n.type !== 'CallExpression') return;
+                    const [a,b] = n.arguments;
+                    if (n.callee.name === 'say' && a?.name === 'player' && b && n.arguments.length === 2) {
+                        if (b.callee?.name === 't' && b.arguments[0]?.name === 'player' &&
+                            b.arguments[1]?.value === 'tracker.agora' && b.arguments.length === 3 &&
+                            code(b.arguments[2]) === '{canal:canal(player,next)}') {
+                            edit(b, () => `{translate:${JSON.stringify(notice)},with:{rawtext:[${tag}Channel(player, next)]}}`);
+                        }
+                        if (b.operator !== '+' || !status(b.right,'on','_cor') || b.left.type !== 'TemplateLiteral') return;
+                        const t = b.left;
+                        if (t.expressions.length !== 1 || t.quasis[0].value.cooked || t.quasis[1].value.cooked !== ': ') return;
+                        for (const item of ['body','system']) {
+                            if (code(t.expressions[0]) !== `stripColor(nome(player,${item}.id,${item}.name))`) continue;
+                            edit(b, () => `{rawtext:[${name(item,true)},{text:": "},${tag}State(on,true,${raw(b.right)})]}`);
+                        }
+                    }
+                    if (!a || code(n.callee) !== rt + '.T') return;
+                    if (code(a) === 'canal(player,hudChannel(player))') edit(a, () => `${tag}Channel(player, hudChannel(player))`);
+                    if (code(a) === 'nome(player,system.id,system.name)') edit(a, () => name('system',false));
+                    if (code(a) === 'stripColor(nome(player,system.id,system.name))') edit(a, () => name('system',true));
+                    if (status(a,'system.on','')) edit(a, () => `${tag}State(system.on,false,${raw(a)})`);
+                });
+                if (!changes.length) continue;
+                // Leave unknown names untouched even if their text happens
+                // to be registered by an unrelated script.
+                walk(local('say'), n => {
+                    if (n.type === 'CallExpression' && code(n) === rt + '.M(msg)') {
+                        edit(n, () => `typeof msg === "string" ? ${raw(n)} : msg`);
+                    }
+                });
+                const register = (id,row,format = s => s) => {
+                    const value = format(prop(row,'en').value);
+                    const key = ctx.alloc('script.i18n.tracker.' + id, value, {file,kind:'tracker'});
+                    // A previous exact match still needs authored translations
+                    // for newly generated locales, even with English history.
+                    if (ctx.prevKeys.has(key)) ctx.entries.set(key,{value,file,kind:'tracker'});
+                    for (const p of row.properties) ctx.addTranslation(key,localeOfKey(propKey(p)),format(p.value.value));
+                    return key;
+                };
+                const labels = rows.map((row,i) => [fields.get(row) || register(ids[i],row),row.properties.map(p => p.value.value)]);
+                // Reused keys follow the usual fill order. Restore authored
+                // tracker labels only when their locale is absent from input.
+                ctx.trackerKeys ||= new Set();
+                for (const [,key] of records) ctx.trackerKeys.add(key);
+                for (const p of table.properties) if (propKey(p)?.startsWith('tracker.') && fields.has(p.value)) {
+                    ctx.trackerKeys.add(fields.get(p.value));
+                }
+                const channels = table.properties.flatMap(p => {
+                    const id = propKey(p);
+                    return id?.startsWith('tracker.canal_') && fields.has(p.value)
+                        ? [[id.slice('tracker.canal_'.length), fields.get(p.value)]] : [];
+                });
+                for (const record of records) {
+                    const [id,key] = record;
+                    const plain = register('name.' + id,prop(names,id),s => s.replace(/§./g,''));
+                    (ctx.trackerNames ||= new Map()).set(plain,key);
+                    record.push(plain);
+                }
+                const adapter = `
+const ${tag}Names = new Map(${JSON.stringify(records.map(([id,...row])=>[id,row]))});
+function ${tag}Name(id, value, plain) {
+  const row = ${tag}Names.get(id);
+  return row && row[1].includes(value) ? {translate:row[plain ? 2 : 0]} : {text:plain ? stripColor(value) : String(value)};
+}
+const ${tag}Labels = ${JSON.stringify(labels)};
+function ${tag}State(on, colored, text) {
+  const [key, variants] = ${tag}Labels[(colored ? 2 : 0) + (on ? 0 : 1)];
+  return variants.includes(text) ? {translate:key} : {text};
+}
+const ${tag}Channels = new Map(${JSON.stringify(channels)});
+function ${tag}Channel(player, id) {
+  const text = canal(player, id);
+  const key = id === "sidebar" ? ${tag}Labels[4][0] : ${tag}Channels.get(id);
+  return key ? {translate:key} : {text};
+}
+`;
+                edits.push({path,source,index,adapter,changes,body});
+            } else {
+                const write = local('write');
+                if (!write || write.params.map(p => p.name).join(',') !== 'player,channel,lines') continue;
+                let rows, call, bar;
+                walk(fn, n => {
+                    if (n.type === 'VariableDeclarator' && n.id.name === 'lines' &&
+                        n.init?.callee && code(n.init.callee) === 'entries.map' &&
+                        code(n.init).includes('nome(player,e.body.id,e.body.name)')) rows = n;
+                    if (n.type === 'CallExpression' && code(n) === 'write(player,channel,lines)') call = n;
+                });
+                walk(write, n => {
+                    if (n.type !== 'CallExpression' || code(n.callee) !== 'player.onScreenDisplay.setActionBar') return;
+                    const arg = n.arguments[0], joined = arg?.arguments?.[0];
+                    if (joined?.callee && code(arg.callee) === rt + '.M' && code(joined.callee) === 'lines.join' &&
+                        joined.arguments.length === 1 && isStr(joined.arguments[0])) bar = arg;
+                });
+                if (!rows || !call || !bar || rows.start >= call.start) continue;
+                // The sidebar still sees the original strings, scores and cache.
+                // Keep the sorted entries alongside just the compass write.
+                edit(write.params[2], () => 'lines, ' + tag + 'Entries');
+                edit(call.arguments[2], () => 'lines, entries');
+                const sep = JSON.stringify(bar.arguments[0].arguments[0].value);
+                edit(bar, () => `${tag}Bar(lines, ${tag}Entries, ${sep})`);
+                const adapter = `
+const ${tag}Names = new Map(${JSON.stringify(records.map(([id,key,values]) => [id,[key,values]]))});
+function ${tag}Bar(lines, entries, sep) {
+  if (!entries && lines.length === 1) return ${rt}.M(lines[0]);
+  const rawtext = [];
+  lines.forEach((line,i) => {
+    if (i) rawtext.push({text:sep});
+    if (!entries) { rawtext.push(${rt}.T(line)); return; }
+    const row = ${tag}Names.get(entries[i]?.body?.id);
+    const m = row && /^(§[a-z0-9][|<>] )(.+)( §f[0-9]+m)$/.exec(line);
+    if (m && row[1].includes(m[2])) rawtext.push({text:m[1]}, {translate:row[0]}, {text:m[3]});
+    else rawtext.push({text:line});
+  });
+  return {rawtext};
+}
+`;
+                edits.push({path,source,index,adapter,changes,body});
+            }
+        }
+        for (const {path,source,index,adapter,changes,body} of edits) {
+            let text = body;
+            for (const [a,b,emit] of changes.sort((x,y)=>y[0]-x[0])) text = text.slice(0,a) + emit() + text.slice(b);
+            pending.set(path,source.slice(0,index) + adapter + '// ---- end i18n runtime ----' + text);
+        }
+    };
+
     function namedMessagePatterns(table, group, first) {
         if (!table || first.parent?.parent?.parent?.parent !== table) return null;
         const parts = s => s.split(/\{([a-zA-Z_]\w*)\}/g);
@@ -1035,7 +1243,7 @@ const ${rt}_equipmentTag = (name, c) => {
     // Reconstruct the source series from the actual dictionary. Two help
     // messages may have the same slot and colors, e.g. warming vs cooling.
     // Do not let a gap move a surviving translation to the other field.
-    NS.namedMessageHistory = function (ast, history, english) {
+    NS.namedMessageHistory = function (ast, history, english, trackerIds) {
         const table = languageChoices(ast) && namedMessageTable(ast);
         if (!table) return [];
         const groups = collectTranslationGroups(ast, { mode:'auto' }).groups;
@@ -1052,7 +1260,9 @@ const ${rt}_equipmentTag = (name, c) => {
                 if (owners.has(v) && owners.get(v) !== key) return [];
                 owners.set(v,key);
             }
-            rows.push({ key, field, source, printed, text:first.value });
+            const dict = first.parent?.parent?.parent?.parent;
+            const tracker = dict?.parent?.id?.name === 'NOMES' && trackerIds?.has(propKey(first.parent.parent.parent));
+            rows.push({ key, field, tracker, source, printed, text:first.value });
         }
         const fields = [];
         let anchors = 0, signatures = 0;
@@ -1060,11 +1270,14 @@ const ${rt}_equipmentTag = (name, c) => {
             if (!/^script\.i18n\.str(?:_\d+)?$/.test(k)) continue;
             if (owners.has(v) && owners.get(v) !== k) return [];
         }
-        for (const {key,field,source,printed,text} of rows) {
+        for (const {key,field,tracker,source,printed,text} of rows) {
             const en = english?.get(key), old = history.get(key);
             if (en != null && en !== source && en !== printed) return [];
             if (en != null || old === source || old === printed) anchors++;
-            if (!field) continue;
+            if (!field) {
+                if (tracker && en == null && old !== source) fields.push([key,text]);
+                continue;
+            }
             if (old != null) {
                 const normalized = NS.numberedValue(old,field.style);
                 const slots = s => [...s.matchAll(/%%|%([1-9]\d*)\$s/g)].map(m => m[1]).filter(Boolean).sort().join(',');
@@ -4699,6 +4912,7 @@ const ${rt}_equipmentTag = (name, c) => {
             : /(?:^|\/)scripts\/bod\/sando\/ext\/lang_ext\.js$/.test(file) ? 'EXT' : null);
         const choices = injectRuntime && !fileMap.size && languageChoices(ast);
         const namedTable = choices && namedMessageTable(ast);
+        const trackerFields = namedTable && /(?:^|\/)scripts\/gh\/i18n\.js$/.test(file) && new Map();
         const soldierEntries = [];
         let tableEntries = 0;
         // 原文优先用英文；没有英文时用拉丁字母语言（方便译者），最后才用其他文字
@@ -4770,6 +4984,7 @@ const ${rt}_equipmentTag = (name, c) => {
                 ctx.soldierFormKeys.add(key);
             }
             if (numbered) ctx.numberedScriptKeys.set(key, numbered);
+            if (trackerFields && firstNode.parent?.parent) trackerFields.set(firstNode.parent.parent,key);
             if (dynamic) for (const [lits, order] of dynamic.patterns) patterns.push([key,lits,order]);
             // Keep the original source slot and the numbering of every
             // following dictionary row. Other choices follow their own IDs.
@@ -6269,7 +6484,7 @@ const ${RT}_wantedUp = (p, level, reason) => {
     return { rawtext };
 };\n` : '';
         const content = head + oreImport + chatImport + dailyImport + reputationImport + hiredImport + dutyImport + wantedImport + (prelude ? `// ---- i18n runtime (auto-generated) ----\n${prelude}// ---- end i18n runtime ----\n` : '') + oreAdapter + chatAdapter + shopAdapter + dailyAdapter + reputationAdapter + hiredAdapter + walletAdapter + dutySymbol + dutyProviderCode + wantedSymbol + wantedCode + dutyHudCode + body;
-        return { content, changed: true, stats: { overrides: overrides.size, exact: exact.length, patterns: patterns.length, tables: tableEntries }, deferredTopics, soldierForms: !!soldierForms, dailyKeys, reputationKeys, factionKeys, gangKeys, hiredKeys, walletKeys, dutyKeys, wantedKeys, shopIds: shop?.ids, shopNames: [...shopNames.values()], rtName: RT, keyBaseWord: keyBase('word') };
+        return { content, changed: true, stats: { overrides: overrides.size, exact: exact.length, patterns: patterns.length, tables: tableEntries }, deferredTopics, trackerFields, soldierForms: !!soldierForms, dailyKeys, reputationKeys, factionKeys, gangKeys, hiredKeys, walletKeys, dutyKeys, wantedKeys, shopIds: shop?.ids, shopNames: [...shopNames.values()], rtName: RT, keyBaseWord: keyBase('word') };
     }
 
     /**
