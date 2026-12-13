@@ -969,6 +969,26 @@ const ${rt}_equipmentTag = (name, c) => {
         return p.key.type === 'Identifier' ? p.key.name : (typeof p.key.value === 'string' ? p.key.value : null);
     }
 
+    // #212: this exported list and display table describe simultaneous
+    // options, not alternative translations of one message.
+    function languageChoices(ast) {
+        const constants = ast.body.filter(n => n.type === 'ExportNamedDeclaration' && n.declaration?.kind === 'const')
+            .flatMap(n => n.declaration.declarations);
+        const ids = constants.find(d => d.id.name === 'IDIOMAS')?.init;
+        const labels = constants.find(d => d.id.name === 'NOME_DO_IDIOMA')?.init;
+        if (ids?.type !== 'ArrayExpression' || labels?.type !== 'ObjectExpression' ||
+            !ids.elements.every(e => isStr(e) && /^[a-z]{2,3}$/.test(e.value))) return null;
+        const remaining = new Set(ids.elements.map(e => e.value));
+        if (remaining.size < 2 || remaining.size !== ids.elements.length || labels.properties.length !== remaining.size) return null;
+        const names = new Map();
+        for (const p of labels.properties) {
+            const id = propKey(p);
+            if (!remaining.delete(id) || !isStr(p.value) || !p.value.value.trim()) return null;
+            names.set(p.value, id);
+        }
+        return new Set([...names.keys()].map(n => n.value)).size === names.size ? names : null;
+    }
+
     /**
      * 找出脚本里的多语言表。
      * @param fieldMode { mode: 'auto'|'off'|'manual', map: Map(字段名 → 语言) }
@@ -4549,6 +4569,7 @@ const ${rt}_equipmentTag = (name, c) => {
         const tables = collectTranslationGroups(ast, { mode: lf.mode === 'manual' && !fileMap.size ? 'auto' : lf.mode, map: fileMap, fileHint: langHintFromFile(file) });
         const sandoDictionary = injectRuntime && (/(?:^|\/)scripts\/bod\/sando\/lang\.js$/.test(file) ? 'STR'
             : /(?:^|\/)scripts\/bod\/sando\/ext\/lang_ext\.js$/.test(file) ? 'EXT' : null);
+        const choices = injectRuntime && !fileMap.size && languageChoices(ast);
         const soldierEntries = [];
         let tableEntries = 0;
         // 原文优先用英文；没有英文时用拉丁字母语言（方便译者），最后才用其他文字
@@ -4618,12 +4639,25 @@ const ${rt}_equipmentTag = (name, c) => {
                 ctx.soldierFormKeys.add(key);
             }
             if (numbered) ctx.numberedScriptKeys.set(key, numbered);
+            // Keep the original source slot and the numbering of every
+            // following dictionary row. Other choices follow their own IDs.
+            const separate = choices?.size === g.size && nodes.length === g.size && nodes.every(nd => choices.has(nd));
+            if (separate && ctx.prevKeys.has(key)) {
+                // Older exports wrote the local option (instead of the source
+                // option) in each author locale. Migrate only these exact defaults.
+                const oldLabels = new Map([...g].map(([l,n]) => [l,n.value]));
+                oldLabels.delete(firstLang);
+                ctx.sourceOverride.set(key, { value:firstNode.value, olds:[...oldLabels.values()], oldLabels });
+                ctx.entries.set(key, { value:firstNode.value, file, kind:'script' });
+            }
             for (const [lang, nd] of g) {
-                ctx.addTranslation(key, lang, nd.value);
-                exact.push([nd.value, key]);
+                const choice = separate && lang !== firstLang
+                    ? ctx.alloc(keyBase('language.' + choices.get(nd)), nd.value, { file, kind:'script' })
+                    : key;
+                ctx.addTranslation(choice, lang, nd.value);
+                exact.push([nd.value, choice]);
                 handled.add(nd);
             }
-            void firstLang;
             tableEntries++;
         }
         for (const r of tables.sentenceRules || []) {
