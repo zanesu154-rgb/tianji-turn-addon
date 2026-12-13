@@ -4,10 +4,11 @@ Grouped by date; each day shows the last version of that day (the current versio
 
 [简体中文](CHANGELOG.md)
 
-## 2026.12.13-181 (2026-12-13)
+## 2026.12.13-182 (2026-12-13)
 
 ### Fixed
 
+- Use existing translations for literal CustomForm titles. Keep titles, preset buttons and descriptions aligned on Chinese-only reimport across long runs of unchanged lines, gaps and shared entity names. Preserve inputs and callbacks (#197, #332).
 - Exclude request headers from the Music Player translation sheet and keep page controls bound to their own translations when a Chinese-only history is missing rows (#224, #330).
 - Localize Galactic Horizons tracker channels, toggle notices and compass labels. Keep per-locale names, bearings, distances and scoreboard behavior (#213).
 - Match named arguments in Galactic Horizons messages. Timers, temperature and tracker counts retain their own translations and fall back independently (#213).

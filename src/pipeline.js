@@ -465,6 +465,7 @@
         const ctx = new NS.ExtractContext({ knownKeys, existingValues, keyLangs, prevKeys, splitNewlines: opt.splitNewlines, alignPlan: opt.alignPlan || null, recordSeries: !!opt._alignDry });
         ctx.sayMode = opt.sayMode;
         ctx.listCommandBlockNames = !!opt.listCommandBlockNames;
+        if (opt._alignDry) ctx.authorKeys = authorKeys;
         ctx.includeHiddenItems = !!opt.includeHiddenItems;
         ctx.hiddenKeys = new Set();
         const info = { defs: { items: [], blocks: [], entities: [], spawnEggs: [] }, packRoot: '' };
