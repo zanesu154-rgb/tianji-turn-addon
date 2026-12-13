@@ -6756,7 +6756,74 @@ function __lfmcBtaCombatLine(text) {
         'games/shared.js': ['sharedLoop'],
         'npcs.js': ['exchangeMenu', 'bankMenu', 'vaultMenu', 'pressMenu', 'guideMenu', 'npcInteract'],
     };
+    // #199: the same deal label is shared by two author fields. Require
+    // both of them before using the historic pair for either button.
+    const dealKeys = [[251,'DEAL ({0})'], [701,'REPARTIR ({0})']];
+    const btaButtonFields = {
+        'bj.deal': dealKeys, 'war.deal': dealKeys,
+        'quick.repeat': [[112,'REPEAT BETS ({0})'], [577,'REPETIR APUESTAS ({0})']],
+        'bj.double': [[254,'Double (+{0})'], [704,'Doblar (+{0})']],
+        'bj.split': [[255,'Split (+{0})'], [705,'Dividir (+{0})']],
+        'war.go': [[277,'Go to WAR (+{0})'], [725,'Ir a la GUERRA (+{0})']],
+        'pk.play': [[283,'Play (blinds {0}/{1})'], [731,'Jugar (ciegas {0}/{1})']],
+        'pk.call': [[298,'Call {0}'], [744,'Igualar {0}']],
+        'pk.raise': [[301,'Raise +{0}'], [747,'Subir +{0}']],
+        'waiter.buy': [[420,'Buy cocktail ({0})'], [864,'Comprar cóctel ({0})']],
+    };
+    const btaMenuAmounts = [
+        ['games/cards.js', 'playBlackjack', 'bj.deal', 'cards', 'fmt(bet)'],
+        ['games/cards.js', 'bjRound', 'bj.double', 'bet', 'fmt(hand.bet)'],
+        ['games/cards.js', 'bjRound', 'bj.split', 'cards', 'fmt(hand.bet)'],
+        ['games/cards.js', 'playBaccarat', 'quick.repeat', 'cards', 'fmt(total)'],
+        ['games/cards.js', 'playWar', 'war.deal', 'cards', 'fmt(bet)'],
+        ['games/cards.js', 'warRound', 'war.go', 'cards', 'fmt(bet)'],
+        ['games/dice.js', 'playLuckyDice', 'quick.repeat', 'spin', 'fmt(prev.reduce((a, i) => a + AMOUNTS[i], 0))'],
+        ['games/shared.js', 'sharedLoop', 'quick.repeat', 'spin', 'fmt(prev.total)'],
+        ['games/poker.js', 'playPoker', 'pk.play', 'cards', 'fmt(st[0][0]), fmt(st[0][1])'],
+        ['games/poker.js', 'playPoker', 'pk.play', 'cards', 'fmt(st[1][0]), fmt(st[1][1])'],
+        ['games/poker.js', 'humanAct', 'pk.call', 'bet', 'fmt(toCall)'],
+        ['games/poker.js', 'humanAct', 'pk.raise', 'bet', 'fmt(size)'],
+        ['npcs.js', 'npcInteract', 'waiter.buy', 'drink', 'fmt(price)'],
+    ].map(([file, fn, field, icon, args]) => ({
+        directory: 'casino', dictionary: 'lang.js', file, fn, field,
+        menuAmount: `[t(p, '${field}', ${args}), ICON.${icon}]`,
+        pairedField: field === 'bj.deal' ? 'war.deal' : field === 'war.deal' ? 'bj.deal' : null,
+        numbered: field === 'pk.play' && 'bta-daily',
+        keys: btaButtonFields[field].map(([id,s],i) => [i ? 'es' : 'en','script.lang.str_' + id,s]),
+    }));
+    NS.btaMenuAmountSites = async (folder, infos, fs) => {
+        const hits = new Map();
+        for (const file of new Set(btaMenuAmounts.map(site => site.file))) {
+            const path = folder + file, ast = infos.get(path)?.ast;
+            if (!ast) continue;
+            const rel = file.includes('/') ? '../' : './';
+            const imports = (name, src) => ast.body.some(n => n.type === 'ImportDeclaration' && n.source.value === rel + src &&
+                n.specifiers.some(s => s.imported?.name === name && s.local.name === name));
+            if (!imports('t','core.js') || !imports('menu','ui.js')) continue;
+            const script = await fs.readText(path);
+            if (script.includes('__lfmcMenuAmount')) continue;
+            const rows = btaMenuAmounts.filter(site => site.file === file);
+            walk(ast, n => {
+                if (n.type !== 'ArrayExpression' || n.elements.length !== 2 || n.elements[0]?.callee?.name !== 't') return;
+                const anchor = script.slice(n.start,n.end), site = rows.find(r => r.menuAmount === anchor);
+                if (!site || script.indexOf(anchor) !== script.lastIndexOf(anchor)) return;
+                let fn = n.parent;
+                while (fn && fn.type !== 'FunctionDeclaration') fn = fn.parent;
+                if (fn?.id?.name === site.fn) hits.set(site,script);
+            });
+        }
+        return hits;
+    };
+    NS.btaMenuAmountKeys = (sites, ast) => {
+        const pairs = new Map();
+        if (ast) for (const site of sites?.keys() || []) {
+            const n = site.pairedField ? 4 : 2;
+            if (btaSingleSlotNodes(ast, site).length === n) pairs.set(site.keys[0][1],site);
+        }
+        return pairs.values();
+    };
     const btaSingleSlotSites = [
+        ...btaMenuAmounts,
         ...Object.keys(btaBalanceConsumers).map(file => ({ ...btaSlotBalance, file, menuBalance: true })),
         btaPaytableBonusSite, btaPaytableWildSite, btaPaytableJackpotSite,
         btaSlotCurrentBet,
@@ -7174,6 +7241,31 @@ ${btaReadLocale}
       });`),
         NS.patchBtaCasinoMenuBody(ui),
         ];
+    };
+
+    // The amount expressions stay in place. Let t() select its author language
+    // once, then check that the result is exactly the expected formatted label.
+    NS.patchBtaMenuAmounts = (script, buttons) => {
+        const labels = {};
+        for (const [site,routes] of buttons) {
+            const anchor = site.menuAmount;
+            if (!script.includes(anchor) || script.indexOf(anchor) !== script.lastIndexOf(anchor)) continue;
+            labels[site.field] = site.keys.filter(([lang]) => routes[lang]).map(([lang,,s]) => [s,routes[lang]]);
+            script = script.replace(anchor, () => anchor.replace('[t(', '[__lfmcMenuAmount('));
+        }
+        if (!Object.keys(labels).length) return script;
+        return script + `
+function __lfmcMenuAmount(p, field, ...args) {
+  const label = t(p, field, ...args);
+  const candidates = (${JSON.stringify(labels)})[field];
+  const entry = candidates.find(([s]) => s.replace(/\\{([01])\\}/g, (_,i) => args[i]) === label);
+  if (!entry) return label;
+  const route = entry[1];
+${btaReadLocale}
+  return (locale ? route.locales.includes(locale) : route.legacy)
+    ? {translate:route.key, with:args} : label;
+}
+`;
     };
 
     NS.patchBtaCasinoButton = (script, site, routes) => `import { getLang as ${site.langImport} } from '${site.buttonCore ?? '../core.js'}';\n` +

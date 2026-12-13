@@ -4,10 +4,11 @@ Grouped by date; each day shows the last version of that day (the current versio
 
 [简体中文](CHANGELOG.md)
 
-## 2026.12.13-169 (2026-12-13)
+## 2026.12.13-170 (2026-12-13)
 
 ### Fixed
 
+- BTA6 repeat, deal, poker stakes and other amount buttons now use the matching author language. Chinese-only histories with numbered arguments keep call and fold on their own keys (#199, #315).
 - BTA6 dice, card, racing and counter menus now use the original English and Spanish balance keys while preserving amounts, formatting and adjacent rows (#199).
 - The bundled pack sheet now accepts BTA6 group names and English and Spanish role labels. Display and refresh keep colors, stars and saved names. A missing role in a Chinese-only history retains its original key (#203, #312).
 - The world editor can export and import the bundled pack sheet separately. It checks the file, location and source before writing scripts and structures on download, keeping pack references separate from save records (#310).
