@@ -199,6 +199,7 @@
                 }
             }
         }
+        if (panel) (ctx.checkedPanels ||= new Set()).add(file);
         for (const [base,mapping] of groups) {
             const rows = current.get(base);
             plan.set(base,new Map(rows.map(({j,text}) => [j,mapping.get(text)])));

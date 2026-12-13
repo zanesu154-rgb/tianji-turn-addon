@@ -107,4 +107,56 @@ module.exports = async function nativeHistory(NS, MemFS, check) {
         const out=await convert(true,h);
         check('#340 respect split option for '+kind,!out.key(whole)&&lines.every(s=>out.key(s)));
     }
+    // Two linked panels share a title. The second one also shares a
+    // fallback with the playback script. Repacking can reverse both pairs.
+    const player=[
+        'import {system} from "@minecraft/server";',
+        'function time(n){return n+"s"}',
+        'function play(p){',
+        ' if(p.songInterval && p.currentSongEvents){',
+        '  const name=p.currentSongName ?? "Untitled recording";',
+        '  const bar="|-----";',
+        '  p.onScreenDisplay.setActionBar(`§7Playing §e${name}\\n§8[${bar}] §f${time(p.songTick)} / ${time(100)}`);',
+        ' }',
+        '}'
+    ].join('\n');
+    const details=[
+        'import {CustomForm, ObservableString, ObservableNumber} from "@minecraft/server-ui";',
+        'export function detail(p){',
+        ' const f=new CustomForm(p,"Details panel");',
+        ' const msg={title:new ObservableString("Select row")};',
+        ' const query={title:new ObservableString("Caption"),text:new ObservableString("",{clientWritable:true})};',
+        ' const order={title:new ObservableString("Length"),value:new ObservableNumber(1,{clientWritable:true}),',
+        '  items:[{label:"Brief",value:1},{label:"Extended",value:2}]};',
+        ' f.label(msg.title); f.textField(query.title,query.text); f.dropdown(order.title,order.value,order.items);',
+        ' msg.title.setData(`Record ${p.name}\\nSeconds ${p.n}`);',
+        ' msg.title.setData("Close panel");',
+        '}',
+        player
+    ].join('\n');
+    const caller=code.replace('msg.title.setData("Remove");','msg.title.setData("Details panel"); msg.title.setData("Remove");')+
+        '\nfunction update(p){p.onScreenDisplay.setActionBar(p.currentSongName)}';
+    const repack=async(splitNewlines,reverse,hist)=>{
+        const src=[['BP/scripts/player.js',player],['BP/scripts/details.js',details],[file,caller]];
+        const fs=new MemFS([['BP/manifest.json',manifest('data')],['RP/manifest.json',manifest('resources')],
+            ...(reverse?src.reverse():src)]);
+        for(const [l,s] of Object.entries(hist))fs.writeText('RP/texts/'+l+'.lang',s);
+        await NS.runPipeline(fs,{targetLangs:['en_US','zh_CN'],splitNewlines});
+        const raw=l=>fs.files.get('RP/texts/'+l+'.lang');
+        return {script:fs.files.get(file),raw,en:NS.parseLang(raw('en_US')),zh:NS.parseLang(raw('zh_CN'))};
+    };
+    for(const reverse of [true,false]){
+        const orig=await repack(true,reverse,{});
+        const words=new Map([['Remove','移除'],['Details panel','详情界面'],['Untitled recording','未命名录音'],['Previous','上一页']]);
+        let zh=orig.raw('zh_CN'),pass=true;
+        const labels=[...orig.en].filter(([,v])=>words.has(v));
+        for(const [k,v] of labels)zh=edit(zh,k,words.get(v));
+        for(const [i,flip] of [true,false,true].entries()){
+            const now=await repack(i===1,flip?!reverse:reverse,{zh_CN:zh}),v=run(now);
+            pass &&= labels.length===words.size&&labels.every(([k,s])=>now.en.get(k)===s&&now.zh.get(k)===words.get(s))&&
+                v.zh[2]==='详情界面'&&v.zh[3]==='移除'&&v.zh[5]==='上一页';
+            zh=now.raw('zh_CN');
+        }
+        check('#340 shared labels after changing archive order '+reverse,pass);
+    }
 };
