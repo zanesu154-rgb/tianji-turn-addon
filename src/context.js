@@ -354,8 +354,14 @@
             const indexed = this.indexedTables;
             const hudSeries = indexed?.hudSeries.get(file)?.has(base);
             const hudText = indexed?.hudFiles.has(file) && (kind === 'script' || kind === 'ui');
+            const menuNames = kind === 'script' && base === 'script.lang.str' && this.btaMenuNames?.get(file);
+            const menuKey = menuNames && menuNames.get(text);
+            if (menuKey) {
+                if (scope) this.dedupe.set(scope + '\u0000' + text, menuKey);
+                return menuKey;
+            }
             const reusedHead = (hudText || indexed?.scripts.has(file)) && this.claimed.has(base);
-            if (!itemPrefix && (/^(script|item|block|entity|ui)$/.test(kind) || npcName) && !this.entries.has(base) && !reusedHead) {
+            if (!(menuNames && menuNames.has(text)) && !itemPrefix && (/^(script|item|block|entity|ui)$/.test(kind) || npcName) && !this.entries.has(base) && !reusedHead) {
                 if (!this._nameIdx) {
                     this._nameIdx = new Map();
                     for (const [k, ev] of this.existingValues) {

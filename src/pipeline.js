@@ -635,6 +635,23 @@
                 if (translated.length && translated.length < fields.length) reserve(bankDictionary, fields);
             }
             const stats = folder + 'casino/stats.js', casinoDictionary = folder + 'casino/lang.js';
+            // Only the paired 2.7.0 script dictionaries and the author's own
+            // resource names can establish the old menu layout.
+            const sandoLang = folder + 'bod/sando/lang.js';
+            if (!opt.splitNewlines && scriptInfos.has(sandoLang) && scriptInfos.has(casinoDictionary) &&
+                ![...packLangs].some(([root,tables]) => root !== rp.root && [...tables.values()].some(({map}) =>
+                    [...map.keys()].some(k => /^script\.lang\.str(?:_\d+)?$/.test(k))))) {
+                const names = NS.btaMenuHistory(scriptInfos.get(sandoLang).ast, scriptInfos.get(casinoDictionary).ast,
+                    languages.get('en_US')?.map, languages.get('es_ES')?.map, historical, authorKeys);
+                if (names && [...names.controls, ...names.itemControls].every(([k,v]) =>
+                    !authorKeys.has(k) && (!languages.get('en_US').map.has(k) || languages.get('en_US').map.get(k) === v))) {
+                    ctx.btaMenuNames ??= new Map();
+                    ctx.btaMenuNames.set(sandoLang,names.items);
+                    ctx.btaMenuNames.set(casinoDictionary,names.menu);
+                    reserve(sandoLang, names.itemControls);
+                    reserve(casinoDictionary, names.controls);
+                }
+            }
             // #315: missing menu amounts can be assigned to other labels (e.g.
             // the neighbouring fold action). Pin only verified partial pairs.
             const buttons = menuAmountSites.get(folder + 'casino/');
