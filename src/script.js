@@ -1833,9 +1833,95 @@ function ${tag}Bar(lines, entries, sep) {
         return { extra, stages };
     };
 
+    // #226: distinguish user-supplied name tags from engine component IDs.
+    // Follow the bindings and consumers, not the names used by a minifier.
+    function itemInputTables(ast, file, rows) {
+        const server = ast.body.filter(n => n.type === 'ImportDeclaration' && n.source.value === '@minecraft/server');
+        const api = name => new Set(server.flatMap(n => n.specifiers).filter(s => s.imported?.name === name).map(s => s.local.name));
+        const blocks = api('BlockTypes'), items = api('ItemComponentTypes');
+        if (!blocks.size && !items.size) return;
+        const top = new Map(), uses = new Map(), tags = new Set(), internal = new WeakSet();
+        const declarations = body => body.flatMap(n => n.declarations || []);
+        const local = (node, name) => {
+            if (!name) return;
+            for (let x = node.parent; x && x.type !== 'Program'; x = x.parent) {
+                if (x.type !== 'BlockStatement') continue;
+                const found = declarations(x.body).find(d => d.id.name === name);
+                if (found) return found.init;
+            }
+        };
+        const method = (n, name) => n?.type === 'CallExpression' && propName(n.callee) === name;
+        const direct = n => n?.type === 'CallExpression' && n.callee.type === 'Identifier' && n.arguments.length === 1;
+        for (const n of ast.body) {
+            if (n.type === 'FunctionDeclaration') top.set(n.id.name, n);
+            for (const d of n.declarations || []) if (d.id.name) top.set(d.id.name, d.init);
+        }
+        const find = [];
+        walk(ast, n => {
+            if (n.type === 'Identifier' && top.has(n.name)) uses.set(n.name, (uses.get(n.name) || 0) + 1);
+            if (items.size && method(n, 'find')) find.push(n);
+            if (!blocks.size || !direct(n) || top.get(n.callee.name)?.type !== 'FunctionDeclaration' || !n.arguments[0]?.name) return;
+            const input = local(n, n.arguments[0].name);
+            if (method(input, 'trim') && propName(input.callee.object) === 'nameTag') tags.add(n.callee.name);
+        });
+
+        // table.find(row => row.aliases.some(a => effectId.includes(a))).
+        // If the table is read anywhere else, retain the ordinary alias scan.
+        for (const call of find) {
+            const name = call.callee.object.name, list = top.get(name)?.elements;
+            if (!list || uses.get(name) !== 2) continue;
+            const match = call.arguments[0], some = match?.body, test = some?.arguments?.[0], hit = test?.body;
+            if (!match?.params?.[0]?.name || !test?.params?.[0]?.name ||
+                !method(some, 'some') || propName(some.callee.object) !== 'aliases' ||
+                some.callee.object.object.name !== match.params?.[0]?.name || !method(hit, 'includes') ||
+                hit.arguments[0]?.name !== test.params?.[0]?.name) continue;
+            let id = local(call, hit.callee.object.name);
+            while (method(id, 'replace') || method(id, 'toLowerCase')) id = id.callee.object;
+            if (propName(id) !== 'id' || propName(id.object) !== 'potionEffectType') continue;
+            const component = local(call, id.object.object.name);
+            if (!method(component, 'getComponent') || propName(component.arguments[0]) !== 'Potion' ||
+                !items.has(component.arguments[0].object.name)) continue;
+            for (const row of list) if (row?.type === 'ObjectExpression' &&
+                row.properties.some(p => propKey(p) === 'aliases' && p.value.elements?.every(isStr))) internal.add(row);
+        }
+
+        for (const fn of tags) {
+            const reader = top.get(fn);
+            if (reader?.type !== 'FunctionDeclaration' || !reader.params[0]?.name) continue;
+            const body = reader.body.body, result = body.find(n => n.type === 'ReturnStatement')?.argument;
+            if (result?.type !== 'ConditionalExpression' || !method(result.alternate, 'get')) continue;
+            const lookup = local(result, result.consequent.name);
+            if (lookup?.type !== 'MemberExpression' || !lookup.computed || !lookup.property.name ||
+                result.alternate.arguments[0]?.name !== lookup.property.name) continue;
+            const key = local(result, lookup.property.name);
+            if (!direct(key)) continue;
+            const input = local(result, key.arguments[0]?.name), norm = top.get(key.callee.name);
+            if (!method(input, 'trim') || input.callee.object.name !== reader.params[0].name ||
+                norm?.type !== 'FunctionDeclaration' || !norm.params[0]?.name) continue;
+            let chain = norm.body.body.find(n => n.type === 'ReturnStatement')?.argument;
+            while (method(chain, 'replace') || method(chain, 'trim')) chain = chain.callee.object;
+            if (!method(chain, 'toLowerCase') || chain.callee.object.name !== norm.params[0].name) continue;
+            const fallback = top.get(result.alternate.callee.object.callee?.name);
+            if (fallback?.type !== 'FunctionDeclaration') continue;
+            let registry = false;
+            walk(fallback, n => { if (method(n, 'getAll') && blocks.has(n.callee.object.name)) registry = true; });
+            const pairs = top.get(lookup.object.name)?.properties;
+            if (!registry || !pairs?.length || !pairs.every(p => propKey(p) && isStr(p.value) &&
+                /^[a-z0-9_.-]+:[a-z0-9_./-]+$/.test(p.value.value))) continue;
+            for (const p of pairs) {
+                const phrases = [propKey(p)];
+                rows.push({file, kind:'命名牌', stage:'name_tag', target:p.value.value, answer:'',
+                    phrases, keywords:[], langs:langsOf(phrases), regex:''});
+            }
+        }
+        return internal;
+    }
+
     function collectInputTables(ast, file, inputs) {
         const rows = [];
+        const internal = itemInputTables(ast, file, rows);
         walk(ast, (n) => {
+            if (internal?.has(n)) return;
             // [/正则/, "内部标记"]
             if (n.type === 'ArrayExpression' && n.elements.length === 2) {
                 const [a, b] = n.elements;
