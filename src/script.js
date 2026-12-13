@@ -989,6 +989,47 @@ const ${rt}_equipmentTag = (name, c) => {
         return new Set([...names.keys()].map(n => n.value)).size === names.size ? names : null;
     }
 
+    // #325: the translated help paragraph can have fewer lines. Identify
+    // its field from the author's menu and the marked menu block,
+    // never from a particular suffix or a global relaxation of line counts.
+    NS.languageMenuBody = function (ast, history) {
+        if (!ast || !languageChoices(ast)) return null;
+        const texts = ast.body.flatMap(n => n.type === 'VariableDeclaration' && n.kind === 'const' ? n.declarations : [])
+            .find(d => d.id.name === 'TEXTOS')?.init;
+        if (texts?.type !== 'ObjectExpression') return null;
+        const english = name => {
+            const row = texts.properties.find(p => propKey(p) === name)?.value;
+            const node = row?.type === 'ObjectExpression' && row.properties.find(p => propKey(p) === 'en')?.value;
+            return isStr(node) ? node.value : '';
+        };
+        const title = english('idioma.titulo'), source = english('idioma.corpo');
+        if (!/^§l[^§\n]+$/.test(title) || english('idioma.trocado') !== '§a' + title.slice(2) + ': §f{idioma}' ||
+            !/^§7[^{}§\n]+(?:\n§7[^{}§\n]+)+$/.test(source)) return null;
+        let copies = 0;
+        walk(ast, n => { if (isStr(n) && n.value === source) copies++; });
+        if (copies !== 1) return null;
+        const rows = [...history], matches = [];
+        const welcome = NS.toLangValue(english('idioma.boas_vindas'));
+        const isRow = k => /^script\.i18n\.str(?:_[1-9]\d*)?$/.test(k);
+        const greeting = i => welcome && isRow(rows[i]?.[0]) && rows[i][1] === welcome;
+        for (let i = 1; i + 1 < rows.length; i++) {
+            const [key, value] = rows[i];
+            if (!isRow(key) || !isRow(rows[i-1][0]) || !isRow(rows[i+1][0])) continue;
+            const heading = /^§l([^§\\\n]+)$/.exec(rows[i-1][1]);
+            const confirmation = /^§a([^§\\\n]+?)[:：]\s*§f\{idioma\}$/.exec(rows[i+1][1]);
+            // If either neighbor was removed, require the exact greeting
+            // from this dictionary. Contradictory headings are ambiguous.
+            if (heading && confirmation) {
+                if (heading[1] !== confirmation[1]) continue;
+            } else if (!(heading && greeting(i+1)) && !(confirmation && greeting(i+2))) continue;
+            const lines = value.split('\\n');
+            if (!NS.hasCJK(value) || lines.length >= source.split('\n').length ||
+                !lines.every(s => /^§7[^{}%§\r\n]+$/.test(s))) continue;
+            matches.push([key, source]);
+        }
+        return matches.length === 1 ? matches[0] : null;
+    };
+
     /**
      * 找出脚本里的多语言表。
      * @param fieldMode { mode: 'auto'|'off'|'manual', map: Map(字段名 → 语言) }
