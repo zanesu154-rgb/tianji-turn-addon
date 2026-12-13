@@ -84,6 +84,58 @@
         return a.cjk ? r >= 0.8 && r <= 10 : r >= 0.1 && r <= 1.2;
     }
 
+    // #330. Inline request fields leave holes in the same series as the
+    // visible labels. Reconstruct the original slots from the dry run only
+    // for a single verified form module with a matching previous export.
+    function requestFormPlan(ctx, base, seq) {
+        const panel = ctx.requestForms?.get(base);
+        if (!panel || seq.some(row => row.file !== panel.file)) return null;
+        const headers = seq.filter(row => panel.values.has(row.text));
+        if (!headers.length) return null;
+        const keyOf = j => j ? base + '_' + j : base;
+        const source = seq.map(row => NS.toLangValue(row.text));
+        const owners = new Map(source.map((s,j) => [s,j]));
+        if (owners.size !== seq.length) return null;
+        const old = ctx._seriesIdx.get(base) || [];
+        if (!old.length) return null;
+        let before = false, after = false;
+        for (const [i,key] of old) {
+            if (i >= seq.length || !ctx.prevKeys.has(key) || ctx.indexedTables?.authorKeys.has(key) ||
+                ctx.referenced.has(key) || seq[i].exact && seq[i].exact !== key) return null;
+            const values = existingList(ctx.existingValues.get(key));
+            if (values.some(v => owners.has(v) && owners.get(v) !== i)) return null;
+            const matched = values.includes(source[i]);
+            if (!matched && ctx.keyLangs.get(key)?.has('en_US')) return null;
+            const features = seriesFeat(source[i]);
+            if (!matched && !values.some(v => {
+                const f = seriesFeat(v);
+                return f.ph === features.ph && f.nl === features.nl;
+            })) return null;
+            if (matched && i < headers[0].j) before = true;
+            if (matched && i > headers.at(-1).j) after = true;
+        }
+        // A fully translated list can still be identified by the independent
+        // parameterized messages from the same form. Require the same slot
+        // signatures and two distinct, unchanged control fields as anchors.
+        if (!before || !after) {
+            const prefix = base.slice(0,-3);
+            const fmt = prefix + 'fmt', formats = ctx.seriesLog.get(fmt);
+            const previous = ctx._seriesIdx.get(fmt);
+            if (!formats?.length || formats.length !== previous?.length) return null;
+            const slots = v => [...v.matchAll(/%([1-9]\d*)\$s/g)].map(m=>m[1]).sort().join(',');
+            for (const [j,key] of previous) {
+                const row = formats[j];
+                if (!row || row.file !== panel.file || !ctx.prevKeys.has(key) || row.exact && row.exact !== key ||
+                    !existingList(ctx.existingValues.get(key)).some(v => slots(v) === slots(row.text))) return null;
+            }
+            const anchored = [...ctx.seriesLog].filter(([k,list]) => k.startsWith(prefix) && k !== base &&
+                list.length && list.every(({j,exact,file}) => file === panel.file &&
+                    exact === (j ? k + '_' + j : k) && ctx.prevKeys.has(exact)));
+            if (anchored.length < 2) return null;
+        }
+        return new Map(seq.map(({j})=>[j,keyOf(j)]));
+    }
+
     /**
      * 只放回译文 lang 时，把这次按顺序分配的原文和上次的键整体对齐（类似 diff）：
      * 占位符 / 换行 / 格式代码对不上的不能配；数字、长度比例越像得分越高；中间可以有新增或删掉的条目。
@@ -93,6 +145,8 @@
         const plan = new Map();
         if (!ctx.seriesLog || !ctx._seriesIdx) return plan;
         for (const [base, seq] of ctx.seriesLog) {
+            const request = requestFormPlan(ctx,base,seq);
+            if (request) { plan.set(base,request); continue; }
             const styles = new Set(seq.map(row => row.numbered).filter(Boolean));
             const exactKeys = new Set(seq.map(x => x.exact).filter(Boolean));
             const olds = (ctx._seriesIdx.get(base) || []).filter(([, k]) => !exactKeys.has(k) && !ctx.referenced.has(k)).map(([i, k]) => {
@@ -282,6 +336,11 @@
          */
         alloc(baseKey, text, opts = {}) {
             const key = this._alloc(baseKey, text, opts);
+            if (opts.requestHeader) {
+                if (!this.keyFiles.has(key) && (key === baseKey || key.startsWith(baseKey + '_'))) {
+                    (this.requestHeaders ||= new Map()).set(key, text);
+                }
+            } else this.requestHeaders?.delete(key);
             // 记录每个键被哪些文件用到（多个包放在一起时，按文件所在的包分别写 lang）
             if (opts.file) {
                 if (!this.keyFiles.has(key)) this.keyFiles.set(key, new Set());
@@ -517,7 +576,7 @@
                 if (!this._seriesState) this._seriesState = new Map();
                 if (!this._seriesState.has(base)) this._seriesState.set(base, { ord: 0, off: 0 });
                 const st = this._seriesState.get(base), j = st.ord++;
-                if (this.seriesLog) { if (!this.seriesLog.has(base)) this.seriesLog.set(base, []); this.seriesLog.get(base).push({ j, text, numbered, exact: hit || null }); }
+                if (this.seriesLog) { if (!this.seriesLog.has(base)) this.seriesLog.set(base, []); this.seriesLog.get(base).push({ j, text, file, numbered, exact: hit || null }); }
                 const planned = this.alignPlan && this.alignPlan.get(base);
                 if (!hit && planned) {
                     // 预演后整体对齐得到的认领方案（见 alignSeries）

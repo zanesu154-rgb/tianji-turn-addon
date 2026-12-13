@@ -4,10 +4,11 @@ Grouped by date; each day shows the last version of that day (the current versio
 
 [简体中文](CHANGELOG.md)
 
-## 2026.12.13-180 (2026-12-13)
+## 2026.12.13-181 (2026-12-13)
 
 ### Fixed
 
+- Exclude request headers from the Music Player translation sheet and keep page controls bound to their own translations when a Chinese-only history is missing rows (#224, #330).
 - Localize Galactic Horizons tracker channels, toggle notices and compass labels. Keep per-locale names, bearings, distances and scoreboard behavior (#213).
 - Match named arguments in Galactic Horizons messages. Timers, temperature and tracker counts retain their own translations and fall back independently (#213).
 - Keep a shortened one- or two-line translation of the Galactic Horizons language menu description on Chinese-only reimport (#325).

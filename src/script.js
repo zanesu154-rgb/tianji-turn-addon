@@ -133,6 +133,21 @@
         return null;
     }
 
+    // #224: an inline header value escapes only into the request options.
+    // The same text in a label, a callback or any other object is independent.
+    function requestHeaderValue(node) {
+        if (!isStr(node)) return false;
+        const field = node.parent;
+        if (field?.value !== node || !propKey(field)) return false;
+        const headers = field.parent, slot = headers?.parent;
+        if (headers?.type !== 'ObjectExpression' || propKey(slot) !== 'headers' || slot.value !== headers) return false;
+        const options = slot.parent, call = options?.parent;
+        return options?.type === 'ObjectExpression' && call?.type === 'CallExpression' &&
+            call.arguments[1] === options && propName(call.callee) === 'sendHttpRequest' &&
+            options.properties.some(p => propKey(p) === 'method' && isStr(p.value) &&
+                /^(?:GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS)$/i.test(p.value.value));
+    }
+
     function calleeName(call) {
         const c = call.callee;
         if (c.type === 'Identifier') return c.name;
@@ -5147,6 +5162,7 @@ function ${tag}Bar(lines, entries, sep) {
                 const statusWord = /^(?:ready|LOCKED|RETAINED)$/.test(statusBare);
                 if (!looksLikeText(line, 'strict') && !hud && !parenWord && !statusWord) continue;
                 if (statusWord) {
+                    if (requestHeaderValue(sourceNode)) continue;
                     if (!ctx.isKey(statusBare) && !exact.some(([x]) => x === statusBare)) exact.push([statusBare, ctx.alloc(keyBase('word'), statusBare, meta('word'))]);
                     continue;
                 }
@@ -5157,6 +5173,19 @@ function ${tag}Bar(lines, entries, sep) {
                 // 拆行时每行去掉代码缩进；原样和去空白后的写法都登记
                 const multi = lines.length > 1 || fromSplit || line.indexOf('\n') >= 0;
                 const t = (lines.length > 1 || fromSplit || !multi) ? line.trim() : line;
+                if (requestHeaderValue(sourceNode)) {
+                    // Consume the historical position, but omit its runtime
+                    // registration. A real display use can still own this key.
+                    if (ctx.seriesLog && !ctx.splitNewlines && ast.body.some(n => n.type === 'ImportDeclaration' &&
+                        n.source.value === '@minecraft/server-ui' && ['CustomForm','ObservableString'].every(name =>
+                            n.specifiers.some(s => s.imported?.name === name)))) {
+                        const panels = ctx.requestForms ||= new Map(), base = keyBase('str');
+                        if (!panels.has(base)) panels.set(base,{file,values:new Set()});
+                        panels.get(base).values.add(t);
+                    }
+                    ctx.alloc(keyBase('str'), t, { ...meta('str'), requestHeader:true });
+                    continue;
+                }
                 const numbered = btaTemplateNodes.get(sourceNode);
                 const shopName = shopNames.get(sourceNode);
                 const shopOwner = shopName && shopOwners.get(shopName.label).size === 1 && !ctx.dedupe.has('script\u0000' + t);
