@@ -4183,6 +4183,58 @@ function ${tag}Bar(lines, entries, sep) {
             if (i < 0 || !helper || resolve(fn.params[i]) !== resolve(id)) return [];
             return helper.calls.map(c => c.arguments[i]).filter(Boolean);
         };
+        // #223. A live score line is appended to a local string just before
+        // display. Follow the field and its counter, not arbitrary substrings.
+        const feedback = (call, literal) => {
+            const id = call.arguments[0], body = call.parent.parent;
+            if (id.type !== 'Identifier' || body.type !== 'BlockStatement') return;
+            const binding = resolve(id), def = binding?.declaration;
+            if (def?.type !== 'VariableDeclarator' || def.id.type !== 'Identifier' ||
+                literal(def.init) !== '' || binding.refs.some(r => r !== id && !(r.parent.type === 'AssignmentExpression' &&
+                    r.parent.left === r && r.parent.operator === '+='))) return;
+            const last = body.body[body.body.indexOf(call.parent)-1]?.expression, row = last?.right;
+            if (last?.operator !== '+=' || resolve(last.left) !== binding || row?.type !== 'TemplateLiteral' ||
+                row.quasis[0].value.cooked !== '\n' || !row.quasis[1]?.value.cooked.startsWith('\n')) return;
+            const slot = row.expressions[0], field = slot.left;
+            if (slot.type !== 'LogicalExpression' || slot.operator !== '??' || literal(slot.right) !== '' ||
+                !propName(field) || field.computed) return;
+            const owner = resolve(field.object), rules = new Map(), counts = new Map();
+            if (!owner || owner.refs.some(isWrite)) return;
+            let stats;
+            for (const ref of owner.refs) {
+                const use = ref.parent;
+                if (use === field || use.object !== ref || propName(use) !== propName(field)) continue;
+                const set = use.parent;
+                if (set.type !== 'AssignmentExpression' || set.left !== use || set.operator !== '=') return;
+                if (literal(set.right) === '') continue;
+                const stmt = set.parent, list = stmt.parent.body;
+                if (stmt.type !== 'ExpressionStatement' || !Array.isArray(list)) return;
+                const next = list[list.indexOf(stmt)+1]?.expression;
+                const count = next?.argument, group = count?.object, name = propName(count);
+                if (next?.type !== 'UpdateExpression' || next.operator !== '++' || !name || count.computed ||
+                    !propName(group) || group.computed || resolve(group.object) !== owner ||
+                    stats && stats !== propName(group)) return;
+                stats = propName(group);
+                const part = set.right, pad = part.left, repeat = pad?.callee?.object;
+                if (part.type !== 'BinaryExpression' || part.operator !== '+' ||
+                    pad?.type !== 'CallExpression' || propName(pad.callee) !== 'replaceAll' ||
+                    pad.arguments.length !== 2 || literal(pad.arguments[0]) !== ' ' ||
+                    repeat?.type !== 'CallExpression' || propName(repeat.callee) !== 'repeat' ||
+                    literal(repeat.callee.object) !== ' ' || repeat.arguments.length !== 1) return;
+                const size = repeat.arguments[0].value, space = literal(local(pad.arguments[1])?.declaration.init);
+                const label = literal(part.right), word = label?.match(/^§[0-9a-f]([^§\r\n]+)$/i)?.[1];
+                if (!Number.isInteger(size) || size < 1 || size > 256 || !/^[^\S\r\n]$/.test(space) ||
+                    !word || !wordy(word)) return;
+                const line = space.repeat(size) + label;
+                const id = sanitizeKeyPart(name);
+                if (!id || rules.has(line) && rules.get(line).name !== name || counts.has(id) && counts.get(id) !== line) return;
+                rules.set(line, {name,word});
+                counts.set(id,line);
+            }
+            const depth = row.quasis.slice(1).reduce((n,q) =>
+                n + (q.value.cooked.match(/\n/g) || []).length,0);
+            if (depth && rules.size > 1) return {rules,depth};
+        };
         // Also keep the actual labels of native sliders and toggles in
         // this module. Missing translations can displace their neighbours.
         const controls = new Map();
@@ -4201,7 +4253,7 @@ function ${tag}Bar(lines, entries, sep) {
                 if (isStr(tip)) labels.add(tip.value);
             }
         }
-        return { songs, ore:{titles, initializers, updates, options, views, setters, forwarded, controls} };
+        return { songs, ore:{titles, initializers, updates, options, views, setters, forwarded, controls, feedback} };
     }
 
     function processScript(source, file, ctx, opts = {}) {
@@ -6475,15 +6527,42 @@ function ${tag}Bar(lines, entries, sep) {
                 const msg = staticMessage(literal(init));
                 overrides.set(arg, () => `${ui}.bind(${renderOrig(arg)}${msg ? ', ' + JSON.stringify(msg) : ''})`);
             }
+            const feedbackTables = [];
             for (const [call,group] of ore.setters) {
+                const hit = ore.feedback(call,literal);
+                if (hit) {
+                    const rules = [...hit.rules].map(([line,{name,word}]) => {
+                        const base = keyBase('feedback.' + sanitizeKeyPart(name));
+                        const key = ctx.alloc(base, word, {file,kind:'script',scope:base,nameAlias:false});
+                        return [line,word.length,key];
+                    });
+                    const index = feedbackTables.push([hit.depth,rules]) - 1;
+                    overrides.set(call, () => `${ui}.set(${render(call.callee.object)}, ${ui}.feedback(${render(call.arguments[0])},${index}))`);
+                    continue;
+                }
                 const arg = call.arguments[0], rule = progress(call, group);
                 const word = literal(arg);
                 if (word && /^[A-Z][a-z]$/.test(word) && !opts.uiCompared?.has(word)) forceText(word,'option');
                 const data = () => rule ? `${ui}.read(${render(arg)},${JSON.stringify([rule])})` : pair(arg);
                 overrides.set(call, () => `${ui}.set(${render(call.callee.object)}, ${data()})`);
             }
+            const feedbackAdapter = feedbackTables.length ? `        feedback(text,index) {
+            let [depth,rules] = tables[index];
+            let end = text.length;
+            while (depth--) {
+                end = text.lastIndexOf("\\n",end-1);
+                if (end < 0) return [text];
+            }
+            const row = text.slice(text.lastIndexOf("\\n",end-1)+1,end);
+            for (const [line,len,key] of rules) if (row === line) {
+                return [text,{rawtext:[{text:text.slice(0,end-len)},{translate:key},{text:text.slice(end)}]}];
+            }
+            return [text];
+        },
+` : '';
+            const tables = feedbackTables.length ? '    const tables = ' + JSON.stringify(feedbackTables) + ';\n' : '';
             oreAdapter += `const ${ui} = (() => {
-    const records = new WeakMap();
+${tables}    const records = new WeakMap();
     const message = ([text,raw]) => raw || {text};
     return {
         bind(source,initial) {
@@ -6500,7 +6579,7 @@ function ${tag}Bar(lines, entries, sep) {
             else records.set(source,{data:message(pair)});
             return result;
         },
-        read(text,rules) {
+${feedbackAdapter}        read(text,rules) {
             for (const [key,lits] of rules) {
                 if (lits.length === 1) {
                     if (text === lits[0]) return [text,{translate:key}];
