@@ -95,8 +95,8 @@
         // formatted series. Check an actual option from this native control.
         const panel = ctx.oreDropdowns?.get(file);
         if (panel && !ctx.seriesLog.get(prefix + 'str')?.some(r => panel.choices.has(r.text))) return;
-        const checked = (hint, labels) => {
-            const base = prefix + hint, rows = ctx.seriesLog.get(base), old = ctx._seriesIdx.get(base);
+        const checked = (hint, rows, labels) => {
+            const base = prefix + hint, old = ctx._seriesIdx.get(base);
             if (!rows?.length || !old?.length || rows.some(row => row.file !== file)) return;
             if (labels && (labels.size !== rows.length || rows.some(row => !labels.has(row.text)))) return;
             // Check the signatures of the surviving messages even if one
@@ -109,6 +109,8 @@
                 const row = rows[i];
                 if (!row || row.exact && row.exact !== key || !ctx.prevKeys.has(key) ||
                     ctx.authorKeys?.has(key) || ctx.referenced.has(key)) return;
+                // An untranslated target must not mask a different English source.
+                if (panel && ctx.oreSources?.some(m => m.has(key) && m.get(key) !== source[i])) return;
                 const values = existingList(ctx.existingValues.get(key));
                 if (values.some(v => owner.has(v) && owner.get(v) !== i)) return;
                 if (values.includes(source[i])) { anchors.add(hint); continue; }
@@ -121,23 +123,94 @@
                     omittedColors = true;
                 }
             }
-            return new Map(rows.map(({j}) => [j, j ? base + '_' + j : base]));
+            return new Map(rows.map(({text},i) => [text, i ? base + '_' + i : base]));
         };
-        for (const hint of panel ? ['fmt','str'] : ['fmt','label','button','str']) {
-            const mapping = checked(hint);
-            if (!mapping) return;
-            groups.set(prefix + hint, mapping);
+        const match = (layout, hints) => {
+            groups.clear();
+            anchors.clear();
+            omittedColors = false;
+            for (const hint of hints) {
+                const base = prefix + hint, rows = layout.get(base);
+                const mapping = checked(hint, rows);
+                if (!mapping) return false;
+                groups.set(base,mapping);
+            }
+            // If formatting was removed, require original text in two series.
+            return !omittedColors || anchors.size >= 2;
+        };
+        let current = ctx.seriesLog;
+        if (!match(current,panel ? ['fmt','str'] : ['fmt','label','button','str'])) {
+            if (!panel || !['fmt','str'].every(h => current.has(prefix+h))) return;
+            // #340. Compare the two actual extraction orders. Moving the
+            // whole messages after the line keys leaves each old slot intact,
+            // including any missing translations and hidden request headers.
+            const other = panel.alternate();
+            const [split,whole] = ctx.splitNewlines ? [current,other] : [other,current];
+            const extended = new Map();
+            let multiline = false;
+            for (const hint of ['fmt','str']) {
+                const base = prefix + hint, rows = whole.get(base), lines = split.get(base);
+                if (!rows || !lines || rows.concat(lines).some(r => r.file !== file)) return;
+                const single = rows.filter(r => !r.text.includes('\n'));
+                if (single.length !== lines.length || single.some((r,i) => r.text !== lines[i].text)) return;
+                const extra = rows.filter(r => r.text.includes('\n'));
+                if (extra.length) multiline = true;
+                const order = lines.concat(extra);
+                // Older imports could fill a hidden header slot with an
+                // untranslated multiline value. Require that exact source.
+                const headers = hint === 'str' && panel.headers;
+                if (headers) for (const [i,key] of ctx._seriesIdx.get(base) || []) {
+                    if (!headers.has(order[i]?.text)) continue;
+                    const values = existingList(ctx.existingValues.get(key));
+                    const at = order.findIndex(r => r.text.includes('\n') && values.includes(NS.toLangValue(r.text)));
+                    if (at >= lines.length) [order[i],order[at]] = [order[at],order[i]];
+                }
+                extended.set(base,order);
+            }
+            if (!multiline) return;
+            const compact = !match(whole,['fmt','str']);
+            if (compact && !match(extended,['fmt','str'])) return;
+            // A new whole must not hide translated lines, nor may a split
+            // discard a translated whole. Use the original parameter order
+            // within each line to check the fragment keys independently.
+            const keys = new Map([...groups.values()].flatMap(m => [...m]));
+            const translated = s => existingList(ctx.existingValues.get(keys.get(s)))
+                .some(v => v && v !== NS.toLangValue(s));
+            const messages = [...keys.keys()].filter(s => s.includes('\n'));
+            const keep = new Set(ctx.splitNewlines ? messages.filter(translated) : []);
+            const lines = new Set();
+            if (compact) for (const s of messages) {
+                if (translated(s)) continue;
+                if (s.split(/\r?\n/).some(line => {
+                    let n = 0;
+                    const part = line.replace(/%[1-9]\d*\$s/g, () => '%' + (++n) + '$s');
+                    return translated(n ? part : part.trim());
+                })) lines.add(keys.get(s));
+            }
+            if (keep.size || lines.size) {
+                if (!plan.has('#nativeLayout')) plan.set('#nativeLayout', new Map());
+                plan.get('#nativeLayout').set(file,{keep,lines});
+                if (keep.size) {
+                    current = new Map();
+                    for (const base of groups.keys()) {
+                        const rows = whole.get(base).filter(r => !r.text.includes('\n') || keep.has(r.text));
+                        current.set(base,rows.map(({text},j) => ({text,j})));
+                    }
+                }
+            }
         }
-        // If the translator removed formatting, require matching originals
-        // in two different groups as additional evidence of identity.
-        if (omittedColors && anchors.size < 2) return;
-        for (const [base, mapping] of groups) plan.set(base, mapping);
+        if (panel) (ctx.checkedPanels ||= new Set()).add(file);
+        for (const [base,mapping] of groups) {
+            const rows = current.get(base);
+            plan.set(base,new Map(rows.map(({j,text}) => [j,mapping.get(text)])));
+        }
         // A sibling series additionally needs a one-to-one match to actual
         // control fields. Rejecting that series leaves the dropdown intact.
         for (const [hint, labels] of panel?.controls || []) {
             omittedColors = false;
-            const mapping = checked(hint, labels);
-            if (mapping && !omittedColors) plan.set(prefix + hint, mapping);
+            const base = prefix + hint, rows = ctx.seriesLog.get(base);
+            const mapping = checked(hint, rows, labels);
+            if (mapping && !omittedColors) plan.set(base,new Map(rows.map(({j,text}) => [j,mapping.get(text)])));
         }
     }
 

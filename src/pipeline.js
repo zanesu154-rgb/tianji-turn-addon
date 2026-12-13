@@ -300,6 +300,33 @@
         return false;
     }
 
+    // #340. A form opening a second form can share its literal title.
+    // Only the two verified playback consumers tell us which module owned
+    // their common fallback. Try both panel orders without sorting the ZIP.
+    function nativePanelOrders(group, owner, scripts) {
+        if (group.length !== 2 || !owner) return;
+        const panel = file => {
+            const ore = scripts.get(file)?.nativeDisplays?.ore;
+            if (ore?.options.size && ore.views.size) return ore;
+        };
+        const fallback = group.map(([p,site]) => scripts.get(p).nativeDisplays.songs.get(site.ref)?.init?.right?.value);
+        if (!fallback[0] || fallback[0] !== fallback[1]) return;
+        const screens = group.map(([p]) => p).filter(panel);
+        if (screens.length !== 1) return;
+        const game = screens[0], player = group.find(([p]) => p !== game)[0];
+        const titles = new Set([...panel(game).titles].map(n => n.value).filter(Boolean));
+        const callers = [...scripts.keys()].filter(p => p !== game && panel(p) &&
+            [...panel(p).setters.keys()].some(call => titles.has(call.arguments[0]?.value)));
+        if (callers.length !== 1) return;
+        const caller = callers[0], panels = [game,caller];
+        const files = [...scripts.keys()].filter(p => p === player || panels.includes(p));
+        const orders = [[game,caller],[caller,game]].map(order => {
+            order.splice(order.indexOf(game) + (owner === game ? 1 : 0),0,player);
+            return new Map(files.map((file,i) => [file,order[i]]));
+        });
+        return {panels,orders,player,fallback:fallback[0],base:'script.' + fileBaseOf(owner) + '.str'};
+    }
+
     async function runPipeline(fs, userOptions = {}, log = () => {}) {
         await NS.ensureVanillaIntl();
         // 重新转换时只放回了译文 lang（没有上次的原文）：先预演一遍记下这次的分配顺序，
@@ -314,6 +341,32 @@
                 try {
                     log('[lang] 只放回了译文，先按这次的提取顺序和上次的键对齐');
                     const dry = await runPipeline(new OverlayFS(fs), { ...userOptions, _alignDry: true }, () => {});
+                    // The archive may have been repacked since the previous
+                    // export. Apply an alternate allocation order only if it
+                    // alone accounts for both complete panel histories.
+                    const retry = dry?.ctx?.panelOrders;
+                    const verified = ({ctx}) => {
+                        // The two screens may align even when the shared
+                        // fallback moved into a new slot after their labels.
+                        const key = ctx.dedupe.get('script\u0000' + retry.fallback);
+                        const uses = ctx.keyFiles.get(key);
+                        return key?.replace(/_[1-9]\d*$/,'') === retry.base &&
+                            uses?.has(retry.player) && uses.has(retry.panels[0]) &&
+                            retry.panels.every(p => ctx.checkedPanels?.has(p));
+                    };
+                    if (retry && !verified(dry)) {
+                        let match;
+                        for (const order of retry.orders) {
+                            if ([...order].every(([a,b]) => a === b)) continue;
+                            const trial = await runPipeline(new OverlayFS(fs),
+                                {...userOptions,_alignDry:true,_panelOrder:order}, () => {});
+                            if (!verified(trial)) continue;
+                            if (match) { match = null; break; }
+                            match = trial._alignPlan;
+                            match.set('#nativeOrder',order);
+                        }
+                        if (match) dry._alignPlan = match;
+                    }
                     if (dry && dry._alignPlan && dry._alignPlan.size) {
                         let n = 0;
                         for (const m of dry._alignPlan.values()) n += m.size;
@@ -465,7 +518,11 @@
         const ctx = new NS.ExtractContext({ knownKeys, existingValues, keyLangs, prevKeys, splitNewlines: opt.splitNewlines, alignPlan: opt.alignPlan || null, recordSeries: !!opt._alignDry });
         ctx.sayMode = opt.sayMode;
         ctx.listCommandBlockNames = !!opt.listCommandBlockNames;
-        if (opt._alignDry) ctx.authorKeys = authorKeys;
+        if (opt._alignDry) {
+            ctx.authorKeys = authorKeys;
+            ctx.oreSources = Array.from(packLangs.values(), langs => langs.get('en_US')?.map)
+                .concat(looseRows.get(looseRoot + 'texts/en_US.lang')).filter(Boolean);
+        }
         ctx.includeHiddenItems = !!opt.includeHiddenItems;
         ctx.hiddenKeys = new Set();
         const info = { defs: { items: [], blocks: [], entities: [], spawnEggs: [] }, packRoot: '' };
@@ -593,6 +650,10 @@
                 // Follow the current option on fresh or untranslated rows.
                 // A translated template must keep its original argument list.
                 const split = translated.length ? signature === '%1$s' : ctx.splitNewlines;
+                if (opt._alignDry && !opt._panelOrder && sites.size === 1 && packs.filter(p => p.type === 'BP').length === 1) {
+                    const owner = group.find(([p]) => key === 'script.' + fileBaseOf(p) + '.setactionbar');
+                    ctx.panelOrders = nativePanelOrders(group,owner?.[0],scriptInfos);
+                }
                 for (const [file, site] of group) scriptInfos.get(file).playback = {
                     ref:site.ref, key, split, value:split ? title : whole, old:split ? whole : title
                 };
@@ -1212,9 +1273,10 @@
         let processed = 0;
         const deferredScriptTopics = [];
         const total = allFiles.length;
+        const scriptOrder = opt._panelOrder || ctx.alignPlan?.get('#nativeOrder');
         for (let i = 0; i < allFiles.length; i++) {
             await breathe();
-            const p = allFiles[i];
+            const p = scriptOrder?.get(allFiles[i]) || allFiles[i];
             if (opt.onProgress && i % 20 === 0) opt.onProgress(i / total, p);
             const pk = packOf(p);
             if (!pk) continue;
