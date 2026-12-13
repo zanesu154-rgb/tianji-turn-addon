@@ -4,10 +4,11 @@ Grouped by date; each day shows the last version of that day (the current versio
 
 [简体中文](CHANGELOG.md)
 
-## 2026.12.13-189 (2026-12-13)
+## 2026.12.13-190 (2026-12-13)
 
 ### Fixed
 
+- The More Mobs! input sheet now groups sloth name tag aliases by block and omits internal potion effect IDs. Block lookups and the fallback for unknown names stay unchanged (#226).
 - The Verity input alias sheet now lists question normalization and synonym expansion. A final column distinguishes raw, processed and arithmetic matches while preserving patterns and reply keys (#228).
 - Verity now omits unused private dictionaries and their input rules from translation sheets. Shared chat lines keep their original keys and translations across partial Chinese imports and repacked archives (#227, #343).
 - Switching line splitting in Music Player keeps Delete, Sort and Search mapped to their own translations across imports. The score screen reuses translated lines or complete messages (#340).

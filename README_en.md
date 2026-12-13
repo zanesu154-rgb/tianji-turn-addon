@@ -106,10 +106,10 @@ Game limits: written books allow at most 256 characters and 14 lines per page, 5
 | Button | Content |
 |---|---|
 | Download converted file | Add-on: `<name>_i18n.mcaddon` (a single .mcpack stays .mcpack); world: the converted world; single structure: a zip with the structure and its translation pack |
-| Download translation sheets | `source_<lang>.lang`: all original text, ready to translate<br>`strings.csv`: every key with its text and location, plus existing translations<br>`untranslatable.csv`: text needing manual translation (fill in and import)<br>`input_aliases.csv`: chat keywords matched by scripts, so authors can add phrases in other languages |
+| Download translation sheets | `source_<lang>.lang`: all original text, ready to translate<br>`strings.csv`: every key with its text and location, plus existing translations<br>`untranslatable.csv`: text needing manual translation (fill in and import)<br>`input_aliases.csv`: player inputs such as chat phrases and name tags, so authors can add alternatives in other languages |
 | Download log | Detailed processing log; please attach it when reporting a problem |
 
-When LFMC recognizes a chat input pipeline, it appends an `input_stage` column to `input_aliases.csv`. Translators can suggest phrases in `add_<lang>`. The pack author can then review and implement them in the script. Keep the original `maps_to` targets and regular expressions intact. LFMC does not import this sheet into scripts.
+When LFMC recognizes a chat or name tag input pipeline, it appends an `input_stage` column to `input_aliases.csv`. Translators can suggest phrases in `add_<lang>`. The pack author can then review and implement them in the script. Keep the original `maps_to` targets and regular expressions intact. LFMC does not import this sheet into scripts.
 
 | input_stage | How the script uses the input |
 |---|---|
@@ -119,6 +119,7 @@ When LFMC recognizes a chat input pipeline, it appends an `input_stage` column t
 | `normalized` | Match the normalized and expanded question. |
 | `raw_or_normalized` | Test patterns on either version and score keywords on the processed version. |
 | `math` | Replace arithmetic words with operators. |
+| `name_tag` | Look up a block by a player's name tag. `phrases_now` lists the normalized aliases. Keep the block ID in `maps_to` unchanged. |
 
 A blank stage means the processing step could not be verified. `phrases_now` gives examples. See `regex` for the full pattern.
 
