@@ -138,8 +138,9 @@ module.exports = async function nativeHistory(NS, MemFS, check) {
         '\nfunction update(p){p.onScreenDisplay.setActionBar(p.currentSongName)}';
     const repack=async(splitNewlines,reverse,hist)=>{
         const src=[['BP/scripts/player.js',player],['BP/scripts/details.js',details],[file,caller]];
-        const fs=new MemFS([['BP/manifest.json',manifest('data')],['RP/manifest.json',manifest('resources')],
-            ...(reverse?src.reverse():src)]);
+        if(reverse==='swap')[src[0],src[1]]=[src[1],src[0]];
+        else if(reverse)src.reverse();
+        const fs=new MemFS([['BP/manifest.json',manifest('data')],['RP/manifest.json',manifest('resources')],...src]);
         for(const [l,s] of Object.entries(hist))fs.writeText('RP/texts/'+l+'.lang',s);
         await NS.runPipeline(fs,{targetLangs:['en_US','zh_CN'],splitNewlines});
         const raw=l=>fs.files.get('RP/texts/'+l+'.lang');
@@ -158,5 +159,11 @@ module.exports = async function nativeHistory(NS, MemFS, check) {
             zh=now.raw('zh_CN');
         }
         check('#340 shared labels after changing archive order '+reverse,pass);
+        if(!reverse){
+            const from=edit(orig.raw('zh_CN'),[...orig.en].find(([,v])=>v==='Untitled recording')[0],'未命名录音');
+            const swapped=await repack(false,'swap',{zh_CN:from});
+            check('#340 retain the fallback owner even when both panel histories match',
+                swapped.zh.get('script.player.str')==='未命名录音'&&swapped.en.get('script.player.str')==='Untitled recording');
+        }
     }
 };

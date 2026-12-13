@@ -324,7 +324,7 @@
             order.splice(order.indexOf(game) + (owner === game ? 1 : 0),0,player);
             return new Map(files.map((file,i) => [file,order[i]]));
         });
-        return {panels,orders};
+        return {panels,orders,player,fallback:fallback[0],base:'script.' + fileBaseOf(owner) + '.str'};
     }
 
     async function runPipeline(fs, userOptions = {}, log = () => {}) {
@@ -345,7 +345,15 @@
                     // export. Apply an alternate allocation order only if it
                     // alone accounts for both complete panel histories.
                     const retry = dry?.ctx?.panelOrders;
-                    const verified = other => retry.panels.every(p => other.ctx.checkedPanels?.has(p));
+                    const verified = ({ctx}) => {
+                        // The two screens may align even when the shared
+                        // fallback moved into a new slot after their labels.
+                        const key = ctx.dedupe.get('script\u0000' + retry.fallback);
+                        const uses = ctx.keyFiles.get(key);
+                        return key?.replace(/_[1-9]\d*$/,'') === retry.base &&
+                            uses?.has(retry.player) && uses.has(retry.panels[0]) &&
+                            retry.panels.every(p => ctx.checkedPanels?.has(p));
+                    };
                     if (retry && !verified(dry)) {
                         let match;
                         for (const order of retry.orders) {
