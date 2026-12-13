@@ -4,10 +4,11 @@ Grouped by date; each day shows the last version of that day (the current versio
 
 [简体中文](CHANGELOG.md)
 
-## 2026.12.13-167 (2026-12-13)
+## 2026.12.13-168 (2026-12-13)
 
 ### Fixed
 
+- The bundled pack sheet now accepts BTA6 group names and English and Spanish role labels. Display and refresh keep colors, stars and saved names. A missing role in a Chinese-only history retains its original key (#203, #312).
 - The world editor can export and import the bundled pack sheet separately. It checks the file, location and source before writing scripts and structures on download, keeping pack references separate from save records (#310).
 - Added editable character, carry, base and conveyor labels in Brainrot Heist. Baked Simplified Chinese keeps player names intact and reuses line-by-line translations and independent character names (#203).
 - Added editable material, category, standalone and format fields for Random Quality equipment names. Baked Simplified Chinese reuses existing translations while preserving colors, custom names and classification data (#203).
