@@ -28,6 +28,14 @@
 
     // Compare the author and exported slot forms only for explicitly tagged allocations.
     const numberedValue = (s, style) => {
+        if (typeof style === 'string' && style.startsWith('gh:')) {
+            const names = style.slice(3).split(',');
+            return s.replace(/\{([a-zA-Z_]\w*)\}|%%|%[1-9]\d*\$s|%s|%/g, (part,name) => {
+                if (!name) return part === '%' ? '%%' : part;
+                const index = names.indexOf(name);
+                return index < 0 ? part : '%' + (index + 1) + '$s';
+            });
+        }
         if (style === 'bta-narrator') return s.replaceAll('{p}', '%1$s');
         if (style === 'sando') return s.replace(/%%|%([1-9][0-9]*)(?![0-9$])/g, (match, index) => index ? `%${index}$s` : match);
         if (style === 'bta-slot-jackpot') return s.replaceAll('{0}', '%1$s')
