@@ -3724,9 +3724,69 @@ function ${tag}Bar(lines, entries, sep) {
         return out;
     }
 
+    // #335. A track name can be identical to a translated control. Follow
+    // its binding to the display argument, not all uses of 'name' or 'title'.
+    function songDisplaySlots({locals, helpers, resolve, scopeOf, directNew, isWrite}) {
+        const slots = new Map();
+        const display = ref => {
+            const tpl = ref.parent, call = tpl.parent;
+            if (tpl.type === 'TemplateLiteral' && tpl.expressions[0] === ref &&
+                call.type === 'CallExpression' && call.arguments[0] === tpl &&
+                call.callee.type === 'MemberExpression' && !call.callee.computed) return call.callee;
+        };
+        const action = m => propName(m) === 'setActionBar' && propName(m.object) === 'onScreenDisplay';
+        const field = (b, name) => b.refs.some(r => r.parent.object === r && propName(r.parent) === name);
+        for (const d of locals) {
+            if (d.parent.kind !== 'const' || d.parent.parent.type !== 'BlockStatement') continue;
+            const fallback = d.init?.type === 'LogicalExpression' && d.init.operator === '??' && isStr(d.init.right);
+            const value = fallback ? d.init.left : d.init;
+            if (propName(value) !== 'currentSongName' || value.computed) continue;
+            const owner = resolve(value.object), binding = resolve(d.id);
+            if (!owner || binding?.declaration !== d || owner.refs.some(isWrite) ||
+                !['currentSongEvents','songInterval','songTick'].every(key => field(owner,key))) continue;
+            for (const ref of binding.refs) {
+                const m = display(ref);
+                if (action(m) || propName(m) === 'label' && directNew(resolve(m.object)?.declaration.init,'CustomForm')) {
+                    slots.set(ref, fallback ? d : null);
+                }
+            }
+        }
+        // The download callback displays the same title that the helper
+        // uses for chunk storage. Neither the ID nor the progress is a name.
+        for (const fn of helpers) {
+            if (!fn.id || fn.params.length !== 3 || !fn.params.every(n => n.type === 'Identifier')) continue;
+            const [,name,progress] = fn.params.map(p => resolve(p, fn));
+            if (!progress?.refs.some(r => r.parent.type === 'CallExpression' &&
+                propName(r.parent.callee) === 'sendMidiRequest' && r.parent.arguments.at(-1) === r)) continue;
+            if (!name?.refs.some(r => {
+                const tpl = r.parent, call = tpl.parent;
+                if (tpl.type !== 'TemplateLiteral' || call.type !== 'CallExpression' ||
+                    propName(call.callee) !== 'setDynamicProperty' || call.arguments[0] !== tpl) return false;
+                const api = resolve(call.callee.object)?.declaration;
+                return api?.type === 'ImportSpecifier' && api.imported.name === 'world' && api.parent.source.value === '@minecraft/server';
+            })) continue;
+            const helper = resolve(fn.id,fn.parent);
+            if (helper?.declaration !== fn) continue;
+            for (const ref of helper.refs) {
+                const c = ref.parent;
+                if (c.type !== 'CallExpression' || c.callee !== ref || c.arguments.length !== 3) continue;
+                const [id,title,cb] = c.arguments;
+                if (propName(id) !== 'id' || propName(title) !== 'title' || cb.type !== 'ArrowFunctionExpression') continue;
+                const row = resolve(title.object);
+                if (!row || row !== resolve(id.object) || row.refs.some(isWrite)) continue;
+                for (const r of row.refs) {
+                    const member = r.parent;
+                    if (member.object === r && propName(member) === 'title' && scopeOf(r,false) === cb &&
+                        action(display(member))) slots.set(member,null);
+                }
+            }
+        }
+        return slots;
+    }
+
     // Only local, read-only Ore UI flows can change their Observable type. In
     // particular, a method on an object says nothing about its other callers.
-    function collectOreDisplays(ast) {
+    function collectNativeDisplays(ast, source) {
         const imports = new Map();
         for (const node of ast.body) {
             if (node.type !== 'ImportDeclaration' || node.source.value !== '@minecraft/server-ui') continue;
@@ -3734,7 +3794,9 @@ function ${tag}Bar(lines, entries, sep) {
                 if (spec.type === 'ImportSpecifier') imports.set(spec.imported.name || spec.imported.value, spec);
             }
         }
-        if (!imports.has('CustomForm')) return null;
+        const music = /currentSongName|sendMidiRequest/.test(source) &&
+            ast.body.some(n => n.type === 'ImportDeclaration' && n.source.value === '@minecraft/server');
+        if (!imports.has('CustomForm') && !music) return null;
 
         const isFunction = node => !!node.params && /Function/.test(node.type);
         const scopeOf = (node, lexical) => {
@@ -3825,6 +3887,8 @@ function ${tag}Bar(lines, entries, sep) {
             return p.type === 'UpdateExpression' ||
                 ((p.type === 'AssignmentExpression' || p.type === 'ForOfStatement' || p.type === 'ForInStatement') && p.left === node);
         };
+        const songs = music ? songDisplaySlots({locals,helpers,resolve,scopeOf,directNew,isWrite}) : null;
+        if (!imports.has('CustomForm')) return {songs};
         const forms = new Set();
         const markForm = (binding, constructorAssignment = null) => {
             if (binding && !binding.refs.some(ref => {
@@ -4109,7 +4173,7 @@ function ${tag}Bar(lines, entries, sep) {
                 if (isStr(tip)) labels.add(tip.value);
             }
         }
-        return { titles, initializers, updates, options, views, setters, forwarded, controls };
+        return { songs, ore:{titles, initializers, updates, options, views, setters, forwarded, controls} };
     }
 
     function processScript(source, file, ctx, opts = {}) {
@@ -4518,7 +4582,8 @@ function ${tag}Bar(lines, entries, sep) {
         const wordy = (t) => /[A-Za-z]{2,}|[\u3040-\u30ff\u4e00-\u9fff]/.test(NS.stripKeyRefs(NS.stripFormatting(t))) && !looksLikeCommand(t);
         const meta = (hint) => ({ file, kind: 'script', scope: 'script', hint });
         const keyBase = (hint) => `script.${fb}.${hint}`;
-        const ore = injectRuntime ? collectOreDisplays(ast) : null;
+        const native = injectRuntime ? collectNativeDisplays(ast, source) : null;
+        const ore = native?.ore;
         if (ore?.titles.size && (ore.initializers.size || ore.views.size && ore.options.size)) {
             (ctx.orePanels ||= new Map()).set(file, keyBase(''));
             if (ctx.seriesLog && ore.views.size && ore.options.size) {
@@ -4563,6 +4628,20 @@ function ${tag}Bar(lines, entries, sep) {
             registeredIdProps.add(name);
             for (const v of vals) if (!exact.some(([t]) => t === v)) exact.push([v, ctx.alloc(keyBase(sanitizeKeyPart(name)), v, meta(name))]);
             usesRuntime = true;
+        }
+
+        function messageSlot(part) {
+            const value = renderPart(part), normal = `${RT}.T(${value})`;
+            if (!native?.songs?.has(part.expr)) return normal;
+            const text = '{text:`${' + value + '}`}';
+            const d = native.songs.get(part.expr);
+            if (!d) return text;
+            // Save the original read exactly once. The default label of a
+            // missing name is still translatable, even if a song shares it.
+            const raw = RT + '_track' + d.start;
+            overrides.set(d.id, () => `${raw} = ${renderOrig(d.init.left)}, ${d.id.name}`);
+            overrides.set(d.init.left, () => raw);
+            return `(${raw} == null ? ${normal} : ${text})`;
         }
 
         /** 片段 → rawtext 元素代码数组；返回 null 表示没有可翻译文本且无动态部分 */
@@ -4610,7 +4689,7 @@ function ${tag}Bar(lines, entries, sep) {
                     if (lead) els.push(JSON.stringify({ text: lead }));
                     if (args.length) {
                         usesRuntime = true;
-                        els.push(`{"translate":${JSON.stringify(key)},"with":{"rawtext":[${args.map(a => `${RT}.T(${renderPart(a)})`).join(',')}]}}`);
+                        els.push(`{"translate":${JSON.stringify(key)},"with":{"rawtext":[${args.map(messageSlot).join(',')}]}}`);
                     } else {
                         els.push(JSON.stringify({ translate: key }));
                         if (!line.some(p => !('lit' in p))) exact.push([litText(cleaned), key]);
