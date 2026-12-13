@@ -465,7 +465,11 @@
         const ctx = new NS.ExtractContext({ knownKeys, existingValues, keyLangs, prevKeys, splitNewlines: opt.splitNewlines, alignPlan: opt.alignPlan || null, recordSeries: !!opt._alignDry });
         ctx.sayMode = opt.sayMode;
         ctx.listCommandBlockNames = !!opt.listCommandBlockNames;
-        if (opt._alignDry) ctx.authorKeys = authorKeys;
+        if (opt._alignDry) {
+            ctx.authorKeys = authorKeys;
+            ctx.oreSources = Array.from(packLangs.values(), langs => langs.get('en_US')?.map)
+                .concat(looseRows.get(looseRoot + 'texts/en_US.lang')).filter(Boolean);
+        }
         ctx.includeHiddenItems = !!opt.includeHiddenItems;
         ctx.hiddenKeys = new Set();
         const info = { defs: { items: [], blocks: [], entities: [], spawnEggs: [] }, packRoot: '' };

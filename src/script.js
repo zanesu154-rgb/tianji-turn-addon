@@ -4666,11 +4666,27 @@ function ${tag}Bar(lines, entries, sep) {
         if (ore?.titles.size && (ore.initializers.size || ore.views.size && ore.options.size)) {
             (ctx.orePanels ||= new Map()).set(file, keyBase(''));
             if (ctx.seriesLog && ore.views.size && ore.options.size) {
+                // #340. In a mixed native panel the other layout may have
+                // allocated the same controls in a different order. Replay it
+                // only on a failed match, in a separate allocation context.
+                const prior = new Map(ctx.dedupe);
+                const alternate = () => {
+                    const probe = new NS.ExtractContext({
+                        knownKeys:ctx.knownKeys, existingValues:ctx.existingValues,
+                        keyLangs:ctx.keyLangs, prevKeys:ctx.prevKeys,
+                        recordSeries:true, splitNewlines:!ctx.splitNewlines
+                    });
+                    probe.dedupe = prior;
+                    processScript(source, file, probe, {...opts,info});
+                    return probe.seriesLog;
+                };
                 (ctx.oreDropdowns ||= new Map()).set(file, {
-                    choices:new Set([...ore.options].map(n => n.value)), controls:ore.controls
+                    choices:new Set([...ore.options].map(n => n.value)), controls:ore.controls, headers:new Set(), alternate
                 });
             }
         }
+        const layout = ctx.alignPlan?.get('#nativeLayout')?.get(file);
+        const keepWhole = text => layout?.keep.has(NS.dedentCode(text));
 
         // `potion.${id}.splash.name`、`item.${ns}:${id}.name`：拼出来的是翻译键 / ID，不是文字
         const isKeyTemplate = (parts) => {
@@ -5449,7 +5465,7 @@ function ${tag}Bar(lines, entries, sep) {
             if (opts.refSyntax && (DICT_REF.lastIndex = 0, DICT_REF.test(text))) { DICT_REF.lastIndex = 0; registerPattern([{ lit: text }]); return; }
             if (isCodeNoise(text)) return;
             if (NS.hasKeyRefs(text)) return;   // 带 %键 引用：游戏按键翻译，写进 lang 会被转义
-            const lines = ctx.splitNewlines ? text.split(/\r?\n/) : [text];
+            const lines = ctx.splitNewlines && !keepWhole(text) ? text.split(/\r?\n/) : [text];
             for (const line of lines) {
                 // "§a [READY]"：动作栏状态。去掉颜色码后是 [READY]，strict 当成没有空格的标识，这里仍是给玩家看的。
                 const hud = /^(?:\u00a7.)+\s*\[[A-Za-z][A-Za-z0-9 ]{1,24}\]$/.test(String(line).trim());
@@ -5474,6 +5490,7 @@ function ${tag}Bar(lines, entries, sep) {
                 if (requestHeaderValue(sourceNode)) {
                     // Consume the historical position, but omit its runtime
                     // registration. A real display use can still own this key.
+                    ctx.oreDropdowns?.get(file)?.headers.add(t);
                     if (ctx.seriesLog && !ctx.splitNewlines && ast.body.some(n => n.type === 'ImportDeclaration' &&
                         n.source.value === '@minecraft/server-ui' && ['CustomForm','ObservableString'].every(name =>
                             n.specifiers.some(s => s.imported?.name === name)))) {
@@ -5649,7 +5666,8 @@ function ${tag}Bar(lines, entries, sep) {
                     return;
                 }
             }
-            const lines = ctx.splitNewlines ? splitLines(parts) : [parts];
+            const split = ctx.splitNewlines && !(layout?.keep.size && keepWhole(partsToValue(parts)));
+            const lines = split ? splitLines(parts) : [parts];
             for (const line of lines) {
                 if (!line.length) continue;
                 const hasExpr = line.some(p => !('lit' in p));
@@ -6425,8 +6443,8 @@ function ${tag}Bar(lines, entries, sep) {
             const staticMessage = s => {
                 if (!s) return;
                 const key = exact.find(([v]) => v === s)?.[1];
-                if (key) return {translate:key};
-                if (ctx.splitNewlines && s.includes('\n')) {
+                if (key && !layout?.lines.has(key)) return {translate:key};
+                if ((ctx.splitNewlines || key) && s.includes('\n')) {
                     return {rawtext:s.split(/(\n)/).filter(Boolean).map(line =>
                         line !== '\n' && staticMessage(line) || {text:line})};
                 }
@@ -6438,7 +6456,8 @@ function ${tag}Bar(lines, entries, sep) {
             const literals = n => n.quasis.map(q => q.value.cooked);
             const template = lits => {
                 const whole = formatKey(lits);
-                if (whole || !ctx.splitNewlines || !lits.some(s => s.includes('\n'))) return whole;
+                const useLines = whole ? layout?.lines.has(whole) : ctx.splitNewlines;
+                if (!useLines || !lits.some(s => s.includes('\n'))) return whole;
                 const rows = [[]];
                 for (const s of lits) {
                     const [first,...rest] = s.split('\n');
@@ -6451,7 +6470,7 @@ function ${tag}Bar(lines, entries, sep) {
                     if (row.length === 1) lines.push(staticMessage(row[0]) || {text:row[0]});
                     else {
                         const key = formatKey(row);
-                        if (!key) return;
+                        if (!key) return whole;
                         lines.push([key,row.length-1]);
                     }
                 }
