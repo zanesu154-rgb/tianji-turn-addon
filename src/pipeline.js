@@ -300,6 +300,26 @@
         return false;
     }
 
+    // #343: shared dialogue is allocated by the first module using it. When
+    // repacking changed the script order, replay the owner's first appearance
+    // in the generated section. Leave author keys and other packs alone.
+    function dialogueOrder(files, previous, authorKeys) {
+        if (!files.size || !previous.size) return;
+        const byName = new Map([...files].map(p => [fileBaseOf(p), p]));
+        if (byName.size !== files.size) return;
+        const owners = new Set();
+        for (const key of previous) {
+            if (authorKeys.has(key)) continue;
+            const match = /^script\.(.+)\.(?:str|fmt|sendmessage)(?:_\d+)?$/.exec(key);
+            if (match && byName.has(match[1])) owners.add(byName.get(match[1]));
+        }
+        const current = [...files].filter(p => owners.has(p));
+        const order = [...owners];
+        if (order.every((p, i) => p === current[i])) return;
+        for (const p of files) if (!owners.has(p)) order.push(p);
+        return new Map([...files].map((file, i) => [file, order[i]]));
+    }
+
     // #340. A form opening a second form can share its literal title.
     // Only the two verified playback consumers tell us which module owned
     // their common fallback. Try both panel orders without sorting the ZIP.
@@ -692,8 +712,22 @@
         }
         const indexedLanguages = new Set();
         const indexedPacks = new Set();
+        const offlineLanguages = new Set(), dialogueScripts = new Set();
         for (const pk of packs) {
             if (pk.type !== 'BP' || !Array.isArray(pk.manifest.modules)) continue;
+            if (scriptInfos.size && ![...convertedScripts].some(p => packOf(p) === pk)) {
+                const files = new Set([...scriptInfos.keys()].filter(p => packOf(p) === pk));
+                const offline = NS.offlineLanguageFiles(pk.root ? pk.root + '/' : '', pk.manifest.modules, files, scriptInfos);
+                if (offline.length) {
+                    // #227/#343: both sides allocate from the same sequence of
+                    // shared dialogue. Missing translations must leave their slots free.
+                    for (const file of files) dialogueScripts.add(file);
+                    for (const file of offline) {
+                        offlineLanguages.add(file);
+                        indexedLanguages.add(file);
+                    }
+                }
+            }
             for (const mod of pk.manifest.modules) {
                 if (mod?.type !== 'script' || mod.entry !== 'scripts/main.js') continue;
                 const entry = (pk.root ? pk.root + '/' : '') + mod.entry;
@@ -802,7 +836,7 @@
             }
         }
         if (indexedLanguages.size || hudSeries.size || collections.size || equipmentTables.size || nameSites.some(s => s.prefix)) ctx.indexedTables = {
-            files: indexedLanguages, hudSeries, hudFiles, collections, equipmentTables, next: new Map(), authorKeys,
+            files: new Set([...indexedLanguages, ...dialogueScripts]), hudSeries, hudFiles, collections, equipmentTables, next: new Map(), authorKeys,
             sources: Array.from(packLangs.values(), langs => langs.get('en_US')?.map)
                 .concat(looseRows.get(looseRoot + 'texts/en_US.lang'), inspectionSources).filter(Boolean),
             scripts: new Set([...scriptInfos.keys()].filter(file => indexedPacks.has(packOf(file)))),
@@ -1273,7 +1307,9 @@
         let processed = 0;
         const deferredScriptTopics = [];
         const total = allFiles.length;
-        const scriptOrder = opt._panelOrder || ctx.alignPlan?.get('#nativeOrder');
+        const scriptOrder = opt._panelOrder || ctx.alignPlan?.get('#nativeOrder') ||
+            (dialogueScripts.size && packs.filter(pk => pk.type === 'BP').length === 1
+                ? dialogueOrder(dialogueScripts, prevKeys, authorKeys) : undefined);
         for (let i = 0; i < allFiles.length; i++) {
             await breathe();
             const p = scriptOrder?.get(allFiles[i]) || allFiles[i];
@@ -1308,7 +1344,7 @@
                 if (!opt.processScripts || convertedScripts.has(p)) continue;
                 const content = await fs.readText(p);
                 const r = NS.processScript(content, p, ctx, {
-                    info: scriptInfos.get(p), formSinksEnabled: usesServerUi, collidingMethods,
+                    info: scriptInfos.get(p), formSinksEnabled: usesServerUi, collidingMethods, offlineLanguage: offlineLanguages.has(p),
                     barUtil: rel === 'scripts/main.js' ? scriptInfos.get(p.replace(/main\.js$/, 'util.js'))?.ast : null,
                     prefixChat: opt.injectRuntime && !collidingMethods.has('sendMessage') &&
                         /^scripts\/(main|belt|carry)\.js$/.test(rel) &&
@@ -1671,6 +1707,12 @@
                     if (row && indexedLanguages.has(row.file)) row.file = callers[0];
                 } else if (!ctx.referenced.has(key) && !authorKeys.has(key)) {
                     indexedOnly.add(key);
+                    if (offlineLanguages.has(row?.file)) {
+                        // Retire unedited generated rows only. Leave a user's
+                        // existing translation in its original language file.
+                        const old = ctx.existingValues.get(key);
+                        if (old?.size === 1 && old.has(toLangValue(row.value))) ctx.claimed.delete(key);
+                    }
                     ctx.entries.delete(key);
                     ctx.translations.delete(key);
                     ctx.keyFiles.delete(key);
