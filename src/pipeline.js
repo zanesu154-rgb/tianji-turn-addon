@@ -671,11 +671,15 @@
             }
             return !/%|\{\d+\}|[\r\n]|\\n|~LINEBREAK~/.test(rest);
         };
-        // Pin verified BTA display fields when a partial history cannot establish their order.
+        // Pin verified display fields when a partial history cannot establish their order.
         // Keep the regular series ordinals so surrounding fields still use the alignment plan.
-        if (opt.injectRuntime) for (const bp of packs.filter(pk => pk.type === 'BP' &&
-            pk.manifest?.header?.version?.join?.('.') === '2.7.0')) {
+        if (opt.injectRuntime) for (const bp of packs.filter(pk => pk.type === 'BP')) {
             const folder = (bp.root ? bp.root + '/' : '') + 'scripts/';
+            const bta = bp.manifest?.header?.version?.join?.('.') === '2.7.0';
+            const menu = folder + 'gh/i18n.js';
+            const picker = !opt.splitNewlines && !String(opt.scriptLangFields || '').trim() &&
+                scriptInfos.has(folder + 'gh/settings.js') && scriptInfos.get(menu)?.ast;
+            if (!bta && !picker) continue;
             const resources = packs.filter(pk => pk.type === 'RP');
             const deps = bp.manifest.dependencies || [];
             const paired = resources.filter(pk => deps.some(dep => dep.uuid && dep.uuid === pk.manifest.header?.uuid));
@@ -695,6 +699,14 @@
                     ctx.used.add(key);
                 }
             };
+            if (picker) {
+                const body = NS.languageMenuBody(picker, historical);
+                if (body) {
+                    const en = languages.get('en_US')?.map.get(body[0]);
+                    if (en == null || en === toLangValue(body[1])) reserve(menu, [body]);
+                }
+            }
+            if (!bta) continue;
             const bank = folder + 'bta/bank.js', bankDictionary = folder + 'bta/i18n.js';
             // #203: the same author role is used by the live nameTag and the
             // saved-label refresh. A missing historical role must not be
