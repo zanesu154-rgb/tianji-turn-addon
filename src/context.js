@@ -485,7 +485,7 @@
             return splitAs(key);
         }
 
-        _alloc(baseKey, text, { file = '', kind = '', scope = null, numbered = false, itemPrefix = '' } = {}) {
+        _alloc(baseKey, text, { file = '', kind = '', scope = null, numbered = false, itemPrefix = '', playback = null } = {}) {
             text = dedentCode(text);
             const base = sanitizeKey(baseKey);
             if (scope) {
@@ -493,6 +493,22 @@
                 if (d) return d;
             }
             let key;
+            // #337. Reuse the verified playback key and update only a
+            // verbatim old source, leaving translated rows untouched.
+            if (playback && playback.value === text && this.prevKeys.has(playback.key) &&
+                !this.entries.has(playback.key) && !this.claimed.has(playback.key) && !this.referenced.has(playback.key)) {
+                key = playback.key;
+                this.claimed.add(key);
+                const previous = this.existingValues.get(key);
+                // An exact hit still belongs to the normal language fill section.
+                if (!previous?.has?.(text) || previous.has(NS.toLangValue(playback.old))) {
+                    this.reusedPrev++;
+                    this.entries.set(key, {value:text,file,kind});
+                    this.sourceOverride.set(key, {value:text,olds:[playback.old]});
+                }
+                if (scope) this.dedupe.set(scope + '\u0000' + text, key);
+                return key;
+            }
             // 脚本里的文字正好是某个物品 / 方块 / 实体的现成名称（音乐唱片名、物品名）：直接用那个名称键，不另建一条
             const npcName = kind === 'dialogue' && /\.npc_name$/.test(base);
             // A reused series head counts as occupied too. Otherwise subsequent names

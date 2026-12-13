@@ -733,6 +733,7 @@ const ${rt}_equipmentTag = (name, c) => {
         return out;
     }
 
+    const wordy = (t) => /[A-Za-z]{2,}|[\u3040-\u30ff\u4e00-\u9fff]/.test(NS.stripKeyRefs(NS.stripFormatting(t))) && !looksLikeCommand(t);
     function litText(parts) {
         return parts.filter(p => 'lit' in p).map(p => p.lit).join('');
     }
@@ -3784,6 +3785,33 @@ function ${tag}Bar(lines, entries, sep) {
         return slots;
     }
 
+    // #337. In this two-line HUD only the first line contains words.
+    // Its two possible exports take one and four arguments respectively.
+    function playbackSite(info, source) {
+        if (!info.ast || !source.includes('currentSongName') || !source.includes('setActionBar')) return;
+        info.nativeDisplays = collectNativeDisplays(info.ast, source);
+        if (!info.nativeDisplays?.songs?.size) return;
+        let count = 0;
+        walk(info.ast, n => {
+            if (n.type === 'CallExpression' && propName(n.callee) === 'setActionBar') count++;
+        });
+        if (count !== 1) return;
+        for (const [ref, decl] of info.nativeDisplays.songs) {
+            const tpl = ref.parent;
+            if (!decl || propName(tpl.parent.callee) !== 'setActionBar' || tpl.expressions.length !== 4) continue;
+            const [,bar,elapsed,duration] = tpl.expressions;
+            if (bar.type !== 'Identifier' || elapsed.type !== 'CallExpression' || duration.type !== 'CallExpression' ||
+                elapsed.callee.type !== 'Identifier' || elapsed.callee.name !== duration.callee.name) continue;
+            const parts = flattenConcat(tpl), lines = splitLines(parts);
+            if (lines.length !== 2 || lines[0].length !== 2 || lines[0][1].expr !== ref ||
+                !wordy(litText(lines[0])) || wordy(litText(lines[1])) || /%/.test(litText(parts)) ||
+                parts.at(-1).expr !== duration) continue;
+            const value = row => partsToValue(row).replace(/^(?:§.|\s)+/, '');
+            return {ref, whole:value(parts), title:value(lines[0])};
+        }
+    }
+    NS.playbackSite = playbackSite;
+
     // Only local, read-only Ore UI flows can change their Observable type. In
     // particular, a method on an object says nothing about its other callers.
     function collectNativeDisplays(ast, source) {
@@ -4579,10 +4607,9 @@ function ${tag}Bar(lines, entries, sep) {
             });
         };
 
-        const wordy = (t) => /[A-Za-z]{2,}|[\u3040-\u30ff\u4e00-\u9fff]/.test(NS.stripKeyRefs(NS.stripFormatting(t))) && !looksLikeCommand(t);
         const meta = (hint) => ({ file, kind: 'script', scope: 'script', hint });
         const keyBase = (hint) => `script.${fb}.${hint}`;
-        const native = injectRuntime ? collectNativeDisplays(ast, source) : null;
+        const native = injectRuntime ? info.nativeDisplays || collectNativeDisplays(ast, source) : null;
         const ore = native?.ore;
         if (ore?.titles.size && (ore.initializers.size || ore.views.size && ore.options.size)) {
             (ctx.orePanels ||= new Map()).set(file, keyBase(''));
@@ -4647,7 +4674,9 @@ function ${tag}Bar(lines, entries, sep) {
         /** 片段 → rawtext 元素代码数组；返回 null 表示没有可翻译文本且无动态部分 */
         function buildElements(parts, hint) {
             parts = absorbLiteralPercent(parts);
-            const lines = ctx.splitNewlines ? splitLines(parts) : [parts];
+            const playback = hint === 'setactionbar' && info.playback && !ctx.referenced.has(info.playback.key) &&
+                parts.some(p => p.expr === info.playback.ref) ? info.playback : null;
+            const lines = (playback?.split ?? ctx.splitNewlines) ? splitLines(parts) : [parts];
             const els = [];
             let translated = false, hadRef = false, refRuntime = false;
             lines.forEach((line, li) => {
@@ -4683,7 +4712,7 @@ function ${tag}Bar(lines, entries, sep) {
                     }
                     const cleaned = body.filter(p => !('lit' in p) || p.lit);
                     const value = partsToValue(cleaned);
-                    const key = ctx.alloc(keyBase(hint), value, meta(hint));
+                    const key = ctx.alloc(keyBase(hint), value, playback ? {...meta(hint),playback} : meta(hint));
                     const args = cleaned.filter(p => !('lit' in p));
                     if (args.length) { const lits = ['']; for (const p of cleaned) { if ('lit' in p) lits[lits.length - 1] += p.lit; else lits.push(''); } srcPats.push([key, lits]); }
                     if (lead) els.push(JSON.stringify({ text: lead }));
