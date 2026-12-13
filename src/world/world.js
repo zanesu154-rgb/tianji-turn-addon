@@ -402,9 +402,10 @@
     /** 编辑会话（存档与结构文件共用）：定位、修改、搜索、导入翻译表、翻译表 */
     function makeSession(records, ctx, opt, extra) {
         const byId = (id) => records[id];
+        let edits = 0;
         return {
             records, ctx, opt, ...extra,
-            edits: 0,
+            get edits() { return edits + (this.embedded?.manualSession?.edits || 0); },
             /** 解析引用 "记录号|[路径]" */
             resolve(ref) {
                 const i = ref.indexOf('|');
@@ -454,7 +455,7 @@
                     this.notice = `超过每页 ${BOOK_PAGE_MAX} 字符 / ${BOOK_PAGE_LINES} 行的限制，已自动分成 ${chunks.length} 页`;
                     this.structureChanged = true;
                     r.rec.dirty = true;
-                    this.edits++;
+                    edits++;
                     return chunks[0];
                 }
                 // 实体改名：记下旧名 → 新名，生成时同步命令里的 @e[name=旧名]
@@ -481,7 +482,7 @@
                 }
                 r.node.set(parseValue(r.node.t, text));
                 r.rec.dirty = true;
-                this.edits++;
+                edits++;
                 return displayValue(r.node.t, nodeAt(r.rec, r.path).v);
             },
             /** 该位置的长度限制（编辑器显示计数用） */
@@ -517,6 +518,9 @@
                 const head = rows.shift() || [];
                 const iRef = head.indexOf('ref'), iTr = head.indexOf('translation'), iText = head.indexOf('text');
                 if (iRef < 0 || iTr < 0) throw new Error('表格缺少 ref 或 translation 列');
+                // #310: pack structures and world records can have identical
+                // numeric references. Route by sheet schema before resolving.
+                if ('embedded' in this && head.includes('file')) return importPackSheet(this.embedded, head, rows);
                 let applied = 0, skipped = 0;
                 for (const r of rows) {
                     const tr = r[iTr];
@@ -534,6 +538,28 @@
             hiddenCats: new Set(NS.DEFAULT_HIDDEN_CATS),   // 编辑器里取消勾选的类别：不显示、不导出
             workbook() { return makeWorkbook(this); },
         };
+    }
+
+    function importPackSheet(pack, head, rows) {
+        const api = pack?.manualSession;
+        const f = head.indexOf('file'), w = head.indexOf('where'), t = head.indexOf('text'), r = head.indexOf('ref');
+        if (!api || w < 0 || t < 0 || head.includes('location')) return { applied:0, skipped:rows.length };
+        const key = (file,where,text) => JSON.stringify([file,where,String(text).replace(/\r\n/g,'\n')]);
+        const items = new Map(pack.ctx.untranslatable.map(u => [key(u.file,u.where,u.text),u]));
+        const accepted = [head];
+        for (const line of rows) {
+            const item = items.get(key(line[f],line[w],line[t]));
+            if (!item || !line[r]) continue;
+            // File ordinals can move. Only recover the same file, location
+            // and source. Structure paths must match the exported list.
+            const ref = item.refs.join(';');
+            if (line[r] !== ref && !(/^F\|\d+$/.test(line[r]) && /^F\|\d+$/.test(ref))) continue;
+            line[r] = ref;
+            accepted.push(line);
+        }
+        const res = api.importCsv(csvText(accepted));
+        res.skipped += rows.length - (accepted.length - 1);
+        return res;
     }
 
     // ---------------- 清理存档里的附加包 ----------------
@@ -869,19 +895,19 @@
 
         // ---- 存档自带的行为包 / 资源包（地图常把对话、函数、脚本放在这里）：按附加包流程处理 ----
         let embedded = null;
+        const packFiles = target => ({
+            list: () => target.list().filter(f => f.startsWith(rootDir) && /^(behavior_packs|resource_packs)\//.test(f.slice(rootDir.length)) && !f.startsWith(packDir) && !skipped(f)).map(f => f.slice(rootDir.length)),
+            readText: (p) => target.readText(rootDir + p),
+            readBytes: (p) => target.readBytes(rootDir + p),
+            writeText: (p, t) => target.writeText(rootDir + p, t),
+            writeBytes: (p, b) => target.writeBytes(rootDir + p, b),
+            move: () => { throw new Error('不支持'); },
+        });
         const embeddedManifests = all.filter(f => f.startsWith(rootDir) && /^(behavior_packs|resource_packs)\/[^/]+\/manifest\.json$/.test(f.slice(rootDir.length)) && !f.startsWith(packDir) && !skipped(f));
         if (embeddedManifests.length && NS.runPipeline) {
-            const sub = {
-                list: () => fs.list().filter(f => f.startsWith(rootDir) && /^(behavior_packs|resource_packs)\//.test(f.slice(rootDir.length)) && !f.startsWith(packDir) && !skipped(f)).map(f => f.slice(rootDir.length)),
-                readText: (p) => fs.readText(rootDir + p),
-                readBytes: (p) => fs.readBytes(rootDir + p),
-                writeText: (p, t) => fs.writeText(rootDir + p, t),
-                writeBytes: (p, b) => fs.writeBytes(rootDir + p, b),
-                move: () => { throw new Error('不支持'); },
-            };
             log(`[存档] 发现存档自带的包 ${embeddedManifests.length} 个，按附加包方式提取`);
             try {
-                embedded = await NS.runPipeline(sub, {
+                embedded = await NS.runPipeline(packFiles(fs), {
                     ...NS.DEFAULT_OPTIONS, ...opt, baseName: levelName,
                     newRpRoot: (bp) => `resource_packs/${NS.sanitizeKeyPart(bp.root.split('/').pop())}_texts`,
                 }, (m, t) => log('  ' + m, t));
@@ -916,7 +942,17 @@
             session.minVersion = NS.MinVersion.mergeWorld(w, embedded && embedded.summary ? embedded.summary.minVersion : null);
             session.packVersions = embedded && embedded.summary ? embedded.summary.packVersions || [] : [];
         }
-        session.build = async function (outFs, buildLog = log) { return buildWorld(this, outFs, dbFiles, db, buildLog); };
+        let wrotePack = false;
+        session.build = async function (outFs, buildLog = log) {
+            const api = embedded?.manualSession;
+            // A cleared edit still has to undo the last downloaded value.
+            if (api && (api.edits || wrotePack)) {
+                const r = await api.applyTo(packFiles(outFs));
+                wrotePack = !!(api.edits || r.missed);
+                if (r.missed) buildLog(`⚠ 有 ${r.missed} 条没有在文件里找到原文（可能已被转换改写），未写回`, 'warn');
+            }
+            return buildWorld(this, outFs, dbFiles, db, buildLog);
+        };
         return session;
     }
 
@@ -939,7 +975,7 @@
                 // 别的软件 / 翻译工具填写最后一列（translation）时，多行译文常常没加引号：
                 // 正在最后一列、下一行又不像新的一条（不以 “编号|” 开头）时，当成同一格里的换行
                 const head = rows[0];
-                if (head && row.length === head.length - 1) {
+                if (head && /^\uFEFF?ref$/.test(head[0]) && head[head.length - 1] === 'translation' && row.length === head.length - 1) {
                     const rest = text.slice(i + nl);
                     const next = rest.slice(0, rest.search(/\r?\n|$/));
                     if (rest.trim() && !/^"?[^,"\r\n]*\|/.test(next)) { cell += '\n'; i += nl - 1; continue; }
@@ -1001,6 +1037,9 @@
             [`source_${sourceLang}.lang`]: [...ctx.entries].map(([k, e]) => `${k}=${NS.toLangValue(e.value)}`).join('\n') + '\n',
             // 存档自带的行为包 / 资源包
             ...(session.embedded ? Object.fromEntries(Object.entries(session.embedded.workbook).map(([n, c]) => [`packs_${n}`, c])) : {}),
+            ...(session.embedded?.manualSession?.edits ? {
+                'packs_untranslatable.csv': session.embedded.manualSession.workbook({perFile:true})['untranslatable.csv'],
+            } : {}),
         };
     }
 

@@ -2728,15 +2728,15 @@
             search(q, max) { return S ? S.search(q, max) : []; },
             get notice() { return S ? S.notice : null; },
             get structureChanged() { return S ? S.structureChanged : false; },
-            workbook() {
+            workbook({perFile = false} = {}) {
                 // 和编辑器一样：原文、原因、类别都相同的合并成一行（ref 用 ; 连接，导入时一起写回）；
                 // 已经在网页里改过的，把现在的译文填进 translation 列
                 const catOf = (u) => NS.worldCategoryOf ? NS.worldCategoryOf(u) : u.where;
                 const groups = new Map(), out = [];
                 for (const u of list) {
-                    if (session.hiddenCats.has(catOf(u))) continue;
+                    if (!perFile && session.hiddenCats.has(catOf(u))) continue;
                     const lim = session.limitOf(u.refs[0]);
-                    const key = u.nameSite || (lim && lim.auto) ? '\u0001' + u.refs[0] : `${u.text}\u0000${u.reason || ''}\u0000${catOf(u)}`;
+                    const key = perFile || u.nameSite || (lim && lim.auto) ? '\u0001' + u.refs[0] : `${u.text}\u0000${u.reason || ''}\u0000${catOf(u)}`;
                     let g = groups.get(key);
                     if (!g) { g = { u, refs: [], files: [], count: 0 }; groups.set(key, g); out.push(g); }
                     g.refs.push(...u.refs);
