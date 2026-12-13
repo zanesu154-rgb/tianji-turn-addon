@@ -4,10 +4,11 @@ Grouped by date; each day shows the last version of that day (the current versio
 
 [简体中文](CHANGELOG.md)
 
-## 2026.12.13-185 (2026-12-13)
+## 2026.12.13-186 (2026-12-13)
 
 ### Fixed
 
+- Rhythm game hit feedback now has a separate translation for each score counter. Original colors, spacing, controls and scoring are preserved (#223).
 - Keep the original argument list for translated playback messages when toggling line splitting so progress appears once. Untranslated messages follow the current setting (#337).
 - Preserve track names in the manager, download progress and playback bar even when they match a control. Keep the placeholder for missing names translatable (#335).
 - Translate live search prompts, progress, scores and numeric dropdown labels on native forms while keeping string state, input subscriptions and IDs intact. Prevent missing dropdown, slider or toggle translations from displacing adjacent labels on Chinese-only reimport (#223, #334).

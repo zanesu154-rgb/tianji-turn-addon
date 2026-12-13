@@ -485,7 +485,7 @@
             return splitAs(key);
         }
 
-        _alloc(baseKey, text, { file = '', kind = '', scope = null, numbered = false, itemPrefix = '', playback = null } = {}) {
+        _alloc(baseKey, text, { file = '', kind = '', scope = null, numbered = false, itemPrefix = '', playback = null, nameAlias = true } = {}) {
             text = dedentCode(text);
             const base = sanitizeKey(baseKey);
             if (scope) {
@@ -527,7 +527,7 @@
             const panel = this.orePanels?.get(file);
             const reusedHead = (hudText || indexed?.scripts.has(file)) && this.claimed.has(base) ||
                 panel && base === panel + 'str' && this._seriesState?.get(base)?.ord > 0;
-            if (!(menuNames && menuNames.has(text)) && !itemPrefix && (/^(script|item|block|entity|ui)$/.test(kind) || npcName) && !this.entries.has(base) && !reusedHead) {
+            if (nameAlias && !(menuNames && menuNames.has(text)) && !itemPrefix && (/^(script|item|block|entity|ui)$/.test(kind) || npcName) && !this.entries.has(base) && !reusedHead) {
                 if (!this._nameIdx) {
                     this._nameIdx = new Map();
                     for (const [k, ev] of this.existingValues) {
