@@ -114,7 +114,7 @@
 
     // #211: subpack texts overlay the same paths in their own RP. Keep them
     // out of the global history indices and use the final parent lang files.
-    async function fillSubpackTexts(fs, pending, pk, packOf, sourceLang, targets, overrides) {
+    async function fillSubpackTexts(fs, pending, pk, packOf, sourceLang, targets, ctx) {
         const folders = pk.manifest.subpacks;
         if (!Array.isArray(folders) || !folders.length) return;
         const root = pk.root ? pk.root + '/' : '';
@@ -170,16 +170,27 @@
                     const value = shared && translated?.trim() && translated !== main?.get(k) ? translated : fallback;
                     if (value == null) continue;
                     if (!old?.map.has(k)) additions.push(k + '=' + value);
-                    else if (old.map.get(k) !== value && (old.map.get(k) === fallback ||
-                        overrides.get(k)?.oldLabels?.get(lang) === old.map.get(k))) refresh.set(k,value);
+                    else {
+                        const original = old.map.get(k), style = ctx.numberedScriptKeys.get(k);
+                        const current = typeof style === 'string' && style.startsWith('gh:')
+                            ? NS.numberedValue(original, style) : original;
+                        if (current === fallback || ctx.sourceOverride.get(k)?.oldLabels?.get(lang) === original) {
+                            if (original !== value) refresh.set(k,value);
+                        } else if (current !== original) refresh.set(k,current);
+                    }
                 }
                 let raw = old?.raw ?? '';
                 // Refresh only untouched generated fallbacks. Leave authored
                 // lines, comments and subpack-specific translations untouched.
                 const at = raw.search(section);
                 if (refresh.size && at >= 0) {
-                    raw = raw.slice(0,at) + raw.slice(at).replace(/^([^#=\s]+)=([^\r\n]*)$/gm, (line,k,v) =>
-                        refresh.has(k) && old.map.get(k) === v ? k + '=' + refresh.get(k) : line);
+                    raw = raw.slice(0,at) + raw.slice(at).replace(/^([^#=\s]+)=([^\r\n]*)$/gm, (line,k,v) => {
+                        if (!refresh.has(k)) return line;
+                        const previous = old.map.get(k), style = ctx.numberedScriptKeys.get(k);
+                        if (v !== previous && !(typeof style === 'string' && style.startsWith('gh:') &&
+                            v.startsWith(previous) && /^(?:##|\t#)/.test(v.slice(previous.length)))) return line;
+                        return k + '=' + refresh.get(k) + v.slice(previous.length);
+                    });
                 }
                 if (additions.length) {
                     if (raw && !raw.endsWith('\n')) raw += '\n';
@@ -700,6 +711,8 @@
                 }
             };
             if (picker) {
+                const fields = NS.namedMessageHistory(picker, historical, languages.get('en_US')?.map);
+                if (fields.length) reserve(menu, fields);
                 const body = NS.languageMenuBody(picker, historical);
                 if (body) {
                     const en = languages.get('en_US')?.map.get(body[0]);
@@ -2797,7 +2810,7 @@
                 writeBankHistory(pk, written);
                 writeTaxiEntry(pk, written);
                 writePaytable(pk, written);
-                if (opt.fillMissing) await fillSubpackTexts(fs, pending, pk, packOf, sourceLang, opt.targetLangs, ctx.sourceOverride);
+                if (opt.fillMissing) await fillSubpackTexts(fs, pending, pk, packOf, sourceLang, opt.targetLangs, ctx);
             }
             if (written.length) await writeLanguagesJson(fs, pending, pk.root, written);
         }

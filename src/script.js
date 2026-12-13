@@ -989,6 +989,93 @@ const ${rt}_equipmentTag = (name, c) => {
         return new Set([...names.keys()].map(n => n.value)).size === names.size ? names : null;
     }
 
+    // #213: the author's t() returns a string after replacing {name} slots.
+    // Only use these patterns for the exact dictionary read by that helper.
+    function namedMessageTable(ast) {
+        const fn = ast.body.find(n => n.type === 'ExportNamedDeclaration' &&
+            n.declaration?.type === 'FunctionDeclaration' && n.declaration.id.name === 't')?.declaration;
+        if (!fn || fn.params.length !== 3 || !fn.params.every(p => p.type === 'Identifier')) return null;
+        const table = ast.body.flatMap(n => n.type === 'VariableDeclaration' && n.kind === 'const' ? n.declarations : [])
+            .find(d => d.id.name === 'TEXTOS')?.init;
+        if (table?.type !== 'ObjectExpression') return null;
+        let read = false, replace = false;
+        walk(fn, n => {
+            if (n.type === 'MemberExpression' && n.computed && n.object.name === 'TEXTOS' &&
+                n.property.name === fn.params[1].name) read = true;
+            if (n.type !== 'CallExpression' || propName(n.callee) !== 'join') return;
+            const split = n.callee.object, arg = n.arguments[0];
+            if (split?.type !== 'CallExpression' || propName(split.callee) !== 'split' ||
+                arg?.type !== 'CallExpression' || arg.callee.name !== 'String') return;
+            const slot = split.arguments[0], value = arg.arguments[0];
+            if (slot?.type === 'TemplateLiteral' && slot.expressions.length === 1 &&
+                slot.quasis[0].value.cooked === '{' && slot.quasis[1].value.cooked === '}' &&
+                value?.type === 'MemberExpression' && value.computed && value.object.name === fn.params[2].name &&
+                value.property.type === 'Identifier' && value.property.name === slot.expressions[0].name) replace = true;
+        });
+        return read && replace ? table : null;
+    }
+
+    function namedMessagePatterns(table, group, first) {
+        if (!table || first.parent?.parent?.parent?.parent !== table) return null;
+        const parts = s => s.split(/\{([a-zA-Z_]\w*)\}/g);
+        const names = [...new Set(parts(first.value).filter((s,i) => i % 2))];
+        if (!names.length) return null;
+        const patterns = [];
+        for (const nd of group.values()) {
+            const all = parts(nd.value), literals = all.filter((s,i) => !(i % 2));
+            const order = all.filter((s,i) => i % 2).map(s => names.indexOf(s) + 1);
+            if (order.includes(0) || new Set(order).size !== names.length ||
+                !/\p{L}{2}/u.test(literals.join(' ')) || literals.some(s => /[{}]/.test(s)) ||
+                literals.slice(1,-1).some(s => !s)) return null;
+            patterns.push([literals,order]);
+        }
+        return { style:'gh:' + names.join(','), patterns };
+    }
+
+    // Reconstruct the source series from the actual dictionary. Two help
+    // messages may have the same slot and colors, e.g. warming vs cooling.
+    // Do not let a gap move a surviving translation to the other field.
+    NS.namedMessageHistory = function (ast, history, english) {
+        const table = languageChoices(ast) && namedMessageTable(ast);
+        if (!table) return [];
+        const groups = collectTranslationGroups(ast, { mode:'auto' }).groups;
+        const rows = [], owners = new Map();
+        for (const group of groups) {
+            const first = group.get('en_US');
+            if (!first || !group.entryId || group.fromDict || !isStr(first) ||
+                /\{\d+\}|\$\{|%(?:\d+\$)?s/.test(first.value)) return [];
+            const field = namedMessagePatterns(table,group,first);
+            const key = 'script.i18n.str' + (rows.length ? '_' + rows.length : '');
+            const source = NS.toLangValue(first.value);
+            const printed = field ? NS.numberedValue(source,field.style) : source;
+            for (const v of [source,printed]) {
+                if (owners.has(v) && owners.get(v) !== key) return [];
+                owners.set(v,key);
+            }
+            rows.push({ key, field, source, printed, text:first.value });
+        }
+        const fields = [];
+        let anchors = 0, signatures = 0;
+        for (const [k,v] of history) {
+            if (!/^script\.i18n\.str(?:_\d+)?$/.test(k)) continue;
+            if (owners.has(v) && owners.get(v) !== k) return [];
+        }
+        for (const {key,field,source,printed,text} of rows) {
+            const en = english?.get(key), old = history.get(key);
+            if (en != null && en !== source && en !== printed) return [];
+            if (en != null || old === source || old === printed) anchors++;
+            if (!field) continue;
+            if (old != null) {
+                const normalized = NS.numberedValue(old,field.style);
+                const slots = s => [...s.matchAll(/%%|%([1-9]\d*)\$s/g)].map(m => m[1]).filter(Boolean).sort().join(',');
+                if (/[{}]/.test(normalized) || slots(normalized) !== slots(printed)) return [];
+                signatures++;
+            }
+            fields.push([key,text]);
+        }
+        return anchors >= 2 || signatures >= 3 ? fields : [];
+    };
+
     // #325: the translated help paragraph can have fewer lines. Identify
     // its field from the author's menu and the marked menu block,
     // never from a particular suffix or a global relaxation of line counts.
@@ -1016,7 +1103,7 @@ const ${rt}_equipmentTag = (name, c) => {
             const [key, value] = rows[i];
             if (!isRow(key) || !isRow(rows[i-1][0]) || !isRow(rows[i+1][0])) continue;
             const heading = /^§l([^§\\\n]+)$/.exec(rows[i-1][1]);
-            const confirmation = /^§a([^§\\\n]+?)[:：]\s*§f\{idioma\}$/.exec(rows[i+1][1]);
+            const confirmation = /^§a([^§\\\n]+?)[:：]\s*§f[^§{}%\\\n]*(?:\{idioma\}|%1\$s)$/.exec(rows[i+1][1]);
             // If either neighbor was removed, require the exact greeting
             // from this dictionary. Contradictory headings are ambiguous.
             if (heading && confirmation) {
@@ -4611,6 +4698,7 @@ const ${rt}_equipmentTag = (name, c) => {
         const sandoDictionary = injectRuntime && (/(?:^|\/)scripts\/bod\/sando\/lang\.js$/.test(file) ? 'STR'
             : /(?:^|\/)scripts\/bod\/sando\/ext\/lang_ext\.js$/.test(file) ? 'EXT' : null);
         const choices = injectRuntime && !fileMap.size && languageChoices(ast);
+        const namedTable = choices && namedMessageTable(ast);
         const soldierEntries = [];
         let tableEntries = 0;
         // 原文优先用英文；没有英文时用拉丁字母语言（方便译者），最后才用其他文字
@@ -4670,7 +4758,9 @@ const ${rt}_equipmentTag = (name, c) => {
             const [firstLang, firstNode] = pickSource(g);
             // 字典条目按路径分配。普通句子仍用整个脚本做去重，这里不改那条路径。
             const authorEntry = sandoDictionary && sandoFormEntry(firstNode, sandoDictionary);
-            const numbered = authorEntry && [...g.values()].some(nd => NS.numberedValue(nd.value, 'sando') !== nd.value) ? 'sando' : false;
+            const dynamic = namedMessagePatterns(namedTable, g, firstNode);
+            const numbered = dynamic?.style || (authorEntry && [...g.values()].some(nd =>
+                NS.numberedValue(nd.value, 'sando') !== nd.value) ? 'sando' : false);
             const narratorSlot = singleSlotNodes.get(firstNode) === 'bta-narrator';
             const key = ctx.alloc(keyBase('str'), firstNode.value, g.entryId
                 ? { file, kind: 'script', scope: 'dict:' + file + '\0' + g.entryId, hint: 'str', numbered: numbered || (narratorSlot && 'bta-narrator') }
@@ -4680,6 +4770,7 @@ const ${rt}_equipmentTag = (name, c) => {
                 ctx.soldierFormKeys.add(key);
             }
             if (numbered) ctx.numberedScriptKeys.set(key, numbered);
+            if (dynamic) for (const [lits, order] of dynamic.patterns) patterns.push([key,lits,order]);
             // Keep the original source slot and the numbering of every
             // following dictionary row. Other choices follow their own IDs.
             const separate = choices?.size === g.size && nodes.length === g.size && nodes.every(nd => choices.has(nd));

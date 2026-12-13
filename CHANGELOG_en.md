@@ -4,10 +4,11 @@ Grouped by date; each day shows the last version of that day (the current versio
 
 [简体中文](CHANGELOG.md)
 
-## 2026.12.13-178 (2026-12-13)
+## 2026.12.13-179 (2026-12-13)
 
 ### Fixed
 
+- Match named arguments in Galactic Horizons messages. Timers, temperature and tracker counts retain their own translations and fall back independently (#213).
 - Keep a shortened one- or two-line translation of the Galactic Horizons language menu description on Chinese-only reimport (#325).
 - Give the three language options in Galactic Horizons separate translations. Keep the existing English key and user edits (#212).
 - Fill missing target languages and declarations in resource subpacks that contain language files. Keep local translations and include new parent keys in all three Galactic Horizons variants (#211).

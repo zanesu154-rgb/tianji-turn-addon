@@ -85,6 +85,10 @@ module.exports = async function languageMenuHistory(NS, MemFS, check) {
     const colored=await run(short('§7别处的§c警告'));
     check('#325 a literal dollar sign is ordinary text, a different color pattern is ambiguous',
         plain.keys.every(k=>k===body) && plain.map.get(body)==='§7显示价格 $ 和标签' && !colored.pin?.has(body));
+    for(const token of ['{idioma}','%1$s']){
+        const hint=await run(translated.replace('§f{idioma}','§f当前 '+token));
+        check('#325 retain shortened help beside a localized confirmation '+token, hint.map.get(body)===label);
+    }
     const cases=[
         [translated.replace('§a设置：','§a其他：')],
         [translated,fresh.en.replace(original,'Unrelated paragraph')],
