@@ -91,9 +91,14 @@
         const groups = new Map(), anchors = new Set();
         const slots = s => (s.match(/%[1-9]\d*\$s/g) || []).sort().join(',');
         let omittedColors = false;
-        for (const hint of ['fmt', 'label', 'button', 'str']) {
+        // #334. A dropdown and its live descriptions share the literal and
+        // formatted series. Check an actual option from this native control.
+        const panel = ctx.oreDropdowns?.get(file);
+        if (panel && !ctx.seriesLog.get(prefix + 'str')?.some(r => panel.choices.has(r.text))) return;
+        const checked = (hint, labels) => {
             const base = prefix + hint, rows = ctx.seriesLog.get(base), old = ctx._seriesIdx.get(base);
             if (!rows?.length || !old?.length || rows.some(row => row.file !== file)) return;
+            if (labels && (labels.size !== rows.length || rows.some(row => !labels.has(row.text)))) return;
             // Check the signatures of the surviving messages even if one
             // of these controls is also missing from the translated file.
             if (hint === 'fmt' && !old.some(([i]) => rows[i] && slots(rows[i].text))) return;
@@ -116,12 +121,24 @@
                     omittedColors = true;
                 }
             }
-            groups.set(base, new Map(rows.map(({j}) => [j, j ? base + '_' + j : base])));
+            return new Map(rows.map(({j}) => [j, j ? base + '_' + j : base]));
+        };
+        for (const hint of panel ? ['fmt','str'] : ['fmt','label','button','str']) {
+            const mapping = checked(hint);
+            if (!mapping) return;
+            groups.set(prefix + hint, mapping);
         }
         // If the translator removed formatting, require matching originals
         // in two different groups as additional evidence of identity.
         if (omittedColors && anchors.size < 2) return;
         for (const [base, mapping] of groups) plan.set(base, mapping);
+        // A sibling series additionally needs a one-to-one match to actual
+        // control fields. Rejecting that series leaves the dropdown intact.
+        for (const [hint, labels] of panel?.controls || []) {
+            omittedColors = false;
+            const mapping = checked(hint, labels);
+            if (mapping && !omittedColors) plan.set(prefix + hint, mapping);
+        }
     }
 
     // #330. Inline request fields leave holes in the same series as the
@@ -206,9 +223,9 @@
         if (!ctx.seriesLog || !ctx._seriesIdx) return plan;
         for (const [file, prefix] of ctx.orePanels || []) planOreControls(ctx, file, prefix, plan);
         for (const [base, seq] of ctx.seriesLog) {
-            if (plan.has(base)) continue;
             const request = requestFormPlan(ctx,base,seq);
             if (request) { plan.set(base,request); continue; }
+            if (plan.has(base)) continue;
             const styles = new Set(seq.map(row => row.numbered).filter(Boolean));
             const exactKeys = new Set(seq.map(x => x.exact).filter(Boolean));
             const olds = (ctx._seriesIdx.get(base) || []).filter(([, k]) => !exactKeys.has(k) && !ctx.referenced.has(k)).map(([i, k]) => {
