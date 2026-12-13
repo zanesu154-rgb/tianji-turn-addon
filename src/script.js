@@ -1004,7 +1004,7 @@ const ${rt}_equipmentTag = (name, c) => {
         };
         const title = english('idioma.titulo'), source = english('idioma.corpo');
         if (!/^§l[^§\n]+$/.test(title) || english('idioma.trocado') !== '§a' + title.slice(2) + ': §f{idioma}' ||
-            !/^§7[^${}\n]+(?:\n§7[^${}\n]+)+$/.test(source)) return null;
+            !/^§7[^{}§\n]+(?:\n§7[^{}§\n]+)+$/.test(source)) return null;
         let copies = 0;
         walk(ast, n => { if (isStr(n) && n.value === source) copies++; });
         if (copies !== 1) return null;
@@ -1024,7 +1024,7 @@ const ${rt}_equipmentTag = (name, c) => {
             } else if (!(heading && greeting(i+1)) && !(confirmation && greeting(i+2))) continue;
             const lines = value.split('\\n');
             if (!NS.hasCJK(value) || lines.length >= source.split('\n').length ||
-                !lines.every(s => /^§7[^${}%\r\n]+$/.test(s))) continue;
+                !lines.every(s => /^§7[^{}%§\r\n]+$/.test(s))) continue;
             matches.push([key, source]);
         }
         return matches.length === 1 ? matches[0] : null;

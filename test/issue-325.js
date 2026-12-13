@@ -81,6 +81,10 @@ module.exports = async function languageMenuHistory(NS, MemFS, check) {
         ok &&= shifted.keys.every(k=>k===moved) && shifted.map.get(moved)===label && !shifted.map.has(body);
     }
     check('#325 the exported English row confirms the correct identity even after renumbering',ok);
+    const plain=await run(short('§7显示价格 $ 和标签'));
+    const colored=await run(short('§7别处的§c警告'));
+    check('#325 a literal dollar sign is ordinary text, a different color pattern is ambiguous',
+        plain.keys.every(k=>k===body) && plain.map.get(body)==='§7显示价格 $ 和标签' && !colored.pin?.has(body));
     const cases=[
         [translated.replace('§a设置：','§a其他：')],
         [translated,fresh.en.replace(original,'Unrelated paragraph')],
