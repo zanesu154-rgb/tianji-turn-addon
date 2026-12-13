@@ -4,10 +4,11 @@ Grouped by date; each day shows the last version of that day (the current versio
 
 [简体中文](CHANGELOG.md)
 
-## 2026.12.13-183 (2026-12-13)
+## 2026.12.13-184 (2026-12-13)
 
 ### Fixed
 
+- Preserve track names in the manager, download progress and playback bar even when they match a control. Keep the placeholder for missing names translatable (#335).
 - Translate live search prompts, progress, scores and numeric dropdown labels on native forms while keeping string state, input subscriptions and IDs intact. Prevent missing dropdown, slider or toggle translations from displacing adjacent labels on Chinese-only reimport (#223, #334).
 - Use existing translations for literal CustomForm titles. Keep titles, preset buttons and descriptions aligned on Chinese-only reimport across long runs of unchanged lines, gaps and shared entity names. Preserve inputs and callbacks (#197, #332).
 - Exclude request headers from the Music Player translation sheet and keep page controls bound to their own translations when a Chinese-only history is missing rows (#224, #330).
