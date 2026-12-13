@@ -472,10 +472,14 @@
                 for (const file of tables) indexedLanguages.add(file);
             }
         }
-        // #173: the HUD transmits byte offsets, and uses the order of the dispatch and mode tables.
+        const gangTags = new Map();
         const skillHuds = new Map(), hudSeries = new Map(), hudFiles = new Set();
         if (opt.injectRuntime) for (const bp of packs.filter(pk => pk.type === 'BP')) {
             const folder = (bp.root ? bp.root + '/' : '') + 'scripts/';
+            if (bp.manifest.header?.version?.join?.('.') === '2.7.0') {
+                for (const [path,site] of NS.btaGangTagSites(folder,scriptInfos) || []) gangTags.set(path,site);
+            }
+            // #173: the HUD transmits byte offsets, and uses the order of the dispatch and mode tables.
             const file = folder + 'system/ce_gauge.js', life = folder + 'system/player_lifecycle.js';
             if (!scriptInfos.get(file)?.ast || !scriptInfos.get(life)?.ast) continue;
             const resources = packs.filter(pk => pk.type === 'RP');
@@ -602,6 +606,25 @@
                 }
             };
             const bank = folder + 'bta/bank.js', bankDictionary = folder + 'bta/i18n.js';
+            // #203: the same author role is used by the live nameTag and the
+            // saved-label refresh. A missing historical role must not be
+            // allocated to a different field before the dictionary reaches it.
+            const group = gangTags.get(folder + 'bta/bod.js');
+            if (group && !opt.splitNewlines) {
+                const roles = new Map(group.fields.map(([id,text]) => [id,text]));
+                const fields = [
+                    ['EN.gang', 'script.i18n.str_953', 'Gang'],
+                    ['EN.gang_leader', 'script.i18n.str_954', 'Gang leader'],
+                    ['ES.gang', 'script.i18n.str_1847', 'Pandilla'],
+                    ['ES.gang_leader', 'script.i18n.str_1848', 'Líder de pandilla'],
+                ];
+                const missing = fields.filter(([,k,s]) => !historical.get(k)?.trim() || historical.get(k) === s);
+                if (missing.length === 1 && !languages.get('en_US')?.map.has(missing[0][1]) && fields.every(([id,k,s]) => {
+                    const en = languages.get('en_US')?.map.get(k);
+                    return roles.get(id) === s && (!en || en === s) &&
+                        (!historical.get(k) || NS.validNameEdit(s,historical.get(k),'gang.' + id));
+                })) reserve(bankDictionary, missing.map(([,k,s]) => [k,s]));
+            }
             if (scriptInfos.get(bank)?.ast && scriptInfos.get(bankDictionary)?.ast) {
                 const fields = NS.btaTransferFields(await fs.readText(bank), scriptInfos.get(bankDictionary).ast);
                 const normalize = value => NS.numberedValue(value, 'bta-daily');
@@ -1010,7 +1033,7 @@
                     btaWalletSite: walletSites.get(p), btaWalletDictionary: walletDictionaries.has(p),
                     btaReputationSite: reputationSites.get(p), btaReputationDictionary: reputationDictionaries.has(p), btaReputationBod: reputationBod.has(p),
                     ...loreOptions.get(pk), equipmentLore: equipmentLore.get(p), inspectionNames: inspections.get(p),
-                    equipmentTag: equipmentTags.get(p), collectionTag: collectionTags.get(p),
+                    equipmentTag: equipmentTags.get(p), collectionTag: collectionTags.get(p), gangTag: gangTags.get(p),
                     linkedLoreReads: loreOptions.has(pk) && content.includes('getLore') && !/\.setLore\b/.test(content)
                         ? NS.linkedLoreReads(p, scriptInfos) : undefined,
                     runtimeKey, injectRuntime: opt.injectRuntime, langFields, paramTexts: paramTexts.get(p), crossDict: crossDicts.get(p), asciiTexts, refSyntax: !!crossDicts.refSyntax, idKeys, uiCompared: ctx.uiCompared, uiPrefixes: ctx.uiPrefixes, uiMarkers: ctx.uiMarkers, achvTitles: ctx.achvTitles, uiDataChannels: ctx.uiDataChannels, colonPrefix, deferTopics: true, bakeOf, localizers, localeBakeOf,
@@ -1104,6 +1127,21 @@
             }
         }
 
+        // #203: one editable source for direct and saved nameTag displays.
+        for (const [file,tag] of gangTags) {
+            const src = pending.get(file), marker = '/* LFMC gang labels */ []';
+            if (!tag.fields || !src?.includes(marker)) continue;
+            const rows = tag.fields.map(([id,text,owner]) => {
+                const nameSite = 'gang.' + id;
+                (ctx.manualNames ||= []).push({file, where:'.nameTag ' + nameSite, text, nameSite,
+                    reason:'帮派标签仅修改显示文字，颜色、星标与存档原名保持不变'});
+                const row = [id,text,text], key = ctx.dedupe.get('script\u0000' + text);
+                const value = bakeOf && key && ctx.keyFiles.get(key)?.has(owner) && bakeOf(key);
+                if (value && value !== text && NS.validNameEdit(text,value,nameSite)) row.push(value);
+                return row;
+            });
+            pending.set(file,src.replace(marker, () => JSON.stringify(rows)));
+        }
         // #203: accept a complete existing label first. Split-line histories
         // number their slots locally. Put them back in the enclosing template
         // without running a player's name through a text dictionary.

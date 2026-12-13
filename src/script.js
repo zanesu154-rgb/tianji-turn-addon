@@ -443,7 +443,7 @@ const ${rt}_equipmentTag = (name, c) => {
         };
         let index = 0;
         walk(ast, n => {
-            const label = generated && n.type === 'VariableDeclarator' && /^__i18n_+(equipment|collection)Labels$/.exec(n.id.name);
+            const label = generated && n.type === 'VariableDeclarator' && /^__i18n_+(equipment|collection|gang)Labels$/.exec(n.id.name);
             if (label) {
                 for (const row of n.init?.elements || []) {
                     const [field, , node] = row?.elements || [];
@@ -500,7 +500,7 @@ const ${rt}_equipmentTag = (name, c) => {
             return typeof to === 'string' && !/[§\r\n]|\\n/.test(to) &&
                 (to.match(/%[12]\$s/g) || []).sort().join('') === '%1$s%2$s' && !to.replace(/%[12]\$s/g, '').includes('%');
         }
-        if (id.startsWith('equipment.') && /§|\\n/.test(to)) return false;
+        if ((id.startsWith('equipment.') || id.startsWith('gang.')) && /§|\\n/.test(to)) return false;
         const codes = s => (s.match(/§.|\n|%\d+\$s/g) || []).join('');
         return typeof to === 'string' && !!to.trim() && !/\r/.test(to) && codes(to) === codes(from) &&
             !(id.startsWith('itemGive[') && to.includes('|'));
@@ -1796,6 +1796,90 @@ const ${rt}_equipmentTag = (name, c) => {
             names.filter(other => other.value.value === p.value.value).length === 1)
             .map(p => [p.value, propKey(p)]));
     }
+
+    // #203: labelFor also supplies a saved property. Match its entire author
+    // display at the three nameTag sinks, leaving the saved string and exported
+    // names alone. Never translate a partial suffix or a player-supplied name.
+    NS.btaGangTagSites = function (folder, infos) {
+        const file = folder + 'bta/bod.js', dictionary = folder + 'bta/i18n.js';
+        const refresh = folder + 'bod/sando/warfare.js', restore = folder + 'bta/skylife.js';
+        const ast = infos.get(file)?.ast, table = infos.get(dictionary)?.ast;
+        if (!ast || !table || !infos.get(refresh)?.ast || !infos.get(restore)?.ast) return;
+        const exported = name => ast.body.find(n => n.type === 'ExportNamedDeclaration' &&
+            n.declaration?.type === 'FunctionDeclaration' && n.declaration.id.name === name)?.declaration;
+        const label = exported('labelFor'), set = exported('setLabel');
+        if (!label || !set || !ast.body.some(n => n.type === 'ImportDeclaration' && n.source.value === './i18n.js' &&
+            n.specifiers.some(s => s.imported?.name === 'STRINGS' && s.local.name === 'STRINGS'))) return;
+        const values = (tree, name) => {
+            const obj = tree.body.flatMap(n => n.declarations || []).find(d => d.id.name === name)?.init;
+            return new Map((obj?.properties || []).filter(p => isStr(p.value)).map(p => [propKey(p),p.value.value]));
+        };
+        const names = btaGangNameNodes(ast), colors = values(ast,'GANG_COLOR');
+        if (names.size !== 3 || new Set(names.values()).size !== 3) return;
+        const fields = [], palette = [];
+        for (const [node,id] of names) {
+            const color = colors.get(id);
+            if (!/^§[0-9a-f]$/.test(color) || !node.value.trim()) return;
+            palette.push([id,color]);
+            fields.push([id,node.value,file]);
+        }
+        for (const lang of ['EN','ES']) {
+            const roles = values(table, lang);
+            for (const role of ['gang','gang_leader']) {
+                const value = roles.get('role.' + role);
+                if (!value?.trim()) return;
+                fields.push([lang + '.' + role,value,dictionary]);
+            }
+        }
+        if (new Set(fields.map(r => r[1])).size !== fields.length) return;
+        const indexed = (n,id) => n?.type === 'MemberExpression' && n.computed && n.object.name === id && n.property.name === 'g';
+        const plus = n => n?.type === 'BinaryExpression' && n.operator === '+';
+        const role = (n, id) => n?.type === 'CallExpression' && n.callee.name === 'L' && n.arguments[0]?.value === id;
+        let matched = false;
+        walk(label, n => {
+            if (n.type !== 'ReturnStatement') return;
+            const sum = n.argument;
+            if (!plus(sum) || !indexed(sum.right,'GANG_NAMES') || !plus(sum.left) || !indexed(sum.left.left,'GANG_COLOR')) return;
+            const c = sum.left.right, a = c.consequent, b = c.alternate;
+            if (c.type === 'ConditionalExpression' && plus(a) && plus(b) && a.right.value === ' · ' && b.right.value === ' · ' &&
+                plus(a.left) && a.left.left.value === '★ ' && role(a.left.right,'role.gang_leader') && role(b.left,'role.gang')) matched = true;
+        });
+        if (!matched) return;
+        const call = (n,fn,id) => n?.type === 'CallExpression' && n.callee.name === fn && n.arguments[0]?.name === id;
+        const stored = (n,id) => n?.type === 'CallExpression' && propName(n.callee) === 'setDynamicProperty' &&
+            n.callee.object.name === id && n.arguments[0]?.value === 'bta:label';
+        const savedLabel = a => {
+            for (let p = a.parent; p && p.type !== 'FunctionDeclaration'; p = p.parent) {
+                if (p.type !== 'BlockStatement') continue;
+                const d = p.body.flatMap(s => s.declarations || []).find(d => d.id.name === 'label');
+                if (d) return d.start < a.start && propName(d.init?.callee) === 'getDynamicProperty' &&
+                    d.init.arguments[0]?.value === 'bta:label';
+            }
+            return false;
+        };
+        const writes = new Map(), hook = 'gangLabels_' + NS.hash6(folder);
+        for (const path of [file,refresh,restore]) {
+            const hits = [];
+            let read = false;
+            walk(infos.get(path).ast, n => {
+                if (propName(n) !== 'nameTag') return;
+                const a = n.parent;
+                if (a.type !== 'AssignmentExpression' || a.left !== n || a.operator !== '=') { read = true; return; }
+                const id = n.object.name, value = a.right;
+                const block = a.parent.parent;
+                const siblings = block.type === 'BlockStatement' ? block.body.map(s => s.expression) : [];
+                if (path === file && a.start > set.start && a.end < set.end && call(value,'labelFor',id) &&
+                    siblings.some(s => stored(s,id) && call(s.arguments[1],'labelFor',id))) hits.push(value);
+                if (path === refresh && value.type === 'ConditionalExpression' && value.test.name === 'owned' &&
+                    call(value.alternate,'dp',id) && value.alternate.arguments[1]?.value === 'bta:label') hits.push(value);
+                if (path === restore && value.name === 'label' && savedLabel(a) &&
+                    siblings.some(s => stored(s,id) && s.arguments[1]?.name === 'label')) hits.push(value);
+            });
+            if (read || hits.length !== 1) return;
+            writes.set(path,{value:hits[0],hook,...(path === file ? {fields,palette} : {})});
+        }
+        return writes;
+    };
 
     // BTA6 fills these numbered strings in t() before the display API sees them.
     // Use the existing dictionary keys and restrict the captures to the observed values.
@@ -4272,6 +4356,17 @@ const ${rt}_equipmentTag = (name, c) => {
                 UNTRANSLATABLE_ASSIGN.has(propName(n.left)) && isStr(n.right) && looksLikeText(n.right.value)) {
                 ctx.report(file, `.${propName(n.left)} =`, n.right.value, '名称标签只能是纯文本，不支持翻译键');
             }
+            if (opts.gangTag && n.type === 'AssignmentExpression' && n.right === opts.gangTag.value) {
+                const v = n.right, fallback = s => opts.bakeOf ? `${RT}.B(${s})` : s;
+                const display = s => `${RT}_gangTag(${s})`;
+                if (v.type === 'ConditionalExpression') {
+                    // Only the saved-label arm belongs to this formatter.
+                    overrides.set(v, () => `${render(v.test)} ? ${fallback(render(v.consequent))} : ${display(render(v.alternate))}`);
+                } else overrides.set(v, () => display(renderOrig(v)));
+                if (opts.bakeOf || opts.gangTag.fields) usesRuntime = true;
+                if (opts.bakeOf) bakeSites++;
+                return;
+            }
             if (opts.collectionTag && n.type === 'AssignmentExpression' && opts.collectionTag.writes.has(n.right)) return;
             if (opts.equipmentTag && n === opts.equipmentTag.call.parent && !inDebug(n)) {
                 if (opts.equipmentTag.identity) {
@@ -5788,6 +5883,27 @@ const ${rt}_equipmentTag = (name, c) => {
         }
         if (brandAdapter) body = brandAdapter + body;
         if (bakedLore) body = bakedLoreHelper(RT) + body;
+        if (opts.gangTag && overrides.has(opts.gangTag.value)) {
+            const key = JSON.stringify(opts.gangTag.hook);
+            const shared = `globalThis[${JSON.stringify(opts.runtimeKey)}]`;
+            let helper = `const ${RT}_gangTag = s => ${shared}?.[${key}]?.get(s) ?? ${opts.bakeOf ? RT + '.B(s)' : 's'};\n`;
+            if (opts.gangTag.fields) helper += `const ${RT}_gangLabels = /* LFMC gang labels */ [];
+${RT}[${key}] = (() => {
+  const rows = new Map(${RT}_gangLabels.map(r => [r[0],r]));
+  const pick = r => r[2] !== r[1] ? r[2] : r[3] || r[1];
+  const labels = new Map();
+  for (const [id,color] of ${JSON.stringify(opts.gangTag.palette)}) {
+    const name = rows.get(id);
+    for (const lang of ["EN","ES"]) for (const role of ["gang","gang_leader"]) {
+      const title = rows.get(lang + "." + role), prefix = color + (role === "gang" ? "" : "★ ");
+      labels.set(prefix + title[1] + " · " + name[1], prefix + pick(title) + " · " + pick(name));
+    }
+  }
+  return labels;
+})();\n`;
+            if (prelude) body = helper + body;
+            else prelude = helper;
+        }
         if (opts.collectionTag?.fields.length) {
             if (prelude) body = collectionTagHelper(RT) + body;
             else prelude = collectionTagHelper(RT);
