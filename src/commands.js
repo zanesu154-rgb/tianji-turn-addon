@@ -10,9 +10,9 @@
     const NS = root.AddonI18n;
 
     /** 从 i 开始读取一个命令目标（选择器 / 引号名字 / 普通名字），返回结束位置 */
-    function readTarget(s, i) {
-        if (s[i] === '@') {
-            i++;
+    function readTarget(s, i, blockStates = false) {
+        if (s[i] === '@' || (blockStates && s[i] === '[')) {
+            if (s[i] === '@') i++;
             while (i < s.length && /[A-Za-z_]/.test(s[i])) i++;
             let j = i;
             while (j < s.length && /\s/.test(s[j])) j++;
@@ -81,6 +81,40 @@
             if (cmd[i] === '/') i++;
         }
         return -1;
+    }
+
+    // #229: "as" changes the sender only as an execute clause. Skip the
+    // arguments of other clauses, including names, objectives and selectors.
+    function executesAsEntity(prefix) {
+        let i = 0;
+        const next = () => {
+            const start = skipWs(prefix, i);
+            i = readTarget(prefix, start, true);
+            return prefix.slice(start, i).toLowerCase();
+        };
+        const skip = count => { for (let n = 0; n < count; n++) next(); };
+        while (i < prefix.length) {
+            const clause = next();
+            if (clause === 'execute' || clause === '/execute' || clause === 'run') continue;
+            if (clause === 'as') return !!next();
+            if (['at','in','align','anchored'].includes(clause)) next();
+            else if (clause === 'positioned') skip(next() === 'as' ? 1 : 2);
+            else if (clause === 'rotated') skip(2);
+            else if (clause === 'facing') skip(3);
+            else if (clause === 'if' || clause === 'unless') {
+                const condition = next();
+                if (condition === 'entity') next();
+                else if (condition === 'block') {
+                    skip(4);
+                    if (prefix[skipWs(prefix,i)] === '[') next();
+                } else if (condition === 'blocks') skip(10);
+                else if (condition === 'score') {
+                    skip(2);
+                    skip(next() === 'matches' ? 1 : 2);
+                } else return false;
+            } else return false;
+        }
+        return false;
     }
 
     function markForJson(text) {
@@ -200,7 +234,9 @@
             const target = isTell ? cmd.substring(tStart, tEnd) : '@a';
             const text = cmd.substring(skipWs(cmd, tEnd)).replace(/\s+$/, '');
             const mode = ctx.sayMode || 'keep';
-            const conv = mode !== 'keep' ? convertSay(text, target, mode, ctx, baseKey, meta, opts.sender, kw === 'me') : null;
+            const sender = kw === 'say' && mode === 'tellraw' && opts.sender && executesAsEntity(prefix)
+                ? undefined : opts.sender;
+            const conv = mode !== 'keep' ? convertSay(text, target, mode, ctx, baseKey, meta, sender, kw === 'me') : null;
             if (conv) return { cmd: prefix + conv, changed: true };
             if (NS.looksLikeText(text) || NS.isShownText(text)) ctx.report(file, `/${kw}`, text, `${kw} 命令不支持翻译键（可在选项中设置转换为 tellraw / titleraw）`);
             return { cmd, changed: false };
