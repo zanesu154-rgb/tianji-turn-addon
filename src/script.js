@@ -6747,6 +6747,119 @@ function __lfmcBtaCombatLine(text) {
             ['es', 'script.lang.str_682', 'El {0}% de cada apuesta va al Mega Jackpot. ¡3 coronas se lo llevan todo!'],
         ],
     };
+    // #316/#318: A previous bilingual export may have used a resource name
+    // instead of a script key. Reproduce that choice only for the original
+    // language and the corresponding ID, never from an arbitrary equal value.
+    NS.btaMenuHistory = (sando, casino, en, es, previous, authorNames) => {
+        if (!sando || !casino || !en || !es) return;
+        const property = (obj, field) => {
+            const found = obj?.properties?.filter(p => propKey(p) === field);
+            if (found?.length === 1) return found[0].value;
+        };
+        const literal = (obj, field) => {
+            const value = property(obj,field);
+            return isStr(value) ? value.value : null;
+        };
+        const decl = ast => ast.body.flatMap(n => (n.declaration || n).declarations || []);
+        const top = (ast,name) => decl(ast).find(d => d.id.name === name)?.init;
+        const a = top(casino,'en'), b = top(casino,'es'), items = property(top(sando,'STR'),'en');
+        const key = n => 'script.lang.str_' + n;
+        if (items?.type !== 'ObjectExpression' || !a || !b || literal(a,'stats') !== 'My stats' || literal(a,'rules') !== 'Rules' ||
+            ![94,95,560,561].some(n => previous.has(key(n)))) return;
+        // A different, already shifted export can have the same English file.
+        // Multiline bodies at both a standalone paytable label and a short
+        // guide prompt contradict this layout. Keep normal alignment there.
+        const multiline = (table,field,n) => {
+            const source = literal(table,field);
+            const hasBreak = s => /\\n|[\r\n]/.test(s);
+            return source && !hasBreak(source) && hasBreak(previous.get(key(n)) || '');
+        };
+        if ((multiline(a,'paytable',96) || multiline(b,'paytable',562)) &&
+            (multiline(a,'guide.games_body',447) || multiline(b,'guide.games_body',888))) return;
+        const rows = [
+            ['game.roulette','table_roulette',201,659],
+            ['game.fortune_wheel','fortune_wheel',207,660],
+            ['game.horse_race','horse_race',208,661],
+            ['game.lucky_wheel','lucky_wheel',209,662],
+            ['game.coin_flip','coin_flip',210,663],
+            ['game.lucky_dice','lucky_dice',211,664],
+            ['game.slot_classic','slot_classic',null,654],
+            ['game.slot_fruit','slot_fruit',null,656],
+            ['game.slot_jackpot','slot_jackpot',null,657],
+            ['game.slot_mob','slot_mob',null,658],
+            ['npc.exchange','npc_exchange',390,834],
+            ['press.title','money_press',411,855],
+        ];
+        const names = [], controls = [], itemNames = new Map(), itemControls = [];
+        for (const [field,id,english,spanish] of rows) {
+            const alias = (field === 'press.title' ? 'tile.' : 'entity.') + 'sando:' + id + '.name';
+            for (const [table,lang,n] of [[a,en,english],[b,es,spanish]]) {
+                if (!n) continue;
+                const value = literal(table,field);
+                if (!value || !authorNames.has(alias) || lang.get(alias) !== value || (en.has(key(n)) && en.get(key(n)) !== value)) return;
+                names.push({ k:key(n), alias, value });
+            }
+        }
+        // An individual missing translation is not proof of name reuse.
+        // Prove reuse on distinct IDs in both languages. A partly recovered
+        // history can then keep its restored script keys on subsequent runs.
+        const missing = k => !previous.has(k) && !en.has(k);
+        const evidence = new Map();
+        for (const { k, alias } of names) if (missing(k) && previous.get(alias)?.trim())
+            evidence.set(alias, (evidence.get(alias) || 0) + 1);
+        const legacy = [...evidence.values()].filter(n => n === 2).length >= 2;
+        const menu = new Map();
+        for (const { k, alias, value } of names) {
+            if (menu.has(value)) return;
+            const used = legacy && missing(k) && previous.get(alias)?.trim();
+            menu.set(value,used ? alias : null);
+            if (!used) controls.push([k,value]);
+        }
+        // These fields are adjacent to the aliases. Both author languages
+        // use a single key for each of the identical titles.
+        const bind = (table,field,n) => {
+            const value = literal(table,field);
+            if (!value || menu.has(value)) return;
+            menu.set(value,null);
+            controls.push([key(n),value]);
+        };
+        for (const [field,i,j] of [['stats',94,560],['rules',95,561],['game.slot_video',196,655]]) {
+            bind(a,field,i);
+            bind(b,field,j);
+        }
+        for (const [field,i] of [['game.slot_classic',195],['game.slot_fruit',197],
+                ['game.slot_jackpot',198],['game.slot_mob',199]]) bind(a,field,i);
+        for (const [field,i] of [['game.blackjack',200],['game.poker',202],['game.baccarat',203],
+                ['game.craps',204],['game.war',205],['game.bingo',206]]) {
+            if (literal(a,field) === literal(b,field)) bind(a,field,i);
+        }
+        // English "Red" also occurs in Spanish as an unrelated entity name.
+        if (['rl.t.red','color.red'].every(f => literal(a,f) === 'Red' && literal(b,f) === 'Rojo')) {
+            menu.set('Red',null);
+            controls.push([key(312),'Red']);
+        }
+        // This earlier table shares the same key series. Use only its own
+        // named item fields that match the author's English resource by ID.
+        const shared = {spas_12:78, revolver:79, thompson:92, glock:93};
+        for (const [id,n] of Object.entries(shared)) {
+            const alias = 'item.sando:' + id, value = literal(items,'w.'+id);
+            if (!value || !authorNames.has(alias) || en.get(alias) !== value) continue;
+            const used = legacy && missing(key(n)) && previous.get(alias)?.trim();
+            itemNames.set(value,used ? alias : null);
+            if (!used) itemControls.push([key(n),value]);
+        }
+        // Formatting in these translations differs from the source. The
+        // ordinary series alignment can otherwise put them in the name gaps.
+        for (const [table,field,n] of [[a,'quick.placed',119],[b,'quick.placed',582],
+                [a,'round_in',177],[b,'round_in',637],[items,'sando.msg.kill',41]]) {
+            const k = key(n), value = literal(table,field), old = previous.get(k);
+            if (!value || (en.has(k) && en.get(k) !== value)) continue;
+            const args = text => (text.match(/\{\d+\}|%\d+(?:\$s)?/g) || []).sort().join();
+            if (args(value) && (!old || args(value) === args(old))) (table === items ? itemControls : controls).push([k,value]);
+        }
+        return {menu, items:itemNames, controls, itemControls};
+    };
+
     // #199: only hand a mapper to the menu that consumed this balance. No
     // player cache, second economy read, or scan for numbers in player text.
     const btaBalanceConsumers = {
