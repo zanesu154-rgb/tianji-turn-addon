@@ -519,6 +519,7 @@
         const scriptInfos = new Map();
         let colonPrefix = false;
         const convertedScripts = new Set();
+        const playbackSites = new Map();
         let upgradedRuntimes = 0;
         for (const p of allFiles) {
             await breathe();
@@ -541,6 +542,15 @@
                 }
                 scriptInfos.set(p, NS.collectScriptInfo(txt));
                 const info = scriptInfos.get(p);
+                if (opt.injectRuntime && prevKeys.size) {
+                    const site = NS.playbackSite(info,txt);
+                    if (site) {
+                        if (!playbackSites.has(pk)) playbackSites.set(pk,new Map());
+                        const sites = playbackSites.get(pk);
+                        if (!sites.has(site.whole)) sites.set(site.whole,[]);
+                        sites.get(site.whole).push([p,site]);
+                    }
+                }
                 if (info.ast && txt.includes('itemGive')) info.hasItemGive = true;
                 if (info.ast && txt.includes('nameTag')) info.nameSites = NS.manualNameSites(info.ast);
                 if (info.ast && /\bsummon[ \t]/.test(txt) && txt.includes('minecraft:entity_spawned')) {
@@ -548,6 +558,44 @@
                 }
                 // 代码按冒号截取前半段（label.slice(0, label.indexOf(":"))、split(":")[0]）再显示
                 if (/\.indexOf\(\s*["'`]:["'`]\s*\)|\.split\(\s*["'`]:["'`]\s*\)\s*\[\s*0\s*\]/.test(txt)) colonPrefix = true;
+            }
+        }
+        // #337. Playback and the rhythm screen can share a deduplicated
+        // message even when the archive visits the two modules in reverse.
+        // Limit this choice to one paired pack and one unambiguous history.
+        for (const [bp, sites] of playbackSites) {
+            const resources = packs.filter(p => p.type === 'RP');
+            const paired = resources.filter(rp => bp.manifest.dependencies?.some?.(d => d.uuid && d.uuid === rp.manifest.header?.uuid) ||
+                rp.manifest.dependencies?.some?.(d => d.uuid && d.uuid === bp.manifest.header?.uuid));
+            const rp = paired.length === 1 ? paired[0] :
+                !paired.length && resources.length === 1 && packs.filter(p => p.type === 'BP').length === 1 ? resources[0] : null;
+            if (!rp) continue;
+            const tables = packLangs.get(rp.root);
+            for (const [whole, group] of sites) {
+                const bases = new Set(group.map(([p]) => 'script.' + fileBaseOf(p) + '.setactionbar'));
+                if ([...scriptInfos.keys()].some(p => !group.some(([file]) => file === p) &&
+                    bases.has('script.' + fileBaseOf(p) + '.setactionbar'))) continue;
+                const keys = [...prevKeys].filter(k => bases.has(k.replace(/_[1-9]\d*$/, '')));
+                if (keys.length !== 1) continue;
+                const key = keys[0], title = group[0][1].title;
+                if (authorKeys.has(key) || [...packLangs].some(([root, langs]) => root !== rp.root &&
+                    [...langs.values()].some(({map}) => map.has(key)))) continue;
+                const original = tables.get('en_US')?.map.get(key);
+                const exact = [toLangValue(whole),toLangValue(title)];
+                if (original != null && !exact.includes(original)) continue;
+                // Don't claim an arbitrary numbered neighbour from translated text.
+                if (!bases.has(key) && original == null) continue;
+                const translated = [...ctx.existingValues.get(key)].filter(v => !exact.includes(v));
+                const signatures = new Set(translated.map(v => (v.match(/%[1-9]\d*\$s/g) || []).sort().join('')));
+                if (signatures.size > 1 || translated.some(v => /%(?:s|d)|\{\d+\}/.test(v))) continue;
+                const [signature] = signatures;
+                if (translated.length && signature !== '%1$s' && signature !== '%1$s%2$s%3$s%4$s') continue;
+                // Follow the current option on fresh or untranslated rows.
+                // A translated template must keep its original argument list.
+                const split = translated.length ? signature === '%1$s' : ctx.splitNewlines;
+                for (const [file, site] of group) scriptInfos.get(file).playback = {
+                    ref:site.ref, key, split, value:split ? title : whole, old:split ? whole : title
+                };
             }
         }
         if (convertedScripts.size) {
