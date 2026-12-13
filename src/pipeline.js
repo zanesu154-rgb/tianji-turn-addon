@@ -112,6 +112,85 @@
         if (changed) pending.set(p, JSON.stringify(list, null, 2));
     }
 
+    // #211: subpack texts overlay the same paths in their own RP. Keep them
+    // out of the global history indices and use the final parent lang files.
+    async function fillSubpackTexts(fs, pending, pk, packOf, sourceLang, targets) {
+        const folders = pk.manifest.subpacks;
+        if (!Array.isArray(folders) || !folders.length) return;
+        const root = pk.root ? pk.root + '/' : '';
+        const paths = new Set(fs.list().filter(p => packOf(p) === pk));
+        const tables = async dir => {
+            const out = new Map();
+            for (const p of paths) {
+                if (!p.startsWith(dir)) continue;
+                const m = /^([a-z]{2,3}_[a-z]{2,4})\.lang$/i.exec(p.slice(dir.length));
+                if (!m) continue;
+                const raw = pending.get(p) ?? await fs.readText(p);
+                out.set(m[1], {raw, map:parseLang(raw)});
+            }
+            return out;
+        };
+        for (const p of pending.keys()) if (p.startsWith(root + 'texts/')) paths.add(p);
+        const parent = await tables(root + 'texts/');
+        const main = parent.get(sourceLang)?.map ?? parent.get('en_US')?.map;
+        const marker = MARK + ' subpack', section = new RegExp('^' + marker + '\\r?$','m');
+        const seen = new Set();
+        for (const item of folders) {
+            const name = item?.folder_name;
+            if (typeof name !== 'string' || !name.trim() || /[\\/:]|\x00|^\.{1,2}$/.test(name) || seen.has(name)) continue;
+            seen.add(name);
+            const base = root + 'subpacks/' + name, dir = base + '/texts/';
+            const local = await tables(dir);
+            if (!local.size) continue; // No language overlay in a texture-only subpack.
+            const index = dir + 'languages.json';
+            if (paths.has(index) && !Array.isArray(parseJsonLenient(await fs.readText(index)))) continue;
+            // Ignore rows generated on the last pass when selecting a source.
+            let own = new Map();
+            for (const lang of new Set([sourceLang,'en_US',...local.keys()])) {
+                const table = local.get(lang);
+                if (!table) continue;
+                const at = table.raw.search(section);
+                own = at < 0 ? table.map : parseLang(table.raw.slice(0,at));
+                if (own.size) break;
+            }
+            const written = new Set(paths.has(index) ? [] : local.keys());
+            for (const lang of new Set(targets)) {
+                if (!/^[a-z]{2,3}_[a-z]{2,4}$/i.test(lang)) continue;
+                const to = parent.get(lang)?.map;
+                const old = local.get(lang), additions = [], refresh = new Map();
+                const keys = new Set([...own.keys(), ...(to?.keys() || [])]);
+                for (const k of keys) {
+                    if (k === 'contentKey') continue;
+                    const v = own.get(k), translated = to?.get(k);
+                    // A subpack can force Spanish even in en_US. Prefer a
+                    // parent translation only for the same authored resource.
+                    // Parent-only keys (e.g. script labels) keep their locale.
+                    const fallback = v ?? main?.get(k);
+                    const shared = v == null || [...parent.values()].some(t => t.map.get(k) === v);
+                    const value = shared && translated?.trim() && translated !== main?.get(k) ? translated : fallback;
+                    if (value == null) continue;
+                    if (!old?.map.has(k)) additions.push(k + '=' + value);
+                    else if (old.map.get(k) === fallback && value !== fallback) refresh.set(k,value);
+                }
+                let raw = old?.raw ?? '';
+                // Refresh only untouched generated fallbacks. Leave authored
+                // lines, comments and subpack-specific translations untouched.
+                const at = raw.search(section);
+                if (refresh.size && at >= 0) {
+                    raw = raw.slice(0,at) + raw.slice(at).replace(/^([^#=\s]+)=([^\r\n]*)$/gm, (line,k,v) =>
+                        refresh.has(k) && old.map.get(k) === v ? k + '=' + refresh.get(k) : line);
+                }
+                if (additions.length) {
+                    if (raw && !raw.endsWith('\n')) raw += '\n';
+                    raw += marker + '\n' + additions.join('\n') + '\n';
+                }
+                if (raw !== (old?.raw ?? '')) pending.set(dir + lang + '.lang',raw);
+                if (old || additions.length) written.add(lang);
+            }
+            await writeLanguagesJson(fs, pending, base, written);
+        }
+    }
+
     // #193: resolve only the two header references against this pack's own
     // languages. Never use the RP's pack.name, or copy gameplay rows/contentKey.
     NS.fillManifestTexts = async function (fs, pending, root, header, opt, ctx) {
@@ -2704,6 +2783,7 @@
                 writeBankHistory(pk, written);
                 writeTaxiEntry(pk, written);
                 writePaytable(pk, written);
+                if (opt.fillMissing) await fillSubpackTexts(fs, pending, pk, packOf, sourceLang, opt.targetLangs);
             }
             if (written.length) await writeLanguagesJson(fs, pending, pk.root, written);
         }

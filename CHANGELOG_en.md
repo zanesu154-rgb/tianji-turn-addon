@@ -4,10 +4,11 @@ Grouped by date; each day shows the last version of that day (the current versio
 
 [简体中文](CHANGELOG.md)
 
-## 2026.12.13-175 (2026-12-13)
+## 2026.12.13-176 (2026-12-13)
 
 ### Fixed
 
+- Fill missing target languages and declarations in resource subpacks that contain language files. Keep local translations and include new parent keys in all three Galactic Horizons variants (#211).
 - Recognize paired decorative arrows in the Adrift tellraw credits while preserving the original symbols, colors and line breaks (#194).
 - Edit the two Caves & Kingdoms summon names in the manual translation sheet. Fixed Chinese output verifies the entity ID and original label while preserving colors, quotes and spawn arguments (#225).
 - Show the executing entity for command blocks using execute as with say in tellraw mode. Ordinary command blocks retain their own names (#229).
