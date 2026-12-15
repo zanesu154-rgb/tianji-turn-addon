@@ -4869,6 +4869,13 @@ function ${tag}Bar(lines, entries, sep) {
             // 也认按单词替换首字母的写法：.replace(/\w\S*/g, t => t.charAt(0).toUpperCase() + …)、.replace(/\b\w/g, …)
             const joined = /\.join\(\s*(?:" "|' ')\s*\)/.test(body) || /\.replace\(\s*\/\\[bw][^/]*\/g\s*,/.test(body);
             if (body.length > 600 || !underscore || !capital || !joined) return;
+            // 关闭注入仍要识别函数名，后面靠它提取固定列表中的显示文本。
+            const par = n.parent;
+            const nm = n.type === 'FunctionDeclaration' && n.id ? n.id.name
+                : par && par.type === 'VariableDeclarator' && par.id.type === 'Identifier' ? par.id.name
+                : par && (par.type === 'MethodDefinition' || par.type === 'Property') && par.key ? (par.key.name || par.key.value) : null;
+            if (nm) humanizerNames.add(nm);
+            if (!injectRuntime) return;
             const pn = n.params[0].name;
             const wrap = (e) => { const prev = overrides.get(e); overrides.set(e, () => ` ${RT}.H(${pn}, (${prev ? prev() : renderOrig(e)}))`); };
             if (n.body.type !== 'BlockStatement') wrap(n.body);
@@ -4880,11 +4887,6 @@ function ${tag}Bar(lines, entries, sep) {
             });
             humanizers++;
             usesRuntime = true;
-            const par = n.parent;
-            const nm = n.type === 'FunctionDeclaration' && n.id ? n.id.name
-                : par && par.type === 'VariableDeclarator' && par.id.type === 'Identifier' ? par.id.name
-                : par && (par.type === 'MethodDefinition' || par.type === 'Property') && par.key ? (par.key.name || par.key.value) : null;
-            if (nm) humanizerNames.add(nm);
         });
         // 包作者自己的 localizeText(player, text)：只认作者做过的几种语言 → 结果外面套 BL(player, …)
         if (opts.localizers && opts.localizers.size && injectRuntime) {
@@ -4905,7 +4907,7 @@ function ${tag}Bar(lines, entries, sep) {
             });
         }
         // 不写成函数、直接在表达式里拼的：item.typeId.replace(/^.*:/, "").replace(/_/g, " ") → 同样套上 H(item.typeId, …)
-        walk(ast, (n) => {
+        if (injectRuntime) walk(ast, (n) => {
             if (n.type !== 'CallExpression' || n.callee.type !== 'MemberExpression') return;
             const par = n.parent;
             if (par && par.type === 'MemberExpression' && par.object === n) return;   // 只看链条最外层
@@ -5062,7 +5064,7 @@ function ${tag}Bar(lines, entries, sep) {
             return `(${raw} == null ? ${normal} : ${text})`;
         }
 
-        /** 片段 → rawtext 元素代码数组；返回 null 表示没有可翻译文本且无动态部分 */
+        /** rawtext 元素代码。null 表示不处理，空数组表示只提取键，保留原表达式。 */
         function buildElements(parts, hint) {
             parts = absorbLiteralPercent(parts);
             const playback = hint === 'setactionbar' && info.playback && !ctx.referenced.has(info.playback.key) &&
@@ -5085,7 +5087,8 @@ function ${tag}Bar(lines, entries, sep) {
                     }
                     return;
                 }
-                if (dyn && isKeyTemplate(line)) { els.push(...line.map(p => ('lit' in p) ? JSON.stringify({ text: p.lit }) : `${RT}.T(${renderPart(p)})`)); usesRuntime = true; return; }
+                if (dyn && injectRuntime) usesRuntime = true;
+                if (dyn && isKeyTemplate(line)) { els.push(...line.map(p => ('lit' in p) ? JSON.stringify({ text: p.lit }) : `${RT}.T(${renderPart(p)})`)); return; }
                 if ((looksLikeText(lit, 'loose') || (dyn && wordy(lit))) && !(line.length === 1 && ctx.isKey(lit))) {
                     if (injectRuntime) line.forEach(p => { if (!('lit' in p)) registerIdDisplay(p); });
                     // 剥离首尾格式码
@@ -5108,7 +5111,6 @@ function ${tag}Bar(lines, entries, sep) {
                     if (args.length) { const lits = ['']; for (const p of cleaned) { if ('lit' in p) lits[lits.length - 1] += p.lit; else lits.push(''); } srcPats.push([key, lits]); }
                     if (lead) els.push(JSON.stringify({ text: lead }));
                     if (args.length) {
-                        usesRuntime = true;
                         els.push(`{"translate":${JSON.stringify(key)},"with":{"rawtext":[${args.map(messageSlot).join(',')}]}}`);
                     } else {
                         els.push(JSON.stringify({ translate: key }));
@@ -5119,7 +5121,7 @@ function ${tag}Bar(lines, entries, sep) {
                 } else {
                     for (const p of line) {
                         if ('lit' in p) els.push(JSON.stringify({ text: p.lit }));
-                        else { usesRuntime = true; els.push(`${RT}.T(${renderPart(p)})`); }
+                        else els.push(`${RT}.T(${renderPart(p)})`);
                     }
                 }
             });
@@ -5127,6 +5129,8 @@ function ${tag}Bar(lines, entries, sep) {
             if (!translated && !hasDynamic) return null;
             // 整段只有键引用、没有要翻译的文字：保持作者原来的写法（游戏按键翻译），不改成 rawtext
             if (!translated && hadRef) return null;
+            // 动态消息也按原顺序分配键，避免开关变化时后续静态消息换号。
+            if (hasDynamic && !injectRuntime) return [];
             if (refRuntime) usesRuntime = true;
             return els;
         }
@@ -5185,7 +5189,7 @@ function ${tag}Bar(lines, entries, sep) {
                     const els = buildElements(parts, hint);
                     if (els) {
                         markHandled(e);
-                        overrides.set(e, () => `{"rawtext":[${els.join(',')}]}`);
+                        if (els.length) overrides.set(e, () => `{"rawtext":[${els.join(',')}]}`);
                     }
                     return;
                 }
@@ -5279,19 +5283,25 @@ function ${tag}Bar(lines, entries, sep) {
                     markHandled(e);
                     // 整个 {"text":"<占位>"} 节点 → 运行时 TJ(expr)，动态值本身也能被翻译
                     const cmdOut = r.cmd.replace(/\{"text":"(?:(\d+)|(\d+))"\}/g, (all, a, b) => `${a || b}`);
-                    if (cmdOut !== r.cmd) usesRuntime = true;
+                    // 只有目标等原位插值时仍可改写。需要 TJ 或 J 时保留整个命令表达式。
+                    const dynamicJSON = cmdOut !== r.cmd || /\d+/.test(r.cmd);
+                    if (!injectRuntime) {
+                        // 用模板替换 + 时，对象从默认转换变成字符串转换，可能改变命令目标。
+                        if (dynamicJSON || (e.type === 'BinaryExpression' && exprs.length)) return;
+                        // 调整显示内容时，求值次数和顺序必须与作者模板一致。
+                        const kept = Array.from(cmdOut.matchAll(/(\d+)/g), m => +m[1]);
+                        if (kept.length !== exprs.length || kept.some((n,i) => n !== i)) return;
+                    } else if (dynamicJSON) usesRuntime = true;
                     overrides.set(e, () => {
                         const out = cmdOut.split(/(\d+|\d+|\d+)/).map(seg => {
                             let m;
                             if ((m = /^(\d+)$/.exec(seg))) return '${' + RT + '.TJ(' + renderPart(exprs[+m[1]]) + ')}';
                             if ((m = /^(\d+)$/.exec(seg))) return '${' + renderPart(exprs[+m[1]]) + '}';
-                            if ((m = /^(\d+)$/.exec(seg))) { usesRuntime = true; return '${' + RT + '.J(' + renderPart(exprs[+m[1]]) + ')}'; }
+                            if ((m = /^(\d+)$/.exec(seg))) return '${' + RT + '.J(' + renderPart(exprs[+m[1]]) + ')}';
                             return templateEscape(seg);
                         }).join('');
                         return '`' + out + '`';
                     });
-                    // J() 的使用在生成时才确定，这里提前标记
-                    if (/\d+/.test(r.cmd)) usesRuntime = true;
                 }
                 return;
             }
@@ -6484,7 +6494,7 @@ function ${tag}Bar(lines, entries, sep) {
                     if (!t || !/^[A-Z]/.test(t) || !looksLikeText(t, 'loose') || ctx.isKey(t) || exact.some(([x]) => x === t)) continue;
                     const vk = vanillaKeyOf(t);
                     exact.push([t, vk || ctx.alloc(keyBase('word'), t, meta('word'))]);
-                    if (vk) usesRuntime = true;
+                    if (injectRuntime && vk) usesRuntime = true;
                 }
             });
         }
