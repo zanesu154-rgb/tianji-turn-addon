@@ -6453,6 +6453,40 @@ function ${tag}Bar(lines, entries, sep) {
                 for (const x of arr.elements) if (!ctx.isKey(x.value)) forceText(x.value);
             }
         });
+        // Waypoint icons and access modes share one word series. Only
+        // these two dropdowns use the names as independent option labels.
+        let waypoint;
+        function waypointMenu(fn, entries, variable, icons) {
+            const cls = fn?.parent?.parent, owner = entries.object?.name;
+            if (!owner || !variable || cls?.type !== 'ClassBody' ||
+                fn.parent.key.name !== 'showChangeIconPanel' ||
+                !icons.properties.every(p => propKey(p) && isStr(p.value) &&
+                    (!p.value.value || p.value.value.startsWith('textures/')))) return;
+            const modes = cls.body.find(m => m.key?.name === 'showChangeAccessModePanel');
+            if (!modes) return;
+            const source = [...ctx.knownKeys].find(k => k.endsWith(':waypointSystem.ui.changeIcon.dropdown'));
+            if (!source || !ctx.knownKeys.has(source.replace('changeIcon.', 'changeAccessMode.'))) return;
+            let found = false, access;
+            function options(method, label, check) {
+                walk(method, n => {
+                    if (n.type !== 'CallExpression' || propName(n.callee) !== 'dropdown' ||
+                        n.arguments[0]?.arguments?.[1]?.value !== 'waypoint.ui.' + label + '.dropdown') return;
+                    const list = n.arguments[1];
+                    if (list?.type === 'CallExpression' && propName(list.callee) === 'map')
+                        check(list.callee.object, list.arguments[0], list);
+                });
+            }
+            options(fn, 'changeIcon', (ref, cb) => {
+                const first = cb?.params?.[0]?.elements?.[0];
+                if (ref.name === variable && first?.name && cb.body?.name === first.name) found = true;
+            });
+            options(modes, 'changeAccessMode', (ref, cb, list) => {
+                if (ref.object?.name === owner && propName(ref) === 'PRIVACY_MODES' &&
+                    propName(cb?.body?.callee) === 'identifierPrettier' &&
+                    cb.params[0]?.name && cb.body.arguments[0]?.name === cb.params[0].name) access = list;
+            });
+            if (found && access) return { file, access, labels:new Set(), icons:new Map() };
+        }
         // 对象的键名当选项显示：dropdown(…, Object.entries(C.ICON_TEXTURES).map(([s]) => s))，{ "Oak Sapling": "textures/…" }
         // 键名是英文名字：登记翻译（原版名字直接用游戏自带的键）
         {
@@ -6488,12 +6522,22 @@ function ${tag}Bar(lines, entries, sep) {
                 if (!used) return;
                 const obj = objOf(name);
                 if (!obj) return;
+                const panel = name === 'ICON_TEXTURES' && propName(n.callee) === 'entries' &&
+                    waypointMenu(fn, a, v, obj);
+                if (panel) waypoint = panel;
                 for (const pr of obj.properties) {
                     if (pr.type !== 'Property' || pr.computed) continue;
                     const t = pr.key.type === 'Identifier' ? pr.key.name : isStr(pr.key) ? pr.key.value : null;
                     if (!t || !/^[A-Z]/.test(t) || !looksLikeText(t, 'loose') || ctx.isKey(t) || exact.some(([x]) => x === t)) continue;
                     const vk = vanillaKeyOf(t);
-                    exact.push([t, vk || ctx.alloc(keyBase('word'), t, meta('word'))]);
+                    const binding = meta('word');
+                    if (panel && !vk) {
+                        panel.labels.add(t);
+                        binding.nameAlias = false;
+                    }
+                    const id = vk || ctx.alloc(keyBase('word'), t, binding);
+                    if (panel && !vk) panel.icons.set(t, id);
+                    exact.push([t, id]);
                     if (injectRuntime && vk) usesRuntime = true;
                 }
             });
@@ -6585,7 +6629,30 @@ function ${tag}Bar(lines, entries, sep) {
                 if (!viaHum) return;
                 const o = n.callee.object;
                 if (o.type === 'ArrayExpression') addIds(o.elements.filter(isStr).map(e => e.value));
-                else addIds(arrays.get(o.type === 'Identifier' ? o.name : propName(o)));
+                else {
+                    const ids = arrays.get(o.type === 'Identifier' ? o.name : propName(o));
+                    if (n !== waypoint?.access || !ids?.length) return addIds(ids);
+                    const base = keyBase('word');
+                    for (const id of ids) {
+                        const t = pretty(id);
+                        if (!/[A-Za-z]{2,}/.test(t) || ctx.isKey(t) || exact.some(([x]) => x === t)) continue;
+                        const k = ctx.alloc(base, t, { ...meta('word'), nameAlias:false });
+                        exact.push([t,k]);
+                        waypoint.labels.add(t);
+                        if (ctx.prevKeys.has(k)) continue;
+                        // An older export may have overwritten an icon's
+                        // English row with this mode while retaining the
+                        // original icon text in Chinese. Repair only English.
+                        for (const [icon, key] of waypoint.icons) {
+                            const langs = ctx.keyLangs.get(key), values = ctx.existingValues.get(key);
+                            if (!ctx.prevKeys.has(key) || langs?.size !== 2 || !langs.has('zh_CN') ||
+                                !langs.has('en_US') || !values?.has?.(icon) || !values.has(t)) continue;
+                            ctx.entries.set(key, { value:icon, file, kind:'script' });
+                            ctx.sourceOverride.set(key, { value:icon, olds:[t], oldLabels:new Map([['en_US',t]]) });
+                        }
+                    }
+                    if (ctx.seriesLog) (ctx.waypointLabels ||= new Map()).set(base, waypoint);
+                }
             });
         }
         // names.join("§7 or §f")：带文字的分隔符登记翻译，运行时据此拆分列表

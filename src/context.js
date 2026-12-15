@@ -267,6 +267,25 @@
         return new Map(seq.map(({j}) => [j, j ? base + '_' + j : base]));
     }
 
+    // The two controls must account for the whole series. A translated
+    // label carries no information about which hole it belongs in.
+    function waypointPlan(ctx, base, seq) {
+        const panel = ctx.waypointLabels?.get(base);
+        if (!panel || panel.labels.size !== seq.length || seq.some(r =>
+            r.file !== panel.file || !panel.labels.has(r.text))) return;
+        const owners = new Map(seq.map((r,i) => [NS.toLangValue(r.text),i]));
+        const old = ctx._seriesIdx.get(base);
+        if (owners.size !== seq.length || !old?.length) return;
+        for (const [i,k] of old) {
+            const row = seq[i], langs = ctx.keyLangs.get(k);
+            if (!row || !ctx.prevKeys.has(k) || ctx.authorKeys?.has(k) || ctx.referenced.has(k) ||
+                row.exact && row.exact !== k || langs?.size !== 1 || !langs.has('zh_CN')) return;
+            const values = existingList(ctx.existingValues.get(k));
+            if (values.length !== 1 || owners.has(values[0]) && owners.get(values[0]) !== i) return;
+        }
+        return new Map(seq.map(({j}) => [j, j ? base + '_' + j : base]));
+    }
+
     // #330. Inline request fields leave holes in the same series as the
     // visible labels. Reconstruct the original slots from the dry run only
     // for a single verified form module with a matching previous export.
@@ -349,7 +368,7 @@
         if (!ctx.seriesLog || !ctx._seriesIdx) return plan;
         for (const [file, prefix] of ctx.orePanels || []) planOreControls(ctx, file, prefix, plan);
         for (const [base, seq] of ctx.seriesLog) {
-            const anchored = enchantmentPlan(ctx,base,seq) || requestFormPlan(ctx,base,seq);
+            const anchored = waypointPlan(ctx,base,seq) || enchantmentPlan(ctx,base,seq) || requestFormPlan(ctx,base,seq);
             if (anchored) { plan.set(base,anchored); continue; }
             if (plan.has(base)) continue;
             const styles = new Set(seq.map(row => row.numbered).filter(Boolean));
