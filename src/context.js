@@ -218,7 +218,8 @@
     // features. Check the neighboring dynamic messages before trusting the
     // original positions, including any empty positions in this export.
     function enchantmentPlan(ctx, base, seq) {
-        const file = ctx.enchantmentSeries?.get(base);
+        const library = base === 'script.con-database.str' && ctx.enchantmentLibrary;
+        const file = library || ctx.enchantmentSeries?.get(base);
         if (!file || seq.some(r => r.file !== file)) return;
         const signature = s => (s.match(/%\d+\$[sd]/g) || []).sort().join(',');
         const source = seq.map(r => NS.toLangValue(r.text));
@@ -237,17 +238,32 @@
                 seriesFeat(values[0]).nl !== seriesFeat(source[i]).nl) return;
             if (signature(source[i])) anchored = true;
         }
-        // Lore literals have no dynamic slots. For them or if both dynamic
-        // notices are missing, check two other templates in the same file.
-        if (!anchored) {
+        // Only trust the serializer's slots with a verified companion bundle.
+        if (library) {
+            const bundle = ctx.seriesLog.get('script.main.str');
+            if (!bundle || !enchantmentPlan(ctx, 'script.main.str', bundle)) return;
+        } else if (!anchored) {
+            const prefix = base.slice(0, base.lastIndexOf('.') + 1);
+            let matched = 0;
             for (const hint of ['fmt','command']) {
-                const key = base.slice(0, base.lastIndexOf('.') + 1) + hint, group = ctx.seriesLog.get(key);
+                const key = prefix + hint, group = ctx.seriesLog.get(key);
+                if (!ctx.knownKeys.has(key)) continue;
                 if (group?.length !== 1 || group[0].file !== file || !ctx.prevKeys.has(key) ||
                     ctx.authorKeys?.has(key) || ctx.referenced.has(key) ||
                     !signature(group[0].text) || !existingList(ctx.existingValues.get(key))
                         .some(v => signature(v) === signature(group[0].text))) return;
+                matched++;
+            }
+            // A missing count or cooldown needs other verified templates.
+            if (matched < 2) {
+                const notices = prefix + 'sendmessage', group = ctx.seriesLog.get(notices);
+                if (base === notices || !group || ctx.enchantmentSeries.get(notices) !== file ||
+                    !enchantmentPlan(ctx, notices, group)) return;
+                const dynamic = ctx._seriesIdx.get(notices).filter(([i]) => signature(group[i].text));
+                if (dynamic.length + matched < 2) return;
             }
         }
+        if (base === 'script.main.str') ctx.verifiedBundle = true;
         return new Map(seq.map(({j}) => [j, j ? base + '_' + j : base]));
     }
 

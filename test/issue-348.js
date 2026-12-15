@@ -20,6 +20,7 @@ module.exports = async function preserveLore(NS, MemFS, check) {
         ' return 0;',
         '}',
         'const more=["Final entry"];',
+        'function handleEnchantmentTableInteraction(player,n){ player.sendMessage(`Ready in ${n} minutes`); }',
         'function collect(player,item,mobs,time){',
         ' if(!item.hasTag("ssmc_sc:sword_enchant_book"))return;',
         ' const label=`Remaining charges ${time}/3`;',
@@ -75,10 +76,43 @@ module.exports = async function preserveLore(NS, MemFS, check) {
         }
         check('#348 '+lang+'回填三轮不丢记录，缺行 '+(skip.join(',')||'无'),ok);
     }
+    for(const missing of [['fmt'],['command'],['fmt','command']]){
+        const gap=marked([3]).split('\n').filter(row=>!missing.some(s=>row.startsWith('script.demo.'+s+'='))).join('\n');
+        check('#348 相邻模板与脚本同时缺行 '+missing,correct(await convert(gap),[3]));
+    }
     const result=await convert(marked([],true),initial.en);
     check('#348 同译保留不同身份',correct(result,[],true));
     check('#348 附魔条件仍读原字符串和开关',names.every((name,i)=>result.test('§6'+name)===i+11&&
         result.test(name,false)===0)&&result.test('同名译文')===0&&result.test('物品译文')===0);
+    // Two scripts declare the same type labels. Repacking changes which
+    // script registers them first unless the previous owner is recovered.
+    async function repack(first,zh){
+        const shared='const SerializableKinds={};const labels=["Morning Glow","Gentle Wind"];';
+        const scripts=[['BP/scripts/main.js',shared+source],['BP/scripts/con-database.js',shared+'const extra=["Sunny Day"];']];
+        const fs=new MemFS([['BP/manifest.json',manifest('data').replace('demo.js','main.js')],
+            ['RP/manifest.json',manifest('resources')],...(first?scripts:scripts.reverse()),
+            ['RP/texts/en_US.lang','entity.ssmc_sc:cloud_bird.name=Cloud bird']]);
+        if(zh)fs.writeText('RP/texts/zh_CN.lang',zh);
+        await NS.runPipeline(fs,{targetLangs:['en_US','zh_CN']});
+        const lang=l=>fs.files.get('RP/texts/'+l+'.lang');
+        return {en:NS.parseLang(lang('en_US')),zh:lang('zh_CN')};
+    }
+    for(const first of [true,false]){
+        const before=await repack(first);
+        const labels=[...before.en].filter(([k])=>/^script\..+\.str/.test(k));
+        const marked=before.zh.split('\n').map(line=>{
+            const k=line.split('=')[0];
+            return labels.some(([id])=>id===k)?k+'=独立记录'+k:line;
+        }).join('\n');
+        const after=await repack(!first,marked),translated=NS.parseLang(after.zh);
+        check('#348 重打包后仍按原模块分配共用串 '+first,labels.length===9&&
+            labels.every(([k,v])=>after.en.get(k)===v&&translated.get(k)==='独立记录'+k));
+        const omit=labels.find(([,v])=>v===(first?'Sunny Day':'Morning Glow'))[0];
+        const gap=marked.split('\n').filter(line=>!line.startsWith(omit+'=')).join('\n');
+        const restored=await repack(!first,gap),values=NS.parseLang(restored.zh);
+        check('#348 共享模块中缺一条记录 '+first,labels.every(([k,v])=>
+            restored.en.get(k)===v&&values.get(k)===(k===omit?v:'独立记录'+k)));
+    }
     const swap=s=>s.replace(ids[2]+'=','old.a=').replace(ids[3]+'=',ids[2]+'=').replace('old.a=',ids[3]+'=');
     const shifted=await convert(swap(marked([])),swap(initial.en));
     check('#348 原文证实换号时跟随原文',shifted.lookup(names[0])===ids[3]&&shifted.lookup(names[1])===ids[2]&&
