@@ -4,6 +4,12 @@ Grouped by date; each day shows the last version of that day (the current versio
 
 [简体中文](CHANGELOG.md)
 
+## 2026.12.16-195 (2026-12-16)
+
+### Fixed
+
+- With runtime injection off, scripts with dynamic messages still translate independent static text and preserve dynamic arguments (#351).
+
 ## 2026.12.15-194 (2026-12-15)
 
 ### Fixed
