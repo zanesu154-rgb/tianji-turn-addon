@@ -320,6 +320,28 @@
         return new Map([...files].map((file, i) => [file, order[i]]));
     }
 
+    // #348. The standalone serializer also occurs inside the bundled
+    // script. The first script to register its type labels owns them.
+    function enchantmentOrder(scripts, ctx, authorKeys) {
+        const previous = ctx.prevKeys;
+        if (!previous.size || scripts.size !== 2) return;
+        const files = [...scripts.keys()];
+        const main = files.find(p => p.endsWith('/main.js'));
+        if (!main || !scripts.has(main.replace(/main\.js$/, 'con-database.js'))) return;
+        const declares = (p, name) => scripts.get(p).ast?.body.some(n =>
+            n.declarations?.some(d => d.id.name === name && d.init?.type === 'ObjectExpression'));
+        if (!declares(main, 'SOUL_MAPPING') || !files.every(p => declares(p, 'SerializableKinds'))) return;
+        const history = [...previous].filter(k => /^script\.(main|con-database)\.str(?:_\d+)?$/.test(k));
+        if (history.some(k => authorKeys.has(k)) || !history.some(k => k.startsWith('script.main.'))) return;
+        const library = files.find(p => p !== main);
+        if (!history.some(k => k.startsWith('script.con-database.'))) {
+            if (files[0] === library) ctx.tryBundleFirst = new Map([[main,library],[library,main]]);
+            return;
+        }
+        ctx.enchantmentLibrary = library;
+        return dialogueOrder(new Set(files), new Set(history), authorKeys);
+    }
+
     // #340. A form opening a second form can share its literal title.
     // Only the two verified playback consumers tell us which module owned
     // their common fallback. Try both panel orders without sorting the ZIP.
@@ -386,6 +408,19 @@
                             match.set('#nativeOrder',order);
                         }
                         if (match) dry._alignPlan = match;
+                    }
+                    // A missing library history alone does not prove ownership.
+                    // Retry only if the old bundle extends past this allocation.
+                    const order = dry?.ctx?.tryBundleFirst, base = 'script.main.str';
+                    const size = order && dry.ctx.seriesLog.get(base)?.length;
+                    if (size && dry.ctx.enchantmentSeries?.has(base) &&
+                        dry.ctx._seriesIdx.get(base).some(([i]) => i >= size)) {
+                        const trial = await runPipeline(new OverlayFS(fs),
+                            {...userOptions,_alignDry:true,_panelOrder:order}, () => {});
+                        if (trial.ctx.verifiedBundle) {
+                            dry._alignPlan = trial._alignPlan;
+                            dry._alignPlan.set('#nativeOrder',order);
+                        }
                     }
                     if (dry && dry._alignPlan && dry._alignPlan.size) {
                         let n = 0;
@@ -1310,7 +1345,8 @@
         const total = allFiles.length;
         const scriptOrder = opt._panelOrder || ctx.alignPlan?.get('#nativeOrder') ||
             (dialogueScripts.size && packs.filter(pk => pk.type === 'BP').length === 1
-                ? dialogueOrder(dialogueScripts, prevKeys, authorKeys) : undefined);
+                ? dialogueOrder(dialogueScripts, prevKeys, authorKeys) : undefined) ||
+            enchantmentOrder(scriptInfos, ctx, authorKeys);
         for (let i = 0; i < allFiles.length; i++) {
             await breathe();
             const p = scriptOrder?.get(allFiles[i]) || allFiles[i];
