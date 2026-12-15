@@ -5215,6 +5215,32 @@ function ${tag}Bar(lines, entries, sep) {
                 ? `${RT}.currentJob(${renderOrig(e)}, ${jobId})` : `${RT}.M(${renderOrig(e)})`);
         }
 
+        // #192. A whole tellraw node can be the message of a randomly
+        // selected effect. Require a local literal table and the matching
+        // addEffect call. An arbitrary object's message may be player text.
+        function effectMessage(template) {
+            if (template.type !== 'TemplateLiteral' || template.expressions.length !== 1 ||
+                template.quasis[0].value.cooked !== 'tellraw @s {"rawtext":[{"text":"' ||
+                template.quasis[1].value.cooked !== '"}]}') return;
+            const value = template.expressions[0], selected = value.object?.name;
+            const command = template.parent, stmt = command.parent, block = stmt.parent;
+            if (!selected || propName(value) !== 'message' || propName(command.callee) !== 'runCommand' ||
+                stmt.type !== 'ExpressionStatement' || block?.type !== 'BlockStatement') return;
+            const i = block.body.indexOf(stmt), effect = block.body[i-1]?.expression;
+            const member = (n, name) => n?.object?.name === selected && propName(n) === name;
+            if (propName(effect?.callee) !== 'addEffect' || !effect.callee.object.name ||
+                effect.callee.object.name !== command.callee.object.name ||
+                !member(effect.arguments[0], 'name') || !member(effect.arguments[1], 'duration')) return;
+            const declaration = (n) => n?.kind === 'const' && n.declarations.length === 1 && n.declarations[0];
+            const pick = declaration(block.body[i-2]), table = declaration(block.body[i-3]);
+            if (pick?.id?.name !== selected || !pick.init?.computed || !table?.id?.name ||
+                pick.init.object?.name !== table.id.name || table.init?.type !== 'ArrayExpression') return;
+            const rows = table.init.elements;
+            if (rows.length && rows.every(row => row?.type === 'ObjectExpression' &&
+                row.properties.every(p => propKey(p) && p.kind === 'init' && p.value.type === 'Literal') &&
+                row.properties.some(p => propKey(p) === 'message' && isStr(p.value)))) return value;
+        }
+
         /** 处理 runCommand 的参数 */
         function transformCommandExpr(e) {
             const site = summonNames.get(e);
@@ -5240,6 +5266,15 @@ function ${tag}Bar(lines, entries, sep) {
                 const exprs = [];
                 const cmd = parts.map(p => ('lit' in p) ? p.lit : `${exprs.push(p) - 1}`).join('');
                 const r = translateCommand(cmd, ctx, keyBase('command'), file);
+                if (!r.changed && injectRuntime) {
+                    const value = effectMessage(e);
+                    if (value) {
+                        markHandled(e);
+                        usesRuntime = true;
+                        overrides.set(value, () => `${RT}.J(${renderOrig(value)})`);
+                        overrides.set(e, () => `${RT}.C(${renderOrig(e)})`);
+                    }
+                }
                 if (r.changed) {
                     markHandled(e);
                     // 整个 {"text":"<占位>"} 节点 → 运行时 TJ(expr)，动态值本身也能被翻译

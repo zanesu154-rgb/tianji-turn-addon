@@ -4,10 +4,11 @@ Grouped by date; each day shows the last version of that day (the current versio
 
 [简体中文](CHANGELOG.md)
 
-## 2026.12.15-193 (2026-12-15)
+## 2026.12.15-194 (2026-12-15)
 
 ### Fixed
 
+- Lucky Dice in Soul Craft now display the translation for the selected effect while keeping the command target and cooldown notice intact (#192).
 - Soul Craft now keeps script translations for lore checks separate from matching item names and restores missing rows independently (#348).
 
 ## 2026.12.13-192 (2026-12-13)
