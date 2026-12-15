@@ -214,11 +214,11 @@
         }
     }
 
-    // #347. Translated-only enchantment notices have few distinguishing
+    // #347 / #348. Translated enchantment messages and lore have few distinguishing
     // features. Check the neighboring dynamic messages before trusting the
     // original positions, including any empty positions in this export.
     function enchantmentPlan(ctx, base, seq) {
-        const file = ctx.enchantmentNotices?.get(base);
+        const file = ctx.enchantmentSeries?.get(base);
         if (!file || seq.some(r => r.file !== file)) return;
         const signature = s => (s.match(/%\d+\$[sd]/g) || []).sort().join(',');
         const source = seq.map(r => NS.toLangValue(r.text));
@@ -237,11 +237,11 @@
                 seriesFeat(values[0]).nl !== seriesFeat(source[i]).nl) return;
             if (signature(source[i])) anchored = true;
         }
-        // Both dynamic rows can be missing. In that case corroborate the
-        // export with the count and cooldown templates in the same script.
+        // Lore literals have no dynamic slots. For them or if both dynamic
+        // notices are missing, check two other templates in the same file.
         if (!anchored) {
             for (const hint of ['fmt','command']) {
-                const key = base.replace(/sendmessage$/,hint), group = ctx.seriesLog.get(key);
+                const key = base.slice(0, base.lastIndexOf('.') + 1) + hint, group = ctx.seriesLog.get(key);
                 if (group?.length !== 1 || group[0].file !== file || !ctx.prevKeys.has(key) ||
                     ctx.authorKeys?.has(key) || ctx.referenced.has(key) ||
                     !signature(group[0].text) || !existingList(ctx.existingValues.get(key))

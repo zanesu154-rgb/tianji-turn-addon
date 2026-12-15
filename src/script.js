@@ -1901,6 +1901,27 @@ function ${tag}Bar(lines, entries, sep) {
         if (Object.keys(names).length) return { slots, names, book };
     }
 
+    // #348. A lore predicate compares the original text, even when the
+    // same words also appear in the translated name of an item.
+    function loreComparison(node) {
+        const call = node?.parent, test = call?.parent;
+        if (call?.callee?.name !== 'hasLore' || call.arguments.length !== 1 ||
+            test?.operator !== '&&' || test.left !== call || test.parent?.test !== test) return false;
+        const block = test.parent.parent;
+        if (block?.type !== 'BlockStatement') return false;
+        const constants = block.body.flatMap(n => n.kind === 'const' ? n.declarations : []);
+        const fn = constants.find(d => d.id.name === call.callee.name)?.init;
+        const some = fn?.body, includes = some?.arguments?.[0];
+        if (fn?.type !== 'ArrowFunctionExpression' || !fn.params[0]?.name ||
+            propName(some.callee) !== 'some' || !some.callee.object.name ||
+            includes?.type !== 'ArrowFunctionExpression' || !includes.params[0]?.name ||
+            propName(includes.body.callee) !== 'includes' ||
+            includes.body.callee.object.name !== includes.params[0].name ||
+            includes.body.arguments[0]?.name !== fn.params[0].name) return false;
+        const lore = constants.find(d => d.id.name === some.callee.object.name)?.init;
+        return propName((lore?.operator === '??' ? lore.left : lore)?.callee) === 'getLore';
+    }
+
     // #226: distinguish user-supplied name tags from engine component IDs.
     // Follow the bindings and consumers, not the names used by a minifier.
     function itemInputTables(ast, file, rows) {
@@ -5012,9 +5033,9 @@ function ${tag}Bar(lines, entries, sep) {
             usesRuntime = true;
         }
 
-        const harvest = (injectRuntime || ctx.seriesLog) && source.includes('SOUL_MAPPING') && harvestSlots(ast, ctx);
+        const harvest = source.includes('SOUL_MAPPING') && harvestSlots(ast, ctx);
         if (ctx.seriesLog && harvest?.book && ast.body.some(n => n.id?.name === 'handleEnchantmentTableInteraction')) {
-            (ctx.enchantmentNotices ||= new Map()).set(keyBase('sendmessage'), file);
+            (ctx.enchantmentSeries ||= new Map()).set(keyBase('sendmessage'), file);
         }
         function messageSlot(part) {
             const value = renderPart(part), normal = `${RT}.T(${value})`;
@@ -5812,7 +5833,12 @@ function ${tag}Bar(lines, entries, sep) {
                 const role = !ctx.dedupe.has('script\u0000' + t) && btaRoleNodes.get(sourceNode);
                 const ownName = !ctx.dedupe.has('script\u0000' + t) && (factionNodes.has(sourceNode) || gangNodes.has(sourceNode));
                 const slotStyle = numbered || singleSlotNodes.get(sourceNode);
-                const k = ctx.alloc(keyBase('str'), t, slotStyle ? { ...meta('str'), numbered: slotStyle } : meta('str'));
+                const binding = slotStyle ? { ...meta('str'), numbered: slotStyle } : meta('str');
+                if (harvest?.book && loreComparison(sourceNode)) {
+                    binding.nameAlias = false;
+                    if (ctx.seriesLog) (ctx.enchantmentSeries ||= new Map()).set(keyBase('str'), file);
+                }
+                const k = ctx.alloc(keyBase('str'), t, binding);
                 // Keep the literal's own registration and allocation order. A
                 // CustomForm title or a display-only dropdown label accepts
                 // UIRawMessage directly. Never borrow a key from a fragment.
