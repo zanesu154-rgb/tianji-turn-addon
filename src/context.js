@@ -275,6 +275,7 @@
         if (!file || !old?.length || seq.some(row => row.file !== file) ||
             !seq.some(row => row.waypoint === 'icon') || !seq.some(row => row.waypoint === 'access')) return;
         const source = seq.map(row => NS.toLangValue(row.text)), owners = new Set(source);
+        const unresolved = [];
         for (const [i,key] of old) {
             const row = seq[i], text = source[i];
             if (!row || !ctx.prevKeys.has(key) || ctx.authorKeys?.has(key) || ctx.referenced.has(key) ||
@@ -282,9 +283,22 @@
             const values = existingList(ctx.existingValues.get(key));
             if (!values.length || values.some(value => owners.has(value) && value !== text)) return;
             if (ctx.oreSources?.some(lang => lang.has(key) && lang.get(key) !== text)) return;
-            // A neighboring non-option can corroborate the layout, but an
-            // unrelated translated-only neighbor is not an identity check.
-            if (!row.waypoint && !values.includes(text)) return;
+            if (!row.waypoint && !values.includes(text)) unresolved.push(i);
+        }
+        if (unresolved.length) {
+            // Same-original import: use the neighboring form caption as an
+            // independent witness, rather than scoring a translated word's length.
+            const headings = ctx.seriesLog.get(base.slice(0,-4) + 'dropdown');
+            const head = headings?.length === 1 && headings[0];
+            const anchored = head?.file === file && head.exact && ctx.prevKeys.has(head.exact) &&
+                !ctx.authorKeys?.has(head.exact) &&
+                existingList(ctx.existingValues.get(head.exact)).includes(NS.toLangValue(head.text));
+            if (!anchored || unresolved.length !== 1 || unresolved[0] >= seq.findIndex(row => row.waypoint) ||
+                old.at(-1)[0] !== seq.length - 1) {
+                // Keep translations at their keys when ownership is ambiguous;
+                // an empty plan explicitly disables fuzzy borrowing in this series.
+                return new Map();
+            }
         }
         return new Map(seq.map(({j}) => [j, j ? base + '_' + j : base]));
     }
@@ -371,7 +385,13 @@
         if (!ctx.seriesLog || !ctx._seriesIdx) return plan;
         for (const [file, prefix] of ctx.orePanels || []) planOreControls(ctx, file, prefix, plan);
         for (const [base, seq] of ctx.seriesLog) {
-            const anchored = waypointPlan(ctx,base,seq) || enchantmentPlan(ctx,base,seq) || requestFormPlan(ctx,base,seq);
+            const waypoint = waypointPlan(ctx,base,seq);
+            if (waypoint && !waypoint.size) {
+                if (!plan.has('#waypointKeep')) plan.set('#waypointKeep',new Map());
+                const keep = plan.get('#waypointKeep');
+                for (const [,key] of ctx._seriesIdx.get(base)) keep.set(key,seq[0].file);
+            }
+            const anchored = waypoint || enchantmentPlan(ctx,base,seq) || requestFormPlan(ctx,base,seq);
             if (anchored) { plan.set(base,anchored); continue; }
             if (plan.has(base)) continue;
             const styles = new Set(seq.map(row => row.numbered).filter(Boolean));

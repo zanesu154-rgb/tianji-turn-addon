@@ -2196,7 +2196,10 @@
         // 只看本工具生成的键（上次写在标记行之后的，或 script. 开头的）；改写后的文件里都找不到这个键名才删
         {
             const cand = new Set();
+            const waypointKeep = ctx.alignPlan?.get('#waypointKeep');
+            if (waypointKeep?.size) ctx.warn('传送点旧键归属不明确，保留旧译文但不借用这些键。请用原脚本和原文语言文件一起回填。');
             for (const langs of packLangs.values()) for (const e of langs.values()) for (const k of e.map.keys()) {
+                if (waypointKeep?.has(k)) continue;
                 if (!(prevKeys.has(k) || /^script\./.test(k)) || authorKeys.has(k)) continue;
                 if (ctx.entries.has(k) || ctx.claimed.has(k) || ctx.referenced.has(k)) continue;
                 if (/^(item|tile|entity|action|pack|potion|enchantment|effect|biome|container|commands|death|chat|gui|options|menu|key|block|accessibility|tooltip|record|structure_block|hbui|xbox|selectWorld|createWorld)\./.test(k)) continue;

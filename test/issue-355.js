@@ -119,6 +119,17 @@ module.exports = async function issue355(NS, MemFS, check) {
     check('同脚本前一组选项不抢缺行位置',nextIds[0]!==ids[0]&&labels.every((v,i)=>
         nextAgain.ids[i]===nextIds[i]&&nextAgain.e.get(nextIds[i])===v&&
         nextAgain.z.get(nextIds[i])===([1,5].includes(i)?v:'窗口'+i)));
+    const neighborKey=[...nextFirst.e].find(([key,value])=>key.startsWith('script.imports.')&&value==='Frost Gate')?.[0];
+    const translatedNeighbor=nextMarked.replace(neighborKey+'=Frost Gate',neighborKey+'=守望之门');
+    const anchoredNeighbor=await convert(translatedNeighbor,null,neighbor);
+    check('同一原脚本的相邻下拉选项已翻译时不挪用其他选项',anchoredNeighbor.z.get(neighborKey)==='守望之门'&&labels.every((v,i)=>
+        anchoredNeighbor.ids[i]===nextIds[i]&&anchoredNeighbor.e.get(nextIds[i])===v&&
+        anchoredNeighbor.z.get(nextIds[i])===([1,5].includes(i)?v:'窗口'+i)));
+    const changedCaption=await convert(translatedNeighbor,null,neighbor.replace('Pick a banner.','Choose a flag.'));
+    check('相邻下拉来源无锚点时保留旧译而不将旧译挪用',changedCaption.z.get(neighborKey)==='守望之门'&&
+        nextIds.every((id,i)=>[1,5].includes(i)||changedCaption.z.get(id)==='窗口'+i)&&
+        changedCaption.ids.every((id,i)=>changedCaption.e.get(id)===labels[i]&&
+            !nextIds.some((old,j)=>old===id&&![1,5].includes(j))));
     const unrelated=await convert(marked([],false),first.en,script.replaceAll('ICON_TEXTURES','DECORATIONS'));
     check('普通选项表仍可复用实体名称',unrelated.ids[1]===entity);
 };
