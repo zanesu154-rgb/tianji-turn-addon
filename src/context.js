@@ -267,6 +267,28 @@
         return new Map(seq.map(({j}) => [j, j ? base + '_' + j : base]));
     }
 
+    // #355: the two verified waypoint controls replay their original word
+    // slots together. A deleted translation is a hole, not a shorter menu.
+    function waypointPlan(ctx, base, seq) {
+        const file = ctx.waypointWordFiles?.get(base);
+        const old = ctx._seriesIdx.get(base);
+        if (!file || !old?.length || seq.some(row => row.file !== file) ||
+            !seq.some(row => row.waypoint === 'icon') || !seq.some(row => row.waypoint === 'access')) return;
+        const source = seq.map(row => NS.toLangValue(row.text)), owners = new Set(source);
+        for (const [i,key] of old) {
+            const row = seq[i], text = source[i];
+            if (!row || !ctx.prevKeys.has(key) || ctx.authorKeys?.has(key) || ctx.referenced.has(key) ||
+                row.exact && row.exact !== key) return;
+            const values = existingList(ctx.existingValues.get(key));
+            if (!values.length || values.some(value => owners.has(value) && value !== text)) return;
+            if (ctx.oreSources?.some(lang => lang.has(key) && lang.get(key) !== text)) return;
+            // A neighboring non-option can corroborate the layout, but an
+            // unrelated translated-only neighbor is not an identity check.
+            if (!row.waypoint && !values.includes(text)) return;
+        }
+        return new Map(seq.map(({j}) => [j, j ? base + '_' + j : base]));
+    }
+
     // #330. Inline request fields leave holes in the same series as the
     // visible labels. Reconstruct the original slots from the dry run only
     // for a single verified form module with a matching previous export.
@@ -349,7 +371,7 @@
         if (!ctx.seriesLog || !ctx._seriesIdx) return plan;
         for (const [file, prefix] of ctx.orePanels || []) planOreControls(ctx, file, prefix, plan);
         for (const [base, seq] of ctx.seriesLog) {
-            const anchored = enchantmentPlan(ctx,base,seq) || requestFormPlan(ctx,base,seq);
+            const anchored = waypointPlan(ctx,base,seq) || enchantmentPlan(ctx,base,seq) || requestFormPlan(ctx,base,seq);
             if (anchored) { plan.set(base,anchored); continue; }
             if (plan.has(base)) continue;
             const styles = new Set(seq.map(row => row.numbered).filter(Boolean));
@@ -611,7 +633,7 @@
             return splitAs(key);
         }
 
-        _alloc(baseKey, text, { file = '', kind = '', scope = null, numbered = false, itemPrefix = '', playback = null, nameAlias = true } = {}) {
+        _alloc(baseKey, text, { file = '', kind = '', scope = null, numbered = false, itemPrefix = '', playback = null, nameAlias = true, waypoint = null } = {}) {
             text = dedentCode(text);
             const base = sanitizeKey(baseKey);
             if (scope) {
@@ -787,7 +809,8 @@
                 const owner = (base === 'script.i18n.str' || base === 'script.lang.str') && reserved &&
                     [...reserved].find(([key, binding]) =>
                         key.startsWith(base + '_') && binding.file === file && binding.source === text);
-                const free = (k) => !reserved?.has(k) && !this.claimed.has(k) && !this.entries.has(k) && !this.referenced.has(k);
+                const free = (k) => !reserved?.has(k) && !this.claimed.has(k) && !this.entries.has(k) && !this.referenced.has(k) &&
+                    (!waypoint || !this.authorKeys?.has(k));
                 const pos = this._seriesPos.get(base);
                 let hit = owner ? owner[0] : null, hitI = owner ? -1 : Infinity;
                 const exact = this._valIdx.get(text) ||
@@ -801,14 +824,16 @@
                 if (!this._seriesState) this._seriesState = new Map();
                 if (!this._seriesState.has(base)) this._seriesState.set(base, { ord: 0, off: 0 });
                 const st = this._seriesState.get(base), j = st.ord++;
-                if (this.seriesLog) { if (!this.seriesLog.has(base)) this.seriesLog.set(base, []); this.seriesLog.get(base).push({ j, text, file, numbered, exact: hit || null }); }
+                if (this.seriesLog) { if (!this.seriesLog.has(base)) this.seriesLog.set(base, []); this.seriesLog.get(base).push({ j, text, file, numbered, exact: hit || null, waypoint }); }
                 const planned = this.alignPlan && this.alignPlan.get(base);
                 if (!hit && planned) {
                     // 预演后整体对齐得到的认领方案（见 alignSeries）
                     const k = planned.get(j);
                     if (k && free(k)) {
+                        // A verified history plan can also reserve a missing slot.
+                        this.used.add(k);
                         this.claimed.add(k);
-                        this.reusedPrev++;
+                        if (this.prevKeys.has(k)) this.reusedPrev++;
                         this.entries.set(k, { value: text, file, kind });
                         if (scope) this.dedupe.set(scope + '\u0000' + text, k);
                         return k;
@@ -869,9 +894,9 @@
             // 附加包里已有这个键且值相同 → 直接复用
             const ev = this.existingValues.get(base);
             const evList = ev instanceof Set ? [...ev] : (ev != null ? [ev] : []);
-            if (evList.includes(text) || numbered && evList.includes(numberedValue(text, numbered))) {
+            if (!waypoint && (evList.includes(text) || numbered && evList.includes(numberedValue(text, numbered)))) {
                 key = base;
-            } else if (evList.length && evList.every(v => NS.hasCJK(v) !== NS.hasCJK(text)) && !this.entries.has(base) && !this.referenced.has(base)
+            } else if (!waypoint && evList.length && evList.every(v => NS.hasCJK(v) !== NS.hasCJK(text)) && !this.entries.has(base) && !this.referenced.has(base)
                 && evList.some(v => seriesCompat(seriesFeat(numbered ? numberedValue(text, numbered) : text), seriesFeat(numbered ? numberedValue(v, numbered) : v), true))) {
                 // 已有键的值是另一种文字（如 en_US 的 "Altar" 对应 "祭坛"）→ 视为同一条的译文，复用键，
                 // 原文只会补进缺少该键的语言文件

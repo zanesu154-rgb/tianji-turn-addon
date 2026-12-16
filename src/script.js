@@ -6453,6 +6453,60 @@ function ${tag}Bar(lines, entries, sep) {
                 for (const x of arr.elements) if (!ctx.isKey(x.value)) forceText(x.value);
             }
         });
+        // #355. Match the two native waypoint controls, then reserve labels
+        // for those option lists only (not for the paths or gameplay IDs).
+        let waypoint;
+        function waypointMenu(fn, owner, variable, icons) {
+            const cls = fn?.parent?.parent;
+            if (owner?.type !== 'Identifier' || !variable || cls?.type !== 'ClassBody' ||
+                (fn.parent.key?.name || fn.parent.key?.value) !== 'showChangeIconPanel' || !icons.properties.length) return;
+            const names = icons.properties.map(propKey);
+            if (new Set(names).size !== names.length || icons.properties.some((p,i) =>
+                !names[i] || /^\d+$/.test(names[i]) || !isStr(p.value) ||
+                p.value.value && !p.value.value.startsWith('textures/'))) return;
+            const access = cls.body.find(m => !m.computed && (m.key?.name || m.key?.value) === 'showChangeAccessModePanel');
+            if (!access) return;
+            const title = [...ctx.knownKeys].find(k => k.endsWith(':waypointSystem.ui.changeIcon.dropdown'));
+            if (!title || !ctx.knownKeys.has(title.replace('changeIcon.', 'changeAccessMode.'))) return;
+            const options = (method, label, isList) => {
+                let result, count = 0;
+                walk(method, n => {
+                    if (n.type !== 'CallExpression' || propName(n.callee) !== 'dropdown' ||
+                        !rootIsForm(n.callee.object) || inDebug(n) ||
+                        n.arguments[0]?.arguments?.[1]?.value !== label) return;
+                    const list = n.arguments[1];
+                    if (list?.type === 'CallExpression' && propName(list.callee) === 'map' &&
+                        isList(list.callee.object,list.arguments[0])) { result = list; count++; }
+                });
+                return count === 1 ? result : null;
+            };
+            const icon = options(fn, 'waypoint.ui.changeIcon.dropdown', (ref, callback) => {
+                const first = callback?.params?.[0]?.elements?.[0];
+                return ref.type === 'Identifier' && ref.name === variable &&
+                    first?.type === 'Identifier' && callback.body.type === 'Identifier' && callback.body.name === first.name;
+            });
+            const modes = options(access, 'waypoint.ui.changeAccessMode.dropdown', (ref, callback) => {
+                const call = callback?.body, arg = callback?.params?.[0];
+                return ref.type === 'MemberExpression' && ref.object.type === 'Identifier' && ref.object.name === owner.name &&
+                    propName(ref) === 'PRIVACY_MODES' && call?.type === 'CallExpression' &&
+                    propName(call.callee) === 'identifierPrettier' && arg?.type === 'Identifier' &&
+                    call.arguments[0]?.type === 'Identifier' && call.arguments[0].name === arg.name;
+            });
+            if (icon && modes) return { icon, modes, icons:[] };
+        }
+        const addWaypointWord = (text, role, vanilla) => {
+            const key = vanilla || ctx.alloc(keyBase('word'), text, { ...meta('word'), scope:null, nameAlias:false, waypoint:role });
+            if (!exact.some(([source]) => source === text)) exact.push([text,key]);
+            return key;
+        };
+        const installWaypointOptions = (list, rows) => {
+            if (!injectRuntime || !overrides.has(list)) return;
+            usesRuntime = true;
+            // Match the original value at its option index. Neither another
+            // module's registration nor an ID humanizer can change this key.
+            overrides.set(list, () => `((values, rows) => Array.isArray(values) ? values.map((value, i) => rows[i] && rows[i][0] === value && rows[i][1] ?
+                { translate: rows[i][1] } : ${RT}.M(value)) : values)(${renderOrig(list)}, ${JSON.stringify(rows)})`);
+        };
         // 对象的键名当选项显示：dropdown(…, Object.entries(C.ICON_TEXTURES).map(([s]) => s))，{ "Oak Sapling": "textures/…" }
         // 键名是英文名字：登记翻译（原版名字直接用游戏自带的键）
         {
@@ -6488,12 +6542,19 @@ function ${tag}Bar(lines, entries, sep) {
                 if (!used) return;
                 const obj = objOf(name);
                 if (!obj) return;
+                const panel = name === 'ICON_TEXTURES' && propName(n.callee) === 'entries' &&
+                    waypointMenu(fn, a.object, v, obj);
+                if (panel) waypoint = panel;
                 for (const pr of obj.properties) {
                     if (pr.type !== 'Property' || pr.computed) continue;
                     const t = pr.key.type === 'Identifier' ? pr.key.name : isStr(pr.key) ? pr.key.value : null;
-                    if (!t || !/^[A-Z]/.test(t) || !looksLikeText(t, 'loose') || ctx.isKey(t) || exact.some(([x]) => x === t)) continue;
+                    if (!t || !/^[A-Z]/.test(t) || !looksLikeText(t, 'loose') || ctx.isKey(t)) {
+                        panel?.icons.push(null);
+                        continue;
+                    }
                     const vk = vanillaKeyOf(t);
-                    exact.push([t, vk || ctx.alloc(keyBase('word'), t, meta('word'))]);
+                    if (panel) panel.icons.push([t,addWaypointWord(t,'icon',vk)]);
+                    else if (!exact.some(([x]) => x === t)) exact.push([t, vk || ctx.alloc(keyBase('word'), t, meta('word'))]);
                     if (injectRuntime && vk) usesRuntime = true;
                 }
             });
@@ -6585,7 +6646,30 @@ function ${tag}Bar(lines, entries, sep) {
                 if (!viaHum) return;
                 const o = n.callee.object;
                 if (o.type === 'ArrayExpression') addIds(o.elements.filter(isStr).map(e => e.value));
-                else addIds(arrays.get(o.type === 'Identifier' ? o.name : propName(o)));
+                else {
+                    const ids = arrays.get(o.type === 'Identifier' ? o.name : propName(o));
+                    if (n !== waypoint?.modes || !ids?.length) return addIds(ids);
+                    const rows = ids.map(id => {
+                        const t = pretty(id);
+                        if (!/[A-Za-z]{2,}/.test(t) || ctx.isKey(t)) return null;
+                        const key = addWaypointWord(t,'access');
+                        if (!ctx.prevKeys.has(key)) for (const icon of waypoint.icons) {
+                            if (!icon) continue;
+                            const [source, old] = icon, langs = ctx.keyLangs.get(old), values = ctx.existingValues.get(old);
+                            if (!ctx.prevKeys.has(old) || ctx.authorKeys?.has(old) || ctx.referenced.has(old) ||
+                                langs?.size !== 2 || !langs.has('zh_CN') || !langs.has('en_US') ||
+                                !values?.has?.(source) || !values.has(t)) continue;
+                            // A prior export put the missing mode in the icon's English slot.
+                            // Only restore verified original text, never invent a missing translation.
+                            ctx.entries.set(old,{ value:source,file,kind:'script' });
+                            ctx.sourceOverride.set(old,{ value:source,olds:[t],oldLabels:new Map([['en_US',t]]) });
+                        }
+                        return [t,key];
+                    });
+                    if (ctx.seriesLog) (ctx.waypointWordFiles ||= new Map()).set(keyBase('word'),file);
+                    installWaypointOptions(waypoint.icon,waypoint.icons);
+                    installWaypointOptions(n,rows);
+                }
             });
         }
         // names.join("§7 or §f")：带文字的分隔符登记翻译，运行时据此拆分列表
