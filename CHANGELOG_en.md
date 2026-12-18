@@ -4,10 +4,11 @@ Grouped by date; each day shows the last version of that day (the current versio
 
 [简体中文](CHANGELOG.md)
 
-## 2026.12.19-209 (2026-12-19)
+## 2026.12.19-210 (2026-12-19)
 
 ### Fixed
 
+- BTA6 civilian dialogue and horn messages now translate lines separately while preserving the ✚ before the veterinarian name and keeping unknown names intact (#199).
 - BTA6 now translates six more default locations in maps, waypoints and escort tasks, and shows translated place names in GPS confirmations. Custom names and coordinates are preserved (#201).
 - The converter now fills missing names for hidden items visible in storage interfaces in Stonefactory and Adrift and in crafting and drops in Productive Bees (#187).
 - Build Your Vehicle now uses the selected fixed translations for the 3D labels in three pairing tutorial steps (#171).
