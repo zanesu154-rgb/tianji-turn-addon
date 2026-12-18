@@ -590,6 +590,24 @@
             }
         }
 
+        // #219: the biome name comes from an actionbar message. As for the toast
+        // above, the space outside the inline key must survive the concatenation.
+        const panel = data.biome_text;
+        if (ns === 'hud' && fileName === 'hud_screen.json' && panel?.type === 'image' && Array.isArray(panel.controls)) {
+            for (const control of panel.controls) {
+                const label = control?.biome;
+                if (label?.type !== 'label' || typeof label.text !== 'string' || typeof label.$biome !== 'string' ||
+                    !label.$biome.includes('$action_text') || !label.$biome.includes("- 'biome:'")) continue;
+                const match = /^\('([\p{L}]+:)( +' \+ \$biome\))$/u.exec(label.text);
+                if (!match || !okText(match[1])) continue;
+                const key = ctx.alloc('ui.' + fileBase + '.biome_heading', match[1], { file, kind: 'ui', scope: 'ui:biome-heading', nameAlias: false });
+                label.text = "('%" + key + match[2];
+                ensureLocalized(label, 'biome', ns, file);
+                changed = true;
+            }
+        }
+        // These coloured diagram captions are lowercase words, not technical IDs.
+        const guide = ns === 'how_to_play' && fileName === 'how_to_play_screen.json';
         (function walk(node, ctrl, nodeKey) {
             if (Array.isArray(node)) { node.forEach(n => walk(n, ctrl, nodeKey)); return; }
             if (!node || typeof node !== 'object') return;
@@ -601,8 +619,11 @@
                         ctx.report(file, `${ctrl} ${k}`, v, '界面悬停提示只显示纯文字，不支持翻译键');
                         continue;
                     }
-                    if (k === 'text' && okText(v)) {
-                        node[k] = ctx.alloc(`ui.${fileBase}.${ctrl}`, v, { file, kind: 'ui', scope: 'ui' });
+                    const caption = k === 'text' && guide && nodeKey === ctrl + '@assets.black_text' &&
+                        node.font_size === 'large' && /^§[0-9a-f](on|or)$/.test(v) && v.slice(2) === ctrl;
+                    if (k === 'text' && (okText(v) || (caption && !ctx.isKey(v)))) {
+                        node[k] = ctx.alloc(`ui.${fileBase}.${ctrl}`, v, { file, kind: 'ui',
+                            scope: caption ? 'ui:guide-caption' : 'ui', nameAlias: !caption });
                         ensureLocalized(node, nodeKey, ns, file);
                         changed = true;
                     } else if (k.startsWith('$')) {
