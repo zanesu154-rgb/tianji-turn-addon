@@ -1383,6 +1383,8 @@
                 const r = NS.processScript(content, p, ctx, {
                     info: scriptInfos.get(p), formSinksEnabled: usesServerUi, collidingMethods,
                     offlineLanguage: offlineLanguages.has(p), questionInputs,
+                    incantationDefinitions: rel === 'scripts/octovon/drag/forms.js'
+                        ? scriptInfos.get(p.replace(/forms\.js$/, 'spells_v2/definitions.js'))?.ast : null,
                     barUtil: rel === 'scripts/main.js' ? scriptInfos.get(p.replace(/main\.js$/, 'util.js'))?.ast : null,
                     prefixChat: opt.injectRuntime && !collidingMethods.has('sendMessage') &&
                         /^scripts\/(main|belt|carry)\.js$/.test(rel) &&
