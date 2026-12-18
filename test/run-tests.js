@@ -3300,6 +3300,7 @@ export function show(player, item) {
     await require('./issue-205-joined')(NS, MemFS, check);
     await require('./issue-205-colour')(NS, MemFS, check);
     await require('./issue-205-team')(NS, MemFS, check);
+    await require('./issue-205-war')(NS, MemFS, check);
     await require('./issue-305')(NS, MemFS, check);
     await require('./issue-310')(NS, MemFS, check, readSyntheticWorld);
     const concatCheck = '#188 队伍按钮拼接保留括号、颜色、译文和运行时参数';
