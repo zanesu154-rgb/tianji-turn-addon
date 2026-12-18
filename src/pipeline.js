@@ -1380,8 +1380,17 @@
             if (pk.type === 'BP' && /^scripts\/.*\.(js|mjs)$/i.test(rel)) {
                 if (!opt.processScripts || convertedScripts.has(p)) continue;
                 const content = await fs.readText(p);
+                let placement;
+                if (rel === 'scripts/main.js' && content.includes('eb.bar.placed')) {
+                    const resources = packs.filter(r => r.type === 'RP');
+                    const paired = resources.filter(r => pk.manifest.dependencies?.some?.(d =>
+                        d.uuid && d.uuid === r.manifest.header?.uuid));
+                    const rp = paired.length === 1 ? paired[0] : !paired.length && resources.length === 1 &&
+                        packs.filter(b => b.type === 'BP').length === 1 ? resources[0] : null;
+                    if (rp) placement = NS.ebPlacement(p, scriptInfos, packLangs.get(rp.root), opt.fillMissing);
+                }
                 const r = NS.processScript(content, p, ctx, {
-                    info: scriptInfos.get(p), formSinksEnabled: usesServerUi, collidingMethods,
+                    info: scriptInfos.get(p), formSinksEnabled: usesServerUi, collidingMethods, placement,
                     offlineLanguage: offlineLanguages.has(p), questionInputs,
                     incantationDefinitions: rel === 'scripts/octovon/drag/forms.js'
                         ? scriptInfos.get(p.replace(/forms\.js$/, 'spells_v2/definitions.js'))?.ast : null,
