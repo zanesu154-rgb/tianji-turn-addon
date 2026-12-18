@@ -358,6 +358,47 @@
         return new Map(seq.map(({j})=>[j,keyOf(j)]));
     }
 
+    // #198. A translator may omit the in-game colours on a chest label.
+    // Keep its slot only in an otherwise stable zh-only export.
+    // Other rows still go through normal alignment.
+    function chestLabelSlots(ctx, base, seq) {
+        const panel = ctx.chestLabels?.get(base);
+        if (!panel) return;
+        // Several modules can share the same minified basename. In that
+        // case require exact anchors in this module on both sides.
+        if (seq.some(row => row.file !== panel.file)) {
+            const labels = seq.filter(r => panel.values.has(r.text));
+            const anchors = seq.filter(r => r.file === panel.file && r.exact);
+            if (!labels.length || !anchors.length || anchors[0].j >= labels[0].j ||
+                anchors.at(-1).j <= labels.at(-1).j) return;
+        }
+        const rows = ctx._seriesIdx.get(base), slots = new Map();
+        if (rows?.at(-1)?.[0] !== seq.length - 1) return;
+        let stripped = false;
+        for (const [i,key] of rows) {
+            const row = seq[i], langs = ctx.keyLangs.get(key);
+            if (!ctx.prevKeys.has(key) || ctx.authorKeys?.has(key) || ctx.referenced.has(key) ||
+                langs?.size !== 1 || !langs.has('zh_CN') || row.exact && row.exact !== key) return;
+            if (row.exact || row.file !== panel.file || !panel.values.has(row.text)) continue;
+            const values = existingList(ctx.existingValues.get(key));
+            if (values.length !== 1) return;
+            const src = seriesFeat(row.text), old = seriesFeat(values[0]);
+            if (src.ph !== old.ph || src.nl !== old.nl) return;
+            if (src.codes !== old.codes) {
+                // Dropping only bold is still a deletion. Reject changed
+                // colours and extra repetitions of an existing code.
+                let available = src.codes;
+                for (const code of old.codes.match(/§./g) || []) {
+                    if (!available.includes(code)) return;
+                    available = available.replace(code, '');
+                }
+                stripped = true;
+            }
+            slots.set(i,key);
+        }
+        if (stripped) return slots;
+    }
+
     /**
      * 只放回译文 lang 时，把这次按顺序分配的原文和上次的键整体对齐（类似 diff）：
      * 占位符 / 换行 / 格式代码对不上的不能配；数字、长度比例越像得分越高；中间可以有新增或删掉的条目。
@@ -373,6 +414,11 @@
             if (plan.has(base)) continue;
             const styles = new Set(seq.map(row => row.numbered).filter(Boolean));
             const exactKeys = new Set(seq.map(x => x.exact).filter(Boolean));
+            const pinned = chestLabelSlots(ctx,base,seq);
+            if (pinned) {
+                plan.set(base,pinned);
+                for (const key of pinned.values()) exactKeys.add(key);
+            }
             const olds = (ctx._seriesIdx.get(base) || []).filter(([, k]) => !exactKeys.has(k) && !ctx.referenced.has(k)).map(([i, k]) => {
                 const langs = [...(ctx.keyLangs.get(k) || [])];
                 // 有原文这一侧语言的旧键：只有上次本工具生成的（原文改过了）才能认领
@@ -384,7 +430,7 @@
             });
             // 序号远远跳开的旧键（中间空了几百号）多半是早就不用的旧条目，不参与认领
             for (let t = 1; t < olds.length; t++) if (olds[t].i - olds[t - 1].i > 200) { olds.length = t; break; }
-            const news = seq.filter(x => !x.exact).map(x => ({ j: x.j, text: x.text, numbered: x.numbered, f: seriesFeat(x.numbered ? numberedValue(x.text, x.numbered) : x.text) }));
+            const news = seq.filter(x => !x.exact && !pinned?.has(x.j)).map(x => ({ j: x.j, text: x.text, numbered: x.numbered, f: seriesFeat(x.numbered ? numberedValue(x.text, x.numbered) : x.text) }));
             if (!olds.length || !news.length) continue;
             const score = (a, bs) => {
                 let best = -1;
@@ -488,7 +534,7 @@
                     return l == null ? sc : sc + (l - 0.25) * 6;
                 });
             }
-            const map = new Map();
+            const map = pinned || new Map();
             for (const [n, m] of pairs) map.set(news[n].j, olds[m].k);
             // #178. Older exports appended a progress line after the other
             // formats. Only recover a single missing pair in a complete series.
