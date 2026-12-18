@@ -4,10 +4,11 @@ Grouped by date; each day shows the last version of that day (the current versio
 
 [简体中文](CHANGELOG.md)
 
-## 2026.12.19-203 (2026-12-19)
+## 2026.12.19-204 (2026-12-19)
 
 ### Fixed
 
+- Skyblock now translates the biome heading and two guide captions while keeping the dynamic name and its spacing (#219).
 - Skyblock quest and achievement forms translate visible labels while retaining markers used to track progress and claim rewards (#218).
 - Stonefactory and Adrift chest forms now translate headings and enchantment labels while preserving button markers and costs (#198).
 - Compound V now retains learning progress arguments, multiline rewards and Torch label colours when translations are reimported (#178, #179).
