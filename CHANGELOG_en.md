@@ -4,10 +4,11 @@ Grouped by date; each day shows the last version of that day (the current versio
 
 [简体中文](CHANGELOG.md)
 
-## 2026.12.19-201 (2026-12-19)
+## 2026.12.19-202 (2026-12-19)
 
 ### Fixed
 
+- Stonefactory and Adrift chest forms now translate headings and enchantment labels while preserving button markers and costs (#198).
 - Compound V now retains learning progress arguments, multiline rewards and Torch label colours when translations are reimported (#178, #179).
 - Build Your Vehicle now translates material names and facing directions while preserving custom names (#170).
 - Both Effortless Building placement messages now show the translated name of the selected building mode (#170).

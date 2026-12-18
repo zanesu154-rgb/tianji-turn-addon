@@ -2063,6 +2063,81 @@ function ${tag}Bar(lines, entries, sep) {
         return propName((lore?.operator === '??' ? lore.left : lore)?.callee) === 'getLore';
     }
 
+    // #198. These chest wrappers splice rawtext into a title or slot
+    // before adding their own formatting. Do not change the slot number,
+    // item texture, dynamic name or lore passed to the wrapper.
+    function enchantingLabels(ast) {
+        const forms = new Set(ast.body.filter(n => n.type === 'ImportDeclaration' &&
+            n.source.value === '@minecraft/server-ui').flatMap(n => n.specifiers
+            .filter(s => s.imported?.name === 'ActionFormData').map(s => s.local.name)));
+        const wrappers = new Set(), labels = [];
+        for (const d of ast.body.flatMap(n => n.declarations || [])) {
+            if (!d.id.name || d.init?.type !== 'ClassExpression') continue;
+            const method = name => d.init.body.body.find(m => m.type === 'MethodDefinition' && m.key.name === name)?.value;
+            const title = method('title'), button = method('button'), show = method('show');
+            if (!title || !button || !show) continue;
+            const spreads = (fn,i) => {
+                let accepts = false;
+                walk(fn, n => {
+                    if (n.type === 'SpreadElement' && propName(n.argument) === 'rawtext' &&
+                        fn.params[i]?.name && n.argument.object.name === fn.params[i].name) accepts = true;
+                });
+                return accepts;
+            };
+            let native = false, count = false;
+            walk(show, n => { if (n.type === 'NewExpression' && forms.has(n.callee.name)) native = true; });
+            walk(button, n => {
+                if (n.type === 'TemplateLiteral' && n.quasis[0].value.cooked === 'stack#' &&
+                    n.quasis[1]?.value.cooked === 'dur#') count = true;
+            });
+            if (native && count && spreads(title,0) && spreads(button,1)) wrappers.add(d.id.name);
+        }
+        if (!wrappers.size) return labels;
+        const folder = 'textures/enchanting_plus/ui/enchanting/';
+        for (const fn of ast.body.filter(n => n.type === 'FunctionDeclaration')) {
+            const declarations = fn.body.body.flatMap(n => n.declarations || []);
+            const chain = (call, buttons) => {
+                while (propName(call?.callee) === 'button') {
+                    const [index, label, lore, icon] = call.arguments;
+                    if (Number.isInteger(index?.value) && isStr(label) && isStr(icon) &&
+                        lore?.type === 'ArrayExpression' && !lore.elements.length) {
+                        buttons.push({slot:index.value,label,icon:icon.value});
+                    }
+                    call = call.callee.object;
+                }
+                return call;
+            };
+            for (const d of declarations) {
+                const buttons = [], call = chain(d.init, buttons), ctor = call?.callee?.object;
+                if (!d.id.name || propName(call?.callee) !== 'title' || !isStr(call.arguments[0]) ||
+                    ctor?.type !== 'NewExpression' || !wrappers.has(ctor.callee.name) ||
+                    ctor.arguments[0]?.value !== 'large' || d.parent.kind !== 'const' ||
+                    fn.params.some(p => p.name === ctor.callee.name) ||
+                    declarations.some(n => n.id.name === ctor.callee.name)) continue;
+                let shown = false;
+                for (const stmt of fn.body.body) {
+                    if (stmt.type !== 'ExpressionStatement') continue;
+                    const expr = stmt.expression;
+                    for (const item of expr.type === 'SequenceExpression' ? expr.expressions : [expr]) {
+                        const more = [], base = chain(item,more);
+                        if (base?.name === d.id.name) buttons.push(...more);
+                        const show = propName(item.callee) === 'then' ? item.callee.object : item;
+                        if (propName(show.callee) === 'show' && show.callee.object.name === d.id.name) shown = true;
+                    }
+                }
+                const tabs = buttons.filter(b => b.slot >= 10 && b.slot <= 16 && b.icon.startsWith(folder));
+                if (!shown || !tabs.length) continue;
+                labels.push(call.arguments[0],...tabs.map(b => b.label));
+                // Some categories have two fixed section headings. Dynamic book
+                // rows and level prices can use the same slot numbers.
+                const sections = [28,37].map(i => buttons.find(b => b.slot === i &&
+                    (b.icon.startsWith(folder) || b.icon === 'textures/items/mace')));
+                if (sections.every(Boolean)) labels.push(...sections.map(b => b.label));
+            }
+        }
+        return labels;
+    }
+
     // #226: distinguish user-supplied name tags from engine component IDs.
     // Follow the bindings and consumers, not the names used by a minifier.
     function itemInputTables(ast, file, rows) {
@@ -6583,6 +6658,32 @@ function ${tag}Bar(lines, entries, sep) {
             }
         });
 
+        if (source.includes('textures/enchanting_plus/ui/enchanting/') && source.includes('stack#')) {
+            for (const node of enchantingLabels(ast)) {
+                const text = node.value.trim();
+                let key = exact.find(([v]) => v === text)?.[1];
+                // Slash-separated headings resemble paths and have no old
+                // registration. Keep them outside the existing str series.
+                const bare = NS.stripFormatting(text);
+                let base = keyBase('str');
+                if (!key && /^[A-Za-z]+\/[A-Za-z]+$/.test(bare) && propName(node.parent.callee) === 'title') {
+                    base = keyBase('chest_title.' + NS.sanitizeKeyPart(bare));
+                    key = ctx.alloc(base, text, {...meta('chest_title'),nameAlias:false});
+                }
+                if (!key || overrides.has(node)) continue;
+                if (ctx.seriesLog) {
+                    const panels = ctx.chestLabels ||= new Map();
+                    if (!panels.has(base)) panels.set(base,{file,values:new Set()});
+                    panels.get(base).values.add(text);
+                }
+                const rawtext = [{translate:key}];
+                const pad = node.value.length - node.value.trimStart().length;
+                if (pad) rawtext.unshift({text:node.value.slice(0,pad)});
+                const tail = node.value.slice(pad + text.length);
+                if (tail) rawtext.push({text:tail});
+                overrides.set(node, () => JSON.stringify({rawtext}));
+            }
+        }
         for (const line of deferredLore) transformSinkExpr(line, 'lore');
 
         const forceText = (v, hint = 'word') => {
