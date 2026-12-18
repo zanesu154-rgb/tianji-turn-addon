@@ -4533,6 +4533,190 @@ function ${tag}Bar(lines, entries, sep) {
         }
     }
 
+    // #187. A backpack divides each fluid level into three eight-unit
+    // segments. Follow the generated IDs to a complete, hoverable row.
+    NS.backpackTankLabels = function (ast,rows,add) {
+        const stacks = new Set(ast.body.filter(n => n.type === 'ImportDeclaration' && n.source.value === '@minecraft/server')
+            .flatMap(n => n.specifiers).filter(s => s.imported?.name === 'ItemStack').map(s => s.local.name));
+        for (const d of ast.body.flatMap(n => n.declarations || [])) {
+            const cls = d.init?.type === 'NewExpression' && d.init.callee;
+            if (cls?.type !== 'ClassExpression') continue;
+            const method = key => cls.body.body.find(n => n.type === 'MethodDefinition' && !n.computed && n.key.name === key)?.value;
+            const write = method('changeItemSlot'), update = method('updateTanks'), render = method('spawnBackpackEntity');
+            if (!write || !update || !render || write.params.length !== 3 || write.body.body.length !== 3) continue;
+            const [inventory,item,send] = write.body.body, inv = inventory.declarations?.[0], stack = item.declarations?.[0];
+            const get = inv?.init?.object, set = send.expression;
+            // A second declarator or argument could rename the stack before setItem.
+            if (inventory.declarations?.length !== 1 || item.declarations?.length !== 1 ||
+                get?.arguments?.length !== 1 || stack?.init?.arguments?.length !== 2 ||
+                stack.init.arguments[1].value !== 1 || set?.arguments?.length !== 2) continue;
+            if (!inv?.id.name || propName(inv.init) !== 'container' || propName(get?.callee) !== 'getComponent' ||
+                get.callee.object.name !== write.params[0].name || get.arguments[0]?.value !== 'inventory' ||
+                !stack?.id.name || stack.init?.type !== 'NewExpression' || !stacks.has(stack.init.callee.name) ||
+                write.params.some(p => !p.name || p.name === stack.init.callee.name) ||
+                stack.init.arguments[0]?.name !== write.params[2].name || propName(set?.callee) !== 'setItem' ||
+                set.callee.object.name !== inv.id.name || set.arguments[0]?.name !== write.params[1].name ||
+                set.arguments[1]?.name !== stack.id.name) continue;
+            const fluids = new Set();
+            walk(update,n => {
+                if (['water','lava'].includes(n.value?.value) && propKey(n) === 'minecraft:'+n.value.value+'_bucket')
+                    fluids.add(n.value.value);
+            });
+            let container;
+            walk(render,n => {
+                if (propName(n.left) === 'nameTag' && n.right?.value === 'screen.backpack' &&
+                    propName(n.left.object.right?.callee) === 'spawnEntity' &&
+                    n.left.object.right.arguments[0]?.value === 'rc:backpack_container') container = n.left.object.left?.name;
+            });
+            if (!container) continue;
+            walk(render,decl => {
+                if (decl.type !== 'VariableDeclarator' || propName(decl.init?.callee) !== 'map' || !decl.id.name) return;
+                const fn = decl.init.arguments[0], level = fn?.params?.[0]?.name, empty = fn?.body, full = empty?.alternate;
+                const condition = (node,num) => node?.test?.operator === '===' && node.test.left.value === num &&
+                    node.test.right.name === level;
+                const a = full?.consequent,b = full?.alternate;
+                if (!level || !condition(empty,0) || empty.consequent?.value !== 'rc:empty_tank' || !condition(full,8) ||
+                    a?.type !== 'TemplateLiteral' || b?.type !== 'TemplateLiteral' ||
+                    a.quasis.map(q=>q.value.cooked).join('|') !== 'rc:|_tank_full' ||
+                    b.quasis.map(q=>q.value.cooked).join('|') !== 'rc:|_tank_|' ||
+                    propName(a.expressions[0]) !== 'type' || propName(b.expressions[0]) !== 'type' ||
+                    a.expressions[0].object.name !== b.expressions[0].object.name || b.expressions[1]?.name !== level) return;
+                const body = decl.parent.parent.body;
+                if (!Array.isArray(body)) return;
+                const at = body.indexOf(decl.parent), row = decl.init.callee.object.name, loop = body[at-1];
+                const clamp = loop?.body?.expression, fill = clamp?.consequent?.expressions, rest = clamp?.alternate?.expressions;
+                const vars = body[at-2]?.declarations, init = loop?.init?.declarations?.[0], index = init?.id.name;
+                const amount = vars?.[0]?.id.name, tank = a.expressions[0].object.name;
+                const writes = op => op?.operator === '=' && op.left.computed &&
+                    op.left.object.name === row && op.left.property.name === index;
+                if (!tank || !amount || !row || !index || vars.length !== 2 || propName(vars[0].init) !== 'amount' ||
+                    vars[0].init.object.name !== tank || vars[1].id.name !== row || vars[1].init?.elements?.length !== 3 ||
+                    loop.type !== 'ForStatement' || loop.init.declarations.length !== 1 || init.init?.value !== 0 ||
+                    loop.test?.operator !== '<' || loop.test.left.name !== index || loop.test.right.value !== 3 ||
+                    loop.update?.operator !== '++' || loop.update.argument.name !== index ||
+                    clamp?.test?.operator !== '>' || clamp.test.left.name !== amount || clamp.test.right.value !== 8 ||
+                    fill?.length !== 2 || !writes(fill[0]) || fill[0].right.value !== 8 ||
+                    fill[1].operator !== '-=' || fill[1].left.name !== amount || fill[1].right.value !== 8 ||
+                    rest?.length !== 2 || !writes(rest[0]) || rest[0].right.name !== amount ||
+                    rest[1].operator !== '=' || rest[1].left.name !== amount || rest[1].right.value !== 0) return;
+                const calls = body[at+1]?.expression?.expressions;
+                if (!calls || ![...rows].some(start => [0,1,2].every(i => {
+                    const call = calls[i], item = call?.arguments?.[2];
+                    return propName(call?.callee) === 'changeItemSlot' && call.callee.object.type === 'ThisExpression' &&
+                        call.arguments[0]?.name === container && call.arguments[1]?.value === start+i &&
+                        item?.object?.name === decl.id.name && item.property?.value === i;
+                }))) return;
+                add('rc:empty_tank');
+                for (const fluid of fluids) for (let i=1; i<=8; i++) add('rc:'+fluid+'_tank_'+(i===8?'full':i));
+            });
+        }
+    };
+
+    // #187. The no-ammo sling replaces the held stack until use stops.
+    NS.slingshotSwap = function (ast,loaded,empty) {
+        const imports = ast.body.filter(n => n.type === 'ImportDeclaration' && n.source.value === '@minecraft/server')
+            .flatMap(n => n.specifiers);
+        const api = (name,local) => imports.some(s => s.imported?.name === name && s.local.name === local);
+        const handlers = new Map();
+        for (const st of ast.body) for (const sub of st.expression?.expressions || [st.expression]) {
+            if (propName(sub?.callee) !== 'subscribe' || propName(sub.callee.object.object) !== 'afterEvents' ||
+                !api('world',sub.callee.object.object.object.name)) continue;
+            const event = propName(sub.callee.object);
+            if (!['itemStartUse','itemStopUse'].includes(event)) continue;
+            const handler = sub.arguments[0], first = handler?.body?.body?.[0]?.declarations?.[0];
+            if (!first?.init?.name || first.init.name !== handler.params?.[0]?.name) continue;
+            const source = first.id.properties?.find(p => propKey(p) === 'source')?.value.name;
+            if (!source) continue;
+            const [from,to] = event === 'itemStartUse' ? [loaded,empty] : [empty,loaded];
+            walk(handler,call => {
+                if (call.type === 'CallExpression' && call.callee.name && call.arguments[0]?.name === source &&
+                    call.arguments[1]?.value === from && call.arguments[2]?.value === to) handlers.set(event,call.callee.name);
+            });
+        }
+        const swap = handlers.get('itemStartUse');
+        if (!swap || handlers.get('itemStopUse') !== swap) return false;
+        const fn = ast.body.find(n => n.type === 'FunctionDeclaration' && n.id?.name === swap);
+        if (!fn || fn.params.length !== 3 || fn.params.some(p => !p.name)) return false;
+        const [get,loop] = fn.body.body, inv = get?.declarations?.[0], call = inv?.init?.object;
+        if (!inv?.id.name || propName(inv.init) !== 'container' || propName(call?.callee) !== 'getComponent' ||
+            call.callee.object.name !== fn.params[0].name || call.arguments[0]?.value !== 'minecraft:inventory' ||
+            loop?.type !== 'ForStatement' || loop.body.type !== 'BlockStatement') return false;
+        const [read,guard] = loop.body.body, item = read?.declarations?.[0], index = loop.init?.declarations?.[0]?.id.name;
+        const test = guard?.test?.left?.expression;
+        if (!index || !item?.id.name || propName(item.init?.callee) !== 'getItem' ||
+            item.init.callee.object.name !== inv.id.name || item.init.arguments[0]?.name !== index ||
+            propName(test) !== 'typeId' || test.object.name !== item.id.name || !['==','==='].includes(guard.test.operator) ||
+            guard.test.right.name !== fn.params[1].name || guard.consequent?.type !== 'BlockStatement') return false;
+        const body = guard.consequent.body, replacement = body.at(-2)?.declarations?.[0], ctor = replacement?.init;
+        const actions = body.at(-1)?.argument?.expressions, write = actions?.at(-1)?.argument;
+        if (!replacement?.id.name || ctor?.type !== 'NewExpression' || !api('ItemStack',ctor.callee.name) ||
+            ctor.arguments[0]?.name !== fn.params[2].name || propName(write?.callee) !== 'setItem' ||
+            write.callee.object.name !== inv.id.name || write.arguments[0]?.name !== index ||
+            write.arguments[1]?.name !== replacement.id.name) return false;
+        let safe = true;
+        walk(fn, n => {
+            if (n.id?.name === ctor.callee.name || n.params?.some(p => p.name === ctor.callee.name) ||
+                propName(n) === 'nameTag') safe = false;
+        });
+        return safe;
+    };
+
+    // #187. The quarry registers its description inline, the Tesseract by
+    // module variable. Only an unnamed default button uses its item label.
+    NS.machineButtonLabels = function (ast, machines, buttons, add) {
+        const expressions = body => body.flatMap(st => st.expression?.type === 'SequenceExpression'
+            ? st.expression.expressions : [st.expression || st]);
+        const field = (obj,key) => {
+            if (obj?.type !== 'ObjectExpression' || obj.properties.some(p => !propKey(p))) return;
+            const found = obj.properties.filter(p => propKey(p) === key);
+            if (found.length === 1 && found[0].kind === 'init') return found[0].value;
+        };
+        const worlds = new Set(ast.body.filter(n => n.type === 'ImportDeclaration' && n.source.value === '@minecraft/server')
+            .flatMap(n => n.specifiers).filter(s => s.imported?.name === 'world').map(s => s.local.name));
+        const values = new Map(ast.body.flatMap(n => n.declarations || []).map(d => [d.id.name,d.init]));
+        const register = new Set();
+        for (const fn of ast.body) {
+            if (fn.type !== 'FunctionDeclaration' || !fn.params[0]?.name) continue;
+            const last = fn.body.body.at(-1)?.expression, send = last?.operator === '!' ? last.argument : last;
+            if (propName(send?.arguments?.[0]) !== 'RegisterMachine' || !send.arguments[1]?.name) continue;
+            const msg = fn.body.body.flatMap(n => n.declarations || []).find(d => d.id.name === send.arguments[1].name);
+            const desc = field(msg?.init,'uiElements')?.expression;
+            if (propName(desc) === 'elements' && propName(desc.object) === 'ui' &&
+                propName(desc.object.object) === 'description' && desc.object.object.object.name === fn.params[0].name) register.add(fn.id.name);
+        }
+        for (const sub of expressions(ast.body)) {
+            if (propName(sub.callee) !== 'subscribe' || propName(sub.callee.object) !== 'worldInitialize' ||
+                propName(sub.callee.object.object) !== 'afterEvents' || !worlds.has(sub.callee.object.object.object.name)) continue;
+            const cb = sub.arguments[0];
+            if (cb?.params?.length !== 0 || cb.body.type !== 'BlockStatement' ||
+                cb.body.body.some(n => n.type !== 'ExpressionStatement')) continue;
+            for (const call of expressions(cb.body.body)) {
+                if (!register.has(call.callee?.name) || call.arguments.length !== 1) continue;
+                const arg = call.arguments[0], machine = arg.type === 'Identifier' ? values.get(arg.name) : arg;
+                const description = field(machine,'description'), id = field(description,'id')?.value;
+                const elements = field(field(description,'ui'),'elements'), slots = machines.get(id);
+                const callable = fn => fn?.type === 'FunctionExpression' || fn?.type === 'ArrowFunctionExpression';
+                if (!slots || !callable(field(field(machine,'events'),'onButtonPressed'))) continue;
+                // A computed property, spread or call can supply custom button labels.
+                // The verified updater returns only an energy bar.
+                if (machine.properties.some(p => propKey(p) === 'handlers')) {
+                    const handlers = field(machine,'handlers'), update = field(handlers,'updateUi');
+                    if (!callable(update)) continue;
+                    const body = update.body;
+                    const result = body.type === 'BlockStatement' && body.body.length === 1 &&
+                        body.body[0].type === 'ReturnStatement' ? body.body[0].argument : body;
+                    if (result?.type !== 'ObjectExpression' || result.properties.some(p => propKey(p) !== 'storageBars')) continue;
+                }
+                for (const [item,key] of buttons) {
+                    if ((id === 'rc:quarry') !== item.startsWith('rc:')) continue;
+                    const button = field(elements,key), defaults = field(button,'defaults');
+                    if (field(button,'type')?.value === 'button' && slots.has(field(button,'index')?.value) &&
+                        field(defaults,'itemId')?.value === item && defaults.properties.length === 1) add(item);
+                }
+            }
+        }
+    };
+
     // #187. Only follow unrenamed drops and ItemStacks placed directly into a storage button.
     NS.hiddenItemDisplays = function (ast, slots, add, driveDrops = new Map()) {
         const imports = ast.body.filter(n => n.type === 'ImportDeclaration' && n.source.value === '@minecraft/server')

@@ -4,10 +4,11 @@ Grouped by date; each day shows the last version of that day (the current versio
 
 [简体中文](CHANGELOG.md)
 
-## 2026.12.19-217 (2026-12-19)
+## 2026.12.19-218 (2026-12-19)
 
 ### Fixed
 
+- Restore 23 missing names for Stone Factory machine buttons, backpack tank levels and the empty slingshot while preserving placeholders and existing translations (#187).
 - Fill the missing name of a captured dragon orb in AdventureCraft, keeping the empty orb translation and lore separate (#187).
 - Reuse the BTA6 team message translation when sending the actual team name, preserving names and colors (#205).
 - Preserve shared title command translations when script order changes. Keep conflicting drafts available for review (#371).

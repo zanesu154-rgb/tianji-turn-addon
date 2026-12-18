@@ -2056,6 +2056,13 @@
             if (!source) continue;
             const bp = packs.find(p => p.root === root);
             const candidates = new Set();
+            const sling = 'sg_vtng:slingshot', emptySling = sling+'_empty';
+            const tank = /^rc:(?:empty_tank|(?:water|lava)_tank_(?:[1-7]|full))$/;
+            const machineButtons = new Map([
+                ['rc:ui_start_quarry_slot', 'startQuarry'], ['rc:ui_stop_quarry_slot', 'stopQuarry'],
+                ['rc:ui_assemble_slot', 'assembleQuarry'], ['rc:ui_disassemble_slot', 'disassembleQuarry'],
+                ['fluffyalien_energistics:ui_options_button', 'optionsButton']
+            ]);
             const hook = 'cc_bv:hook.2', orb = 'oct_drag:dragon_orb';
             const reagent = 'gs_cp:frog_lump_essence', potion = 'gs_cp:heat_potion';
             const driveDrops = new Map([
@@ -2066,8 +2073,10 @@
             for (const it of info.defs.items) {
                 if (!it.hidden || it.hasName || packOf(it.file) !== bp || !source.get('item.' + it.id)?.trim()) continue;
                 const tags = it.data['minecraft:item'].components?.['minecraft:tags']?.tags;
-                if ((it.id === hook || it.id === orb) && it.data['minecraft:item'].components?.[it.id] ||
+                if (tank.test(it.id) || it.id === emptySling && it.data['minecraft:item'].components?.['minecraft:icon'] === sling ||
+                    (it.id === hook || it.id === orb) && it.data['minecraft:item'].components?.[it.id] ||
                     disks.has(it.id) || it.id === reagent || it.id === potion || it.id === 'vtng_pb:honey_treat_type' || Array.isArray(tags) && (
+                    machineButtons.has(it.id) && tags.includes('fluffyalien_energisticscore:ui_item') ||
                     it.id.startsWith('fluffyalien_asn:storage_viewer_ui_') && tags.includes('fluffyalien_asn:ui_item') ||
                     it.id.startsWith('vtng_pb:upgrade_') && tags.includes('vtng_pb:bee_upgrade'))) candidates.add(it.id);
             }
@@ -2132,8 +2141,79 @@
                         active(slot) && Number.isInteger(slot.$index)) slots.add(slot.$index);
                 }
             }
-            if (!opt.processScripts || !Array.isArray(bp.manifest.modules) ||
-                !slots.size && !driveDrops.size && !candidates.has(orb) && !candidates.has(hook) && !candidates.has('vtng_pb:honey_treat_type')) continue;
+            if (!opt.processScripts || !Array.isArray(bp.manifest.modules)) continue;
+            const machines = new Map(), tanks = new Set();
+            if ([...candidates].some(id => machineButtons.has(id) || tank.test(id))) {
+                // Stone Factory uses a transparent cell background but a normal
+                // chest slot. Require the active RP route and its actual index.
+                const ui = new Map(uiData.filter(u => packOf(u.path) === rp).map(u => [relOf(u.path,rp),u.data]));
+                const defs = ui.get('ui/_ui_defs.json')?.ui_defs;
+                const screen = path => Array.isArray(defs) && defs.includes(path) && ui.get(path);
+                const chest = screen('ui/chest_screen.json'), small = chest?.small_chest_screen;
+                const routed = (content,...conditions) => chest?.namespace === 'chest' && active(small) &&
+                    Array.isArray(small.modifications) && small.modifications.some(r => r?.array_name === 'variables' &&
+                        r.operation === 'insert_back' && Array.isArray(r.value) && r.value.some(v =>
+                            active(v) && v.$screen_content === content && conditions.includes(v.requires)));
+                function control(root,key) {
+                    const pending = [root];
+                    while (pending.length) {
+                        const node = pending.pop();
+                        if (!active(node) || !Array.isArray(node.controls)) continue;
+                        for (const row of node.controls) for (const [name,child] of Object.entries(row || {})) {
+                            if (name === key && active(child)) return child;
+                            pending.push(child);
+                        }
+                    }
+                }
+                // The backpack hides the slot background, not the tooltip.
+                // Check the hover binding and the two complete rows of cells.
+                const backpack = screen('ui/backpacks/backpack_screen.json'), utils = screen('ui/backpacks/ui_utils.json');
+                const grid = utils?.invisible_grid_item, entity = info.defs.entities.find(e =>
+                    e.id === 'rc:backpack_container' && packOf(e.file) === bp);
+                if (entity && backpack?.namespace === 'backpack' && utils?.namespace === 'ui_utils' &&
+                    active(grid) && grid.collection_name === 'container_items' &&
+                    routed('backpack.backpack_panel',"($new_container_title = 'screen.backpack')",
+                        "(($new_container_title - ($new_container_title - 'screen.backpack')) = 'screen.backpack')")) {
+                    const inventory = (await readJson(entity.file))?.['minecraft:entity']?.components?.['minecraft:inventory'];
+                    const cell = control(grid,'grid_item@chest.chest_grid_item');
+                    const hover = control(utils.highlight_slot_panel,'hover_text@common.hover_text');
+                    if (inventory?.inventory_size === 46 && cell?.collection_index === '$index' &&
+                        cell.$highlight_control === 'ui_utils.highlight_slot_panel' &&
+                        control(backpack.backpack_panel,'tanks_panel@backpack.tanks_panel') &&
+                        hover?.['$hover_text_binding_name|default'] === '#hover_text' && Array.isArray(hover.bindings) &&
+                        hover.bindings.some(b => b?.binding_name === '$hover_text_binding_name' &&
+                            b.binding_name_override === '#hover_text' && b.binding_collection_name === '$item_collection_name')) {
+                        for (const [name,start] of [['primary',38],['secondary',43]]) {
+                            const group = control(backpack.tanks_panel,name+'_tank_panel');
+                            if (['bottom','middle','top'].every((level,i) =>
+                                control(group,level+'_tank_slot@ui_utils.invisible_grid_item')?.$index === start+i)) tanks.add(start);
+                        }
+                    }
+                }
+                const common = screen('ui/fluffyalien/energisticscore/common.json'), slot = common?.container_item_slot;
+                const base = 'fluffyalien_energisticscore:common.container_item_slot';
+                if (common?.namespace === 'fluffyalien_energisticscore:common' && active(common['container_item_slot_nobg@'+base]) &&
+                    active(slot) && slot.collection_name === 'container_items' && Array.isArray(slot.controls) &&
+                    slot.controls.some(row => {
+                        const cell = row?.['slot@chest.chest_grid_item'];
+                        return active(cell) && cell.collection_index === '$index';
+                    })) {
+                    for (const [id,path,ns] of [['rc:quarry','ui/quarry/quarry.json','rc_quarry'],
+                        ['fluffyalien_energistics:tesseract','ui/fluffyalien/energistics/tesseract.json','fluffyalien_energistics:tesseract']]) {
+                        const panel = screen(path);
+                        if (panel?.namespace !== ns || !active(panel.top_half) || !Array.isArray(panel.top_half.controls) ||
+                            !routed(ns+'.root',"($new_container_title = '" + id + "')") ||
+                            !control(panel.root,'small_chest_panel_top_half@'+ns+'.top_half')) continue;
+                        const cells = new Set();
+                        for (const row of panel.top_half.controls) for (const [name,cell] of Object.entries(row || {}))
+                            if (name.endsWith('_button@'+base+'_nobg') && active(cell) && Number.isInteger(cell.$index)) cells.add(cell.$index);
+                        if (cells.size) machines.set(id,cells);
+                    }
+                }
+            }
+            const slingSwap = candidates.has(emptySling) && info.defs.items.some(it => it.id === sling && packOf(it.file) === bp);
+            if (!slots.size && !driveDrops.size && !machines.size && !tanks.size && !slingSwap &&
+                !candidates.has(orb) && !candidates.has(hook) && !candidates.has('vtng_pb:honey_treat_type')) continue;
             const firedHook = candidates.has(hook) && info.defs.items.some(it => it.id === 'cc_bv:hook' &&
                 packOf(it.file) === bp && it.data['minecraft:item'].components?.[it.id]);
             for (const mod of bp.manifest.modules) {
@@ -2155,6 +2235,9 @@
                         events && NS.orbPickup(events,orb)) add(orb);
                 }
                 if (scan?.ast && firedHook && NS.hookSlot(scan.ast,hook)) add(hook);
+                if (scan?.ast && machines.size) NS.machineButtonLabels(scan.ast,machines,machineButtons,add);
+                if (scan?.ast && tanks.size) NS.backpackTankLabels(scan.ast,tanks,add);
+                if (scan?.ast && slingSwap && NS.slingshotSwap(scan.ast,sling,emptySling)) add(emptySling);
                 if (scan?.ast) NS.hiddenItemDisplays(scan.ast,slots,add,driveDrops);
             }
         }
