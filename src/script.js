@@ -5554,6 +5554,104 @@ function ${tag}Bar(lines, entries, sep) {
             return true;
         }
 
+        // #218. The resource pack subtracts each of these tokens from the
+        // form text. Even the view names are operands in button predicates.
+        const questUI = /(?:^|\/)scripts\/quests\.js$/.test(file) &&
+            ['§4Quest','§4Achievements','§category','§view','§ignore','§done','§hide','§reward','§update']
+                .every(s => opts.uiCompared?.has(s)) &&
+            ast.body.some(n => n.type === 'ImportDeclaration' && n.source.value === './achievements.js' &&
+                n.specifiers.some(s => s.imported?.name === 'categories' && s.local.name === 'categories'));
+        let questHistory = false;
+        function questField(call, name) {
+            const arg = call.arguments[0];
+            if (!arg || !definitelyActionRecv(call.callee.object)) return false;
+            let fn = call;
+            while (fn && fn.type !== 'FunctionDeclaration') fn = fn.parent;
+            if (!['note','achievements_page','ignored_achievements_page'].includes(fn?.id?.name)) return false;
+            const code = n => src.slice(n.start,n.end);
+            const join = n => n.type === 'BinaryExpression' && n.operator === '+';
+            const field = (n,object,key) => n.object?.name === object && propName(n) === key;
+            const text = s => JSON.stringify({text:s});
+            const label = (id, s) => JSON.stringify({translate:ctx.alloc(keyBase('action.' + id),s,
+                {file,kind:'script',nameAlias:false})});
+            const dynamic = node => `${RT}.T(${code(node)})`;
+            let nodes, runtime = false;
+            if (name === 'title') {
+                if (join(arg) && arg.left.value === '§4Quest ' && field(arg.right,'ach','title')) {
+                    nodes = [text(arg.left.value),dynamic(arg.right)];
+                    runtime = true;
+                } else if (join(arg) && join(arg.left) && arg.left.left.value === '§4Achievements - ' &&
+                    field(arg.left.right,'selected_category','name') && arg.right.name === 'version') {
+                    nodes = [text(arg.left.left.value),dynamic(arg.left.right),'{text:String(version)}'];
+                    runtime = true;
+                } else if (isStr(arg)) {
+                    const match = /^§4([^§\r\n]+) (§4Achievements)$/.exec(arg.value);
+                    if (match) nodes = [text('§4'),label('heading',match[1]),text(' ' + match[2])];
+                }
+            } else if (name === 'button') {
+                if (isStr(arg) && arg.value.startsWith('§view ') && opts.uiCompared.has(arg.value.slice(6))) {
+                    markHandled(arg);
+                    return true;
+                }
+                if (!join(arg)) return false;
+                const {left,right} = arg, token = left.value;
+                if (['§update','§hide','§reward'].includes(token) && isStr(right) && /^[A-Za-z]+$/.test(right.value)) {
+                    nodes = [text(token),label(token.slice(1) + '.' + right.value.toLowerCase(),right.value)];
+                } else if (token === '§update' && right.name === 'button_text' ||
+                    token === '§category ' && field(right,'category','name') ||
+                    token === '§ignore' && field(right,'ach','title')) {
+                    nodes = [text(token),dynamic(right)];
+                    runtime = true;
+                } else if (left.type === 'ConditionalExpression' && left.test.name === 'is_ignored' &&
+                    left.consequent.value === '§ignore' && left.alternate.name === 'is_done' && field(right,'ach','title')) {
+                    nodes = [`{text:${code(left)}}`,dynamic(right)];
+                    runtime = true;
+                }
+            } else if (name === 'body' && arg.type === 'CallExpression' && field(arg.callee,'player','getDynamicProperty') &&
+                arg.arguments[0]?.value === 'ach_view') {
+                markHandled(arg);
+                return true;
+            }
+            if (!nodes) return false;
+            retainProtocolHistory();
+            markHandled(arg);
+            if (!runtime || injectRuntime) {
+                if (runtime) usesRuntime = true;
+                overrides.set(arg, () => `{rawtext:[${nodes.join(',')}]}`);
+            }
+            return true;
+        }
+        function retainProtocolHistory() {
+            if (!questHistory) {
+                questHistory = true;
+                // The old mixed templates cannot be split safely after translation.
+                // Preserve those rows for manual review without binding them to a new action.
+                let kept = 0;
+                for (const k of ctx.prevKeys) if (k.startsWith(keyBase('')) &&
+                    /^(title|button)(?:_\d+)?$/.test(k.slice(keyBase('').length))) {
+                    ctx.claimed.add(k);
+                    kept++;
+                }
+                if (kept) ctx.warn(`${file}: 保留 ${kept} 条包含界面标记的旧稿，请核对任务菜单及地图译文。`);
+            }
+        }
+
+        // The map screen reads fixed character offsets, including leading
+        // zeros, from two buttons. The payload is never a display label.
+        const mapPanel = /(?:^|\/)scripts\/treasure_map\.js$/.test(file) &&
+            opts.uiCompared?.has('Treasure Map') &&
+            ast.body.find(f => f.type === 'FunctionDeclaration' && f.id.name === 'show_map');
+        function mapCoordinate(call) {
+            const value = call.arguments[0], receiver = call.callee.object;
+            if (value?.type !== 'TemplateLiteral' || receiver.name !== 'map' ||
+                !definitelyActionRecv(receiver) || call.start < mapPanel.start || call.end > mapPanel.end) return false;
+            const layout = value.quasis.map(q => q.value.cooked).join('{}');
+            if (layout !== 'T x{}{}z{}' && layout !== 'P d{}x{}{}z{}') return false;
+            markHandled(value);
+            retainProtocolHistory();
+            return true;
+        }
+
         /** 处理一个“显示参数”表达式 */
         function transformSinkExpr(e, hint, achvOK) {
             if (!e || e.type === 'SpreadElement') return;
@@ -5755,6 +5853,8 @@ function ${tag}Bar(lines, entries, sep) {
                         if (n.arguments[0]) transformCommandExpr(n.arguments[0]);
                         return;
                     }
+                    if (mapPanel && name === 'button' && mapCoordinate(n)) return;
+                    if (questUI && spec.kind === 'form' && questField(n,name)) return;
                     const achvOK = name === 'title' && spec.kind === 'form' && !!(opts.uiMarkers && opts.uiMarkers.has('ACHV')) && definitelyActionRecv(n.callee.object);
                     (spec.args || []).forEach(i => transformSinkExpr(n.arguments[i], hint, achvOK));
                     (spec.arrays || []).forEach(i => {
