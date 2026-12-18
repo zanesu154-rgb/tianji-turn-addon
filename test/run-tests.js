@@ -3226,6 +3226,7 @@ export function show(player, item) {
         delete globalThis[key];
     }
     require('./issue-189')(NS, check);
+    await require('./issue-190')(NS, MemFS, check);
     await require('./issue-195')(NS, MemFS, check);
     await require('./issue-222')(NS, MemFS, check);
     await require('./issue-227')(NS, MemFS, check);

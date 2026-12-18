@@ -4564,6 +4564,99 @@ function ${tag}Bar(lines, entries, sep) {
         return { songs, ore:{titles, initializers, updates, options, views, setters, forwarded, controls, feedback} };
     }
 
+    // #190. These four native forms put display text in a single translate node.
+    // Only use keys already allocated for their own literals and template.
+    function adventureFormEdits(ast, src, ctx, opts, exact, patterns, overrides, RT) {
+        const table = 'LORE_TRANSLATIONS_INCANTATIONS';
+        const imported = (path, match) => ast.body.some(n => n.type === 'ImportDeclaration' &&
+            n.source.value === path && n.specifiers.some(match));
+        if (!imported('@minecraft/server-ui', s => s.type === 'ImportNamespaceSpecifier' && s.local.name === 'ui')) return '';
+        const literal = n => isStr(n) ? n.value :
+            n?.type === 'TemplateLiteral' && !n.expressions.length ? n.quasis[0].value.cooked : null;
+        const field = (o,k) => o?.properties?.find(p => propKey(p) === k)?.value;
+        const code = n => n && src.slice(n.start,n.end);
+        const message = (call, method) => {
+            if (call?.type !== 'CallExpression' || propName(call.callee) !== method) return;
+            const arg = call.arguments[0], parts = field(arg,'rawtext')?.elements, node = parts?.[0];
+            if (arg?.properties?.length === 1 && parts?.length === 1 && node?.properties?.length === 1)
+                return field(node,'translate');
+        };
+        const form = name => {
+            const fn = ast.body.find(n => n.type === 'ExportNamedDeclaration' && n.declaration?.id?.name === name)?.declaration;
+            const body = fn?.body?.body;
+            if (!Array.isArray(body)) return;
+            const decl = body.flatMap(s => s.declarations || []).find(d => d.id.name === 'form');
+            const chain = [];
+            let node = decl?.init;
+            while (node?.type === 'CallExpression') { chain.unshift(node); node = node.callee.object; }
+            if (node?.type !== 'NewExpression' || code(node.callee) !== 'ui.ActionFormData') return;
+            return {body,chain,title:message(chain[0],'title')};
+        };
+        const display = s => {
+            if (!s || ctx.isKey(s) || NS.hasKeyRefs(s)) return false;
+            const bare = NS.stripFormatting(s).trim();
+            return !opts.uiCompared?.has(s) && !opts.uiCompared?.has(bare) &&
+                ![...(opts.uiPrefixes || []), ...(opts.uiMarkers || [])].some(p => bare.startsWith(p));
+        };
+        const key = s => display(s) && exact.find(([text]) => text === s)?.[1];
+        const replace = n => {
+            const text = literal(n), k = key(text);
+            if (k && /\s/.test(text)) overrides.set(n, () => JSON.stringify(k));
+        };
+        const guide = form('guidebookFormMain');
+        if (guide && propName(guide.chain[3]?.callee) === 'divider' &&
+            [1,2].every(i => message(guide.chain[i],'button') && isStr(guide.chain[i].arguments[1]))) {
+            replace(guide.title);
+            for (const [index,name] of [[1,'changeLog2'],[2,'changeLog1']]) {
+                const button = message(guide.chain[index],'button'), title = form(name)?.title;
+                if (literal(title) && literal(button)?.startsWith(literal(title) + '\n')) {
+                    replace(button);
+                    replace(title);
+                }
+            }
+        }
+
+        const wand = form('openWandIncantationSelectionMenu');
+        if (!wand || !imported('./spells_v2/definitions.js', s => s.imported?.name === table && s.local.name === table)) return '';
+        const mapping = opts.incantationDefinitions.body.flatMap(n => n.type === 'ExportNamedDeclaration' ?
+            n.declaration?.declarations || [] : []).find(d => d.id.name === table)?.init;
+        if (mapping?.type !== 'ObjectExpression') return '';
+        const names = mapping.properties.filter(p => propKey(p) && isStr(field(p.value,'infused')))
+            .map(p => literal(field(p.value,'selected'))).filter(Boolean);
+        if (!names.length) return '';
+        const body = message(wand.chain[1],'body');
+        if (body?.type !== 'TemplateLiteral' || body.expressions.length !== 2) return '';
+        const [slots,choice] = body.expressions;
+        if (body.quasis[2].value.cooked || !body.quasis[1].value.cooked?.includes('\n') ||
+            code(slots) !== 'wandData.availableIncantationSlots' || choice.type !== 'ConditionalExpression' ||
+            code(choice.test.left) !== 'wandData.selectedIncantation' || choice.test.operator !== '===' ||
+            choice.test.right?.value !== 'none' || code(choice.alternate) !== table + '[wandData.selectedIncantation]?.selected') return '';
+        replace(wand.title);
+        let button;
+        for (const stmt of wand.body) {
+            const loop = stmt.consequent?.body?.[0], call = loop?.body?.body?.[0]?.expression;
+            const value = message(call,'button');
+            if (!value || call.callee.object.name !== 'form' || call.arguments.length !== 2) continue;
+            if (loop.type === 'ForStatement' && loop.test?.right?.name === 'remainingSlots' && isStr(call.arguments[1])) replace(value);
+            if (loop.type === 'ForOfStatement' && code(loop.right) === 'wandData.infusedIncantations' &&
+                loop.left.declarations?.[0]?.id.name === 'incantation' && call.arguments[1].expressions?.[0]?.name === 'incantation' &&
+                value.type === 'TemplateLiteral' && value.quasis.every(q => !q.value.cooked) &&
+                value.expressions.length === 1 && code(value.expressions[0]) === table + '[incantation]?.selected') button = value;
+        }
+        const lits = body.quasis.map(q => q.value.cooked), none = key(literal(choice.consequent));
+        const pattern = patterns.find(([,parts]) => parts.length === lits.length && parts.every((s,i) => s === lits[i]))?.[0];
+        if (opts.injectRuntime === false || !button || !none || !pattern || !display(lits.join('x'))) return '';
+        const pick = RT + '_incantation';
+        overrides.set(button.parent.parent, () => `${pick}(${code(button)})`);
+        const selected = `${code(choice.test)} ? {translate:${JSON.stringify(none)}} : ${pick}(String(${code(choice.alternate)}))`;
+        overrides.set(body.parent.parent, () =>
+            `{translate:${JSON.stringify(pattern)},with:{rawtext:[{text:String(${code(slots)})},${selected}]}}`);
+        return `const ${pick} = value => {
+    const hit = ${JSON.stringify(names.filter(display))}.includes(value) && ${RT}.T(value).rawtext;
+    return hit?.length === 1 && hit[0].translate && !hit[0].with ? hit[0] : {translate:value};
+};\n`;
+    }
+
     function processScript(source, file, ctx, opts = {}) {
         // 动作栏先按技能名切掉消息开头。第二条正则没有词边界，"Blink" 会切进 "Blinked"，玩家看到 "ed 5 blocks!"。
         let hudBoundary = false;
@@ -6859,6 +6952,8 @@ function ${tag}Bar(lines, entries, sep) {
 
         // Adapt the display values after extraction so the existing keys and
         // registrations stay in their original order.
+        const adventure = opts.incantationDefinitions && adventureFormEdits(ast, src, ctx, opts, exact, patterns, overrides, RT);
+        if (adventure) usesRuntime = true;
         let oreImport = '', oreAdapter = '';
         if (ore?.initializers.size) {
             usesRuntime = true;
@@ -7309,6 +7404,7 @@ ${feedbackAdapter}        read(text,rules) {
             head = body.slice(0, nl + 1);
             body = body.slice(nl + 1);
         }
+        if (adventure) body = adventure + body;
         if (brandAdapter) body = brandAdapter + body;
         if (bakedLore) body = bakedLoreHelper(RT) + body;
         if (opts.gangTag && overrides.has(opts.gangTag.value)) {

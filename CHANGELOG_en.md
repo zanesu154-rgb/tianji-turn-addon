@@ -4,10 +4,11 @@ Grouped by date; each day shows the last version of that day (the current versio
 
 [简体中文](CHANGELOG.md)
 
-## 2026.12.19-197 (2026-12-19)
+## 2026.12.19-198 (2026-12-19)
 
 ### Fixed
 
+- AdventureCraft guide and staff forms now translate plain labels passed as keys and keep valid dynamic keys working (#190).
 - Script commands that contain literal private-use placeholder sequences now stay intact instead of interrupting conversion (#357).
 
 ## 2026.12.16-196 (2026-12-16)
