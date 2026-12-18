@@ -5252,7 +5252,33 @@ function ${tag}Bar(lines, entries, sep) {
                 if (isStr(tip)) labels.add(tip.value);
             }
         }
-        return { songs, ore:{titles, initializers, updates, options, views, setters, forwarded, controls, feedback} };
+        // #382. After color removal, "/function name (help)" resembles a JS
+        // function declaration. Only reconsider private constants shared by
+        // direct messages to the same native players who own the forms.
+        const notices = [], owners = new Set();
+        for (const form of forms) {
+            const init = form.declaration.init;
+            if (!isForm(init) || !init.arguments.length) continue;
+            const player = resolve(init.arguments[0]);
+            if (player && !player.refs.some(isWrite)) owners.add(player);
+        }
+        for (const d of locals) {
+            if (!owners.size || d.parent.kind !== 'const' || d.parent.parent !== ast) continue;
+            const n = d.init, text = isStr(n) ? n.value :
+                n?.type === 'TemplateLiteral' && !n.expressions.length ? n.quasis[0].value.cooked : null;
+            if (!text?.includes('/function ') || /[\r\n{};]/.test(text) || NS.hasKeyRefs(text) ||
+                looksLikeText(text,'strict') || !looksLikeText(NS.stripFormatting(text)
+                    .replace(/\s\/function +\w+ +(?=\()/g,' command '),'strict')) continue;
+            const binding = resolve(d.id);
+            if (binding?.declaration !== d || binding.refs.length < 2) continue;
+            if (binding.refs.every(ref => {
+                const call = ref.parent, m = call.callee;
+                return call.type === 'CallExpression' && !call.optional && call.arguments.length === 1 &&
+                    call.arguments[0] === ref && propName(m) === 'sendMessage' && !m.computed && !m.optional &&
+                    owners.has(resolve(m.object));
+            })) notices.push({text,refs:binding.refs,name:d.id.name});
+        }
+        return { songs, ore:{titles, initializers, updates, options, views, setters, forwarded, controls, feedback, notices} };
     }
 
     // #190. These four native forms put display text in a single translate node.
@@ -7866,6 +7892,15 @@ function ${tag}Bar(lines, entries, sep) {
         // registrations stay in their original order.
         const adventure = opts.incantationDefinitions && adventureFormEdits(ast, src, ctx, opts, exact, patterns, overrides, RT);
         if (adventure) usesRuntime = true;
+        // Keep the message out of the general lookup table. A user can type
+        // the same text into a search field or use it as a song name.
+        for (const {text,refs,name} of ore?.notices || []) {
+            if (colliding.has('sendMessage') || !refs.every(ref => overrides.has(ref)) ||
+                ctx.isKey(text) || opts.uiCompared?.has(NS.stripFormatting(text).trim())) continue;
+            const base = keyBase('notice.' + sanitizeKeyPart(name));
+            const key = ctx.alloc(base, text, {file,kind:'script',scope:base,nameAlias:false});
+            for (const ref of refs) overrides.set(ref, () => '{rawtext:[{translate:' + JSON.stringify(key) + '}]}');
+        }
         let oreImport = '', oreAdapter = '';
         if (ore?.initializers.size) {
             usesRuntime = true;
