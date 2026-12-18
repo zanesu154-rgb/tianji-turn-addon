@@ -37,6 +37,7 @@
             });
         }
         if (style === 'bta-narrator') return s.replaceAll('{p}', '%1$s');
+        if (style === 'bta-joined') return s.replaceAll('{t}', '%1$s');
         if (style === 'sando') return s.replace(/%%|%([1-9][0-9]*)(?![0-9$])/g, (match, index) => index ? `%${index}$s` : match);
         if (style === 'bta-slot-jackpot') return s.replaceAll('{0}', '%1$s')
             .replace(/%1\$s%(?![%\w$])/g, '%1$s%%');

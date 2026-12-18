@@ -784,6 +784,9 @@
         // ---------------- 3. 预扫描 UI / 脚本 ----------------
         const uiData = [];
         const scriptInfos = new Map();
+        const importsTeamText = file => scriptInfos.get(file)?.ast?.body.some(n =>
+            n.type === 'ImportDeclaration' && n.source.value === './i18n.js' &&
+            n.specifiers.some(s => s.type === 'ImportSpecifier' && s.imported.name === 't' && s.local.name === 't'));
         let colonPrefix = false;
         const convertedScripts = new Set();
         const playbackSites = new Map();
@@ -1293,7 +1296,7 @@
                             rows[0].get('es_ES')?.value === es) recover(narrator, id, en, pattern);
                     };
                     field(148, 'c_joined', '§a[Blockball] You now play for {t}', '§a[Blockball] Ahora juegas en {t}',
-                        /^§a\[[^\]{}%§\r\n]+\] [^{}%§\r\n]*\{t\}\s*§a[^{}%§\r\n]+$/);
+                        /^§a\[[^\]{}%§\r\n]+\] [^{}%§\r\n]*(?:\{t\}|%1\$s)\s*§a[^{}%§\r\n]+$/);
                     field(127, 't_foul_sub', '§f{a} §7on §f{b}', '§f{a} §7sobre §f{b}',
                         /^§f\{a\} §7[^{}%§\r\n]+ §f\{b\} §7[^{}%§\r\n]+$/);
                 }
@@ -1613,6 +1616,7 @@
                             if (rel !== folder + (site.dictionary || 'i18n.js') && rel !== site.sharedDictionary) return false;
                             const root = pk.root ? pk.root + '/' : '';
                             if (site.menuAmount && !menuAmountSites.get(root + folder)?.has(site)) return false;
+                            if (site.joined && !importsTeamText(root + folder + site.file)) return false;
                             return scriptInfos.has(root + folder + site.file) &&
                                 (!site.sharedDictionary || NS.btaSharedSlotDictionaries(
                                     scriptInfos.get(root + 'scripts/bta/i18n.js')?.ast,
@@ -2375,8 +2379,8 @@
         const singleSlotSitesByRp = new Map(), bankHistoryByRp = new Map(), taxiEntryByRp = new Map();
         const paytableByRp = new Map();
 
-        const narratorAlias = (key, language) => `${key}.lfmc_narrator_${language}`;
-        const narratorAliasesByRp = new Map();
+        const ballAlias = (kind, key, language) => `${key}.lfmc_${kind}_${language}`;
+        const ballAliasesByRp = new Map();
         for (const [bp, resource] of pairOf) {
             const pack = packs.find(pk => pk.root === bp);
             if (pack?.manifest?.header?.version?.join?.('.') !== '2.7.0') continue;
@@ -2433,6 +2437,7 @@
                 if (site.paytableNote) continue;
                 const siteFolder = site.directory ? folder.replace(/bta\/$/, site.directory + '/') : folder;
                 const file = siteFolder + site.file;
+                if (site.joined && !importsTeamText(file)) continue;
                 const dictionary = siteFolder + (site.dictionary || 'i18n.js');
                 const luckyResult = site.luckyWin || site.luckyMult || site.luckyDaily;
                 const ui = site.currentBet || site.slotBalance || site.slotWin || luckyResult || site.coinResult ? siteFolder + 'ui.js' : null;
@@ -2466,6 +2471,8 @@
                         const value = entry.map.get(key);
                         if (!value) continue;
                         const normalized = slotTemplate(value);
+                        if (site.joined && (/[{}\r\n]|\\n|~LINEBREAK~/.test(normalized) ||
+                            entry.raw.match(/^\s*script\.i18n\.str_148\s*=/gm)?.length !== 1)) continue;
                         if ((site.slotBalance || site.coinBalance) && (!normalized.endsWith('§r') || /[\r\n]|\\n|~LINEBREAK~/.test(normalized))) continue;
                         if ((site.slotWin || luckyResult || site.coinResult || site.menuAmount) && /[\r\n]|\\n|~LINEBREAK~/.test(normalized)) continue;
                         if (!originals.has(normalized) && slots.every(slot => normalized.split(slot).length === 2) &&
@@ -2477,13 +2484,14 @@
                     templates.push({ lang, key, sources: [source, alternate].filter(Boolean).map(slotTemplate), translations });
                     if (!site.coinFace) ctx.numberedScriptKeys.set(key, style);
                 }
-                if (!templates.length && !site.narrator) continue;
+                if (!templates.length && !site.narrator && !site.joined) continue;
                 if (!singleSlotSitesByRp.has(resource.root)) singleSlotSitesByRp.set(resource.root, []);
                 singleSlotSitesByRp.get(resource.root).push({ file, site, templates, hud, missions, ui, balanceScript });
-                if (site.narrator) {
-                    if (!narratorAliasesByRp.has(resource.root)) narratorAliasesByRp.set(resource.root, new Set());
-                    const aliases = narratorAliasesByRp.get(resource.root);
-                    for (const [, key] of site.keys) for (const language of ['en', 'es']) aliases.add(narratorAlias(key, language));
+                if (site.narrator || site.joined) {
+                    if (!ballAliasesByRp.has(resource.root)) ballAliasesByRp.set(resource.root, new Set());
+                    const aliases = ballAliasesByRp.get(resource.root);
+                    const kind = site.joined ? 'joined' : 'narrator';
+                    for (const [, key] of site.keys) for (const language of ['en', 'es']) aliases.add(ballAlias(kind, key, language));
                 }
             }
         }
@@ -2548,7 +2556,7 @@
                     let junk = junkByPack.get(pk.root);
                     for (const e of langs.values()) for (const k of e.map.keys()) {
                         if (!cand.has(k) || used.has(k) || walletAliasesByRp.get(pk.root)?.has(k) ||
-                            narratorAliasesByRp.get(pk.root)?.has(k)) continue;
+                            ballAliasesByRp.get(pk.root)?.has(k)) continue;
                         if (!junk) { junk = new Set(); junkByPack.set(pk.root, junk); }
                         if (!junk.has(k)) { junk.add(k); n++; }
                     }
@@ -2900,12 +2908,23 @@
             }
             if (translated) pending.set(file, patched);
         };
-        const writeNarratorFallbacks = (file, aliases, templates, output) => {
-            const heading = `${MARK} BTA narrator fallback`;
-            const automatic = '\t# LFMC narrator fallback';
-            const files = output.map(({ locale, path, raw, table }) => ({
-                locale, path, raw, table, notes: NS.langNotes(raw, MARK), added: new Map(),
-            }));
+        const writeBallFallbacks = (file, site, aliases, templates, output) => {
+            const kind = site.joined ? 'joined' : 'narrator';
+            const heading = `${MARK} BTA ${kind} fallback`;
+            const automatic = '\t# LFMC ' + kind + ' fallback';
+            const files = output.map(({ locale, path, raw, table }) => {
+                raw = pending.get(path) ?? raw;
+                // A hand-written duplicate can follow an old automatic line.
+                const manual = new Set();
+                for (const line of raw.split('\n')) {
+                    const i = line.indexOf('=');
+                    if (i > 0 && !line.trimEnd().endsWith(automatic)) {
+                        const key = line.slice(0,i).trim();
+                        if (aliases.has(key)) manual.add(key);
+                    }
+                }
+                return { locale, path, raw, table, manual, added: new Map() };
+            });
             const hasDefault = files.some(({ locale }) => locale === 'en_US');
             const routes = {};
             for (const { lang, key, sources, translations } of templates) {
@@ -2914,9 +2933,9 @@
                 if (!localized.length) continue;
                 const fallbackKeys = {};
                 if (hasDefault) for (const [i, language] of ['en', 'es'].entries()) {
-                    const alias = narratorAlias(key, language);
+                    const alias = ballAlias(kind, key, language);
                     if (authorKeys.has(alias) || ctx.entries.has(alias) || ctx.referenced.has(alias) ||
-                        files.some(({ table, notes }) => table.has(alias) && notes.get(alias)?.tail !== automatic)) continue;
+                        files.some(({ manual }) => manual.has(alias))) continue;
                     fallbackKeys[language] = alias;
                     for (const row of files) {
                         const value = localized.includes(row) ? row.table.get(key) : sources[i];
@@ -2935,7 +2954,9 @@
                 pending.set(path, rows.length
                     ? preserved.replace(/\s*$/, '\n') + `\n${heading}\n${rows.join('\n')}\n` : preserved);
             }
-            if (Object.keys(routes).length) pending.set(file, NS.patchBtaNarrator(pending.get(file), routes));
+            if (Object.keys(routes).length) pending.set(file, site.joined
+                ? NS.patchBtaJoined(pending.get(file), site, routes.c_joined)
+                : NS.patchBtaNarrator(pending.get(file), routes));
         };
         const writeSingleSlotSites = (pk, languages) => {
             const sites = singleSlotSitesByRp.get(pk.root);
@@ -2953,8 +2974,8 @@
             const luckyResults = new Map();
             const coinResults = new Map(), menuBalances = new Map(), amountButtons = new Map();
             for (const { file, site, templates, hud, missions, ui, balanceScript } of sites) {
-                if (site.narrator) {
-                    writeNarratorFallbacks(file, narratorAliasesByRp.get(pk.root), templates, output);
+                if (site.narrator || site.joined) {
+                    writeBallFallbacks(file, site, ballAliasesByRp.get(pk.root), templates, output);
                     continue;
                 }
                 const routes = {};

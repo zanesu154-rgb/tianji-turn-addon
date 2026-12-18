@@ -6409,9 +6409,10 @@ function ${tag}Bar(lines, entries, sep) {
             const dynamic = namedMessagePatterns(namedTable, g, firstNode);
             const numbered = dynamic?.style || (authorEntry && [...g.values()].some(nd =>
                 NS.numberedValue(nd.value, 'sando') !== nd.value) ? 'sando' : false);
-            const narratorSlot = singleSlotNodes.get(firstNode) === 'bta-narrator';
+            const slot = singleSlotNodes.get(firstNode);
+            const ballSlot = slot === 'bta-narrator' || slot === 'bta-joined';
             const key = ctx.alloc(keyBase('str'), firstNode.value, g.entryId
-                ? { file, kind: 'script', scope: 'dict:' + file + '\0' + g.entryId, hint: 'str', numbered: numbered || (narratorSlot && 'bta-narrator') }
+                ? { file, kind: 'script', scope: 'dict:' + file + '\0' + g.entryId, hint: 'str', numbered: numbered || (ballSlot && slot) }
                 : meta('str'));
             if (authorEntry) {
                 soldierEntries.push([authorEntry, key, [...g.values()].map(nd => nd.value)]);
@@ -9426,6 +9427,10 @@ function __lfmcBtaCombatLine(text) {
         return pairs.values();
     };
     const btaSingleSlotSites = [
+        {
+            directory: 'ball', file: 'core.js', slotStyle: 'bta-joined', joined: true,
+            keys: [['c_joined', 'script.i18n.str_148', '§a[Blockball] You now play for {t}', '§a[Blockball] Ahora juegas en {t}']],
+        },
         ...btaMenuAmounts,
         ...Object.keys(btaBalanceConsumers).map(file => ({ ...btaSlotBalance, file, menuBalance: true })),
         btaPaytableBonusSite, btaPaytableWildSite, btaPaytableJackpotSite,
@@ -9594,6 +9599,18 @@ function __lfmcBtaCombatLine(text) {
     ];
 
     function btaSingleSlotNodes(ast, site, shared = false) {
+        if (site.joined) {
+            const table = ast.body.flatMap(n => n.declaration?.declarations || [])
+                .find(d => d.id.name === 'L')?.init;
+            const property = (obj, name) => {
+                if (obj?.type !== 'ObjectExpression') return;
+                const fields = obj.properties.filter(p => !p.computed && propKey(p) === name);
+                if (fields.length === 1) return fields[0].value;
+            };
+            const [[name,, en, es]] = site.keys;
+            const nodes = ['en','es'].map(lang => property(property(table, lang), name));
+            return nodes[0]?.value === en && nodes[1]?.value === es ? nodes : [];
+        }
         if (site.narrator) {
             const declaration = ast.body.flatMap(node => node.declaration?.declarations ?? [])
                 .find(node => node.id.name === 'NARR');
@@ -9623,12 +9640,13 @@ function __lfmcBtaCombatLine(text) {
     }
 
     function btaSingleSlotDictionary(dict, ast, site, shared = false) {
-        if (site.narrator) return !!dict && !!ast && btaSingleSlotNodes(ast, site).length === 2 * site.keys.length &&
+        if (site.narrator || site.joined) return !!dict && !!ast && btaSingleSlotNodes(ast, site).length === 2 * site.keys.length &&
             site.keys.every(([, key, en, es]) => [en, es].every(source => dict.includes(JSON.stringify([source, key]))));
         return !!dict && !!ast && btaSingleSlotNodes(ast, site, shared).length === site.keys.length * (site.pairedField ? 2 : 1) &&
             site.keys.every(([, key, source]) => dict.includes(JSON.stringify([source, key])));
     }
 
+    const btaJoinedCall = 'export function msgT(p, key, params) { try { p.sendMessage(__i18n_playerChat(p, (t(p, key, params)))); } catch {} }';
     const btaEscortRouteMarker = '/* LFMC escort routes */ {}';
     const btaNarratorLine = /    try \{ p\.sendMessage\(\w+_playerChat\(p, \(n\.prefix \+ arr\[idx % arr\.length\]\.replace\("\{p\}", name \?\? "\?"\)\)\)\); \} catch \{\}/g;
     NS.btaNarratorFields = (script, ast) => {
@@ -9639,6 +9657,11 @@ function __lfmcBtaCombatLine(text) {
     };
 
     function btaSingleSlotSite(script, dictionary, ast, site, hud, missions) {
+        if (site.joined) return !!script?.includes(btaJoinedCall) &&
+            script.indexOf(btaJoinedCall) === script.lastIndexOf(btaJoinedCall) &&
+            script.includes('import { t } from "./i18n.js";') &&
+            script.includes('import { Player as __i18n_ChatPlayer } from "@minecraft/server";') &&
+            btaSingleSlotDictionary(dictionary, ast, site);
         if (site.coinResult) return btaCoinResultCall(script, site);
         if (site.luckyWin || site.luckyMult || site.luckyDaily) return btaLuckyResultCall(script, site);
         if (site.slotWin) return btaSlotWinCall(script);
@@ -10070,6 +10093,32 @@ ${btaReadLocale}
       })()`);
     };
 
+    // t() resolves the argument before the exact-message lookup. Read the
+    // rendered team once, including the author's colour, only for c_joined.
+    NS.patchBtaJoined = (script, site, route) => {
+        const prefixes = site.keys[0].slice(2).map(source => source.slice(0, -3));
+        return script.replace(btaJoinedCall, () => `export function msgT(p, key, params) {
+  try {
+    const message = t(p, key, params);
+    if (key === "c_joined" && p instanceof __i18n_ChatPlayer && typeof message === "string") {
+      const prefixes = ${JSON.stringify(prefixes)};
+      const i = prefixes.findIndex(prefix => message.startsWith(prefix));
+      if (i >= 0) {
+        const team = message.slice(prefixes[i].length);
+        const route = ${JSON.stringify(route)};
+${btaReadLocale}
+        const translated = locale ? (route.locales.includes(locale) ? route.key : null)
+          : route.fallbackKeys[i === 0 ? "en" : "es"];
+        if (translated && /^§[bc]/.test(team)) {
+          p.sendMessage({ rawtext: [{ translate: translated, with: { rawtext: [{ text: team }] } }] });
+          return;
+        }
+      }
+    }
+    p.sendMessage(__i18n_playerChat(p, message));
+  } catch {}
+}`);
+    };
     NS.patchBtaNarrator = (script, routes) => script.replace(btaNarratorLine, (fallback) => `    const route = (${JSON.stringify(routes)})[type + ":" + (idx % arr.length)];
 ${btaReadLocale}
     const translated = route && (locale ? (route.locales.includes(locale) ? route.key : null)
