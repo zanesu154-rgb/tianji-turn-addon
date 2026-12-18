@@ -2525,6 +2525,56 @@
             const ownsCasinoKey = ({ key }) => ctx.keyFiles.get(key)?.size === 1 && ctx.keyFiles.get(key).has(casinoDict);
             const options = rouletteOptions.get(casinoDict), game = casino + 'games/shared.js';
             const shared = pending.get(game);
+            const roundFields = NS.btaRoundFields(shared,casinoAst);
+            const rt = roundFields.length && /^(\w+)\.reg\(/m.exec(casinoLang)?.[1];
+            if (rt && pending.get(casinoCore)?.includes('export function bar(p, text)')) {
+                const rules = [];
+                const norm = value => NS.numberedValue(value,true);
+                const valid = value => validNumberedLine(value,{style:true,slots:1}) && !/[{}]/.test(norm(value));
+                const foreign = k => authorKeys.has(k) || [...packLangs].some(([root,tables]) =>
+                    root !== resource.root && [...tables.values()].some(({map}) => map.has(k)));
+                const unique = (entry,k) => entry.raw.match(new RegExp('^\\s*' + k.replace(/\./g,'\\.') + '\\s*=', 'gm'))?.length === 1;
+                const routes = roundFields.map(row => [...row,ctx.dedupe.get('script\u0000' + row[2])])
+                    .filter(([,,source,key]) => ownsCasinoKey({key}) && casinoLang.includes(JSON.stringify([source,key])));
+                const english = input.get('en_US'), en = english?.map, zh = input.get('zh_CN')?.map;
+                for (const [locale,prior,source,key] of routes) {
+                    // #384. A display template must not renumber the dictionary
+                    // or change its {0} literals during a subsequent import.
+                    const alias = 'script.lang.round_in.' + locale;
+                    // A malformed or conflicting language must not erase other
+                    // translations when the route is disabled.
+                    if (ctx.prevKeys.has(alias) && [...input.values()].some(e => e.map.has(alias))) ctx.claimed.add(alias);
+                    if (foreign(alias) || ctx.keyFiles.has(alias) || ctx.entries.has(alias) || ctx.referenced.has(alias) ||
+                        en?.has(alias) && norm(en.get(alias)) !== norm(source) ||
+                        [...input.values()].some(e => e.map.has(alias) && (!valid(e.map.get(alias)) || !unique(e,alias)))) continue;
+                    const translations = new Map();
+                    const verified = en?.has(key) && norm(en.get(key)) === norm(source) && unique(english,key);
+                    for (const [lang,entry] of input) {
+                        const value = entry.map.get(key), old = entry.map.get(prior);
+                        if (entry.map.has(alias) && norm(entry.map.get(alias)) !== norm(source)) continue;
+                        // In a partial Chinese import both countdowns have the same
+                        // shape. A positional match alone cannot identify the language.
+                        if (verified && value && valid(value) && norm(value) !== norm(source) && unique(entry,key) &&
+                            !foreign(key)) translations.set(lang,norm(value));
+                        else if (lang === 'zh_CN' && old && valid(old) && /%1\$s(?:§.)*\s*秒/.test(norm(old)) &&
+                            ![...(en || [])].some(([k,v]) => k !== alias && norm(v) === norm(source)) &&
+                            !en?.has(prior) && (routes.some(r => r[3] === prior) || !ctx.keyFiles.has(prior) && !ctx.claimed.has(prior)) &&
+                            !ctx.referenced.has(prior) && ctx.prevKeys.has(prior) && !foreign(prior) && unique(entry,prior)) {
+                            translations.set(lang,norm(old));
+                        }
+                    }
+                    const fallback = zh?.get(alias);
+                    if (fallback && norm(fallback) === norm(source) && translations.has('zh_CN')) {
+                        ctx.sourceOverride.set(alias,{value:translations.get('zh_CN'),olds:[fallback],oldLabels:new Map([['zh_CN',fallback]])});
+                    }
+                    ctx.keyFiles.set(alias,new Set([casinoDict]));
+                    ctx.entries.set(alias,{value:norm(source),file:casinoDict,kind:'script'});
+                    ctx.translations.set(alias,translations);
+                    ctx.numberedScriptKeys.set(alias,true);
+                    rules.push([alias,...source.split('{0}')]);
+                }
+                if (rules.length) pending.set(casinoDict, casinoLang + '\n' + rt + '.regNumbered(' + JSON.stringify(rules) + ');\n');
+            }
             if (options && shared && options.fields.every(row => ownsCasinoKey(row) &&
                     casinoLang?.includes(JSON.stringify([row.source,row.key])))) {
                 const head = /f\.dropdown\(([\w$]+)\.M\(t\(pp, key\)\), \[\1\.M\(t\(pp, 'none'\)\), \.\.\./.exec(shared);

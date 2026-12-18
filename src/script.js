@@ -10576,6 +10576,24 @@ ${btaReadLocale}
     const btaPaytableInfo = "  await info(p, t(p, 'paytable'), L.join('\\n'));";
     const btaInfoBody = /(export async function info\(p, titleText, body)\)(\s*\{\s*const f = new ActionFormData\(\)\.title\(\w+\.M\(titleText\)\)\.body\()(\w+\.M\(body\))(?=\)\.button\()/g;
 
+    // #384. The four games share one timer. The casino substitutes an
+    // integer before the same line reaches the direct and combined HUD.
+    NS.btaRoundFields = (script, ast) => {
+        const tick = "for (const pl of playersNear(ent, 16)) bar(pl, t(pl, 'round_in', left));";
+        if (!ast || !script?.includes('function startRound(ent, s, betTime, run) {') ||
+            !/import\s*\{[^}]*\bt\b[^}]*\bbar\b[^}]*\}\s*from\s*['"]\.\.\/core\.js['"]/.test(script) ||
+            !script.includes('const left = Math.ceil((s.endAt - system.currentTick) / 20);') ||
+            script.split(tick).length !== 2) return [];
+        const site = { dictionary:'lang.js', field:'round_in', keys:[
+            ['en','script.lang.str_177','Round starts in §e{0}s'],
+            ['es','script.lang.str_637','La ronda empieza en §e{0}s']
+        ] };
+        if (btaSingleSlotNodes(ast,site).length !== 2) return [];
+        const counts = new Map(site.keys.map(([,,s]) => [s,0]));
+        walk(ast,n => { if (isStr(n) && counts.has(n.value)) counts.set(n.value,counts.get(n.value)+1); });
+        return site.keys.filter(([,,s]) => counts.get(s) === 1);
+    };
+
     function btaPaytableFields(ast) {
         if (!ast) return [];
         return btaPaytableLabels.flatMap(([id, enKey, esKey, en, es]) =>
