@@ -547,6 +547,43 @@ const ${rt}_equipmentTag = (name, c) => {
             !(id.startsWith('itemGive[') && to.includes('|'));
     };
 
+    // #171: the receiver tutorial reuses TextPrimitive objects. Keep the
+    // original text in its event queue and cache, baking only the two displays.
+    function bakeReceiverLabels(ast, exact, bakeOf, overrides) {
+        const ctor = ast.body.filter(n => n.type === 'ImportDeclaration' && n.source.value === '@minecraft/server')
+            .flatMap(n => n.specifiers).find(s => s.imported?.name === 'TextPrimitive')?.local.name;
+        const fn = ast.body.find(n => n.type === 'FunctionDeclaration' && n.id.name === 'abt');
+        if (!ctor || !fn || fn.params[1]?.type !== 'Identifier' || fn.params[2]?.type !== 'Identifier') return;
+        const key = fn.params[1].name, value = fn.params[2].name;
+        let create, update;
+        walk(fn.body, n => {
+            if (n.type === 'NewExpression' && n.callee.name === ctor && n.arguments[1]?.name === value) create = n.arguments[1];
+            if (n.type === 'CallExpression' && propName(n.callee) === 'setText' &&
+                propName(n.callee.object) === 'prim' && n.arguments[0]?.name === value) update = n.arguments[0];
+        });
+        if (!create || !update) return;
+        const field = (obj, name) => obj?.properties?.find(p => propKey(p) === name)?.value;
+        let display = value;
+        for (const {expression: call} of ast.body) {
+            if (call?.type !== 'CallExpression' || propName(call.callee) !== 'push' || call.callee.object.name !== 'Wn') continue;
+            for (const row of field(call.arguments[0], 'events')?.elements || []) {
+                const event = row?.elements?.[1], label = field(event, 'label')?.value;
+                if (!/^pair[23]?$/.test(label)) continue;
+                const node = field(event, 'text');
+                const original = node?.type === 'TemplateLiteral' && !node.expressions.length ? node.quasis[0].value.cooked : node?.value;
+                if (typeof original !== 'string') continue;
+                const entry = exact.find(([s]) => s === original);
+                const translated = entry && bakeOf(entry[1]);
+                if (translated === original || !NS.validNameEdit(original, translated) || !NS.hasLetters(NS.stripFormatting(translated))) continue;
+                // The dispatcher prepends §f. A missing row must not fall back to
+                // a shorter caption or translate unrelated names by value.
+                display = `${key} === ${JSON.stringify('lb:' + label)} && ${value} === ${JSON.stringify('§f' + original)} ? ${JSON.stringify('§f' + translated)} : ${display}`;
+            }
+        }
+        if (display === value) return;
+        for (const arg of [create, update]) overrides.set(arg, () => '(' + display + ')');
+    }
+
     // #305: a sibling module can own both the RawMessage writer and
     // the reader for the same first-line identifier. Only restore lore
     // for code that consumes this metadata, never for arbitrary displays.
@@ -7784,6 +7821,9 @@ ${feedbackAdapter}        read(text,rules) {
             const { id, index, args = [] } = edit;
             const key = index ? JSON.stringify(id + '.') + ' + ' + index : JSON.stringify(id);
             overrides.set(node, () => `${RT}_tag(${key}, ${index ? renderOrig(node) : 'null'}${args.map(a=>', ' + render(a)).join('')})`);
+        }
+        if (injectRuntime && opts.bakeOf && /(?:^|\/)scripts\/rc_bv\/main\.js$/.test(file)) {
+            bakeReceiverLabels(ast, exact, opts.bakeOf, overrides);
         }
         if (!usesGL) srcPats.length = 0;
         const hasRegistrations = exact.length > 0 || patterns.length > 0 || srcPats.length > 0 || deferredTopics.length > 0;
