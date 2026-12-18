@@ -8600,6 +8600,75 @@ const ${rt}_tag = (id, source, ...args) => {
     NS.btaDutyProvider = btaDutyProvider;
     NS.btaDutyHud = btaDutyHud;
     NS.btaWantedSite = btaWantedSite;
+
+    // BTA6 2.7.0: a citizen's name can be arbitrary. Mark only these two sends,
+    // after extraction, so the original name read and random draw stay in place.
+    NS.patchBtaNpcChat = (core, life, traffic, dictionary, owns) => {
+        const prefix = '"§6[§cBTA§6]§r "';
+        const rt = /const (\w+)_playerChat = \(player, message, prefix\) => \{/.exec(core)?.[1];
+        if (!rt || !core.includes(`export const PREFIX = ${prefix};`)) return null;
+        const helper = `${rt}_playerChat`;
+        const dispatch = `export function send(p, text) { try { if (valid(p)) p.sendMessage(${helper}(p, (PREFIX + text), ${prefix})); } catch { } }`;
+        const map = `const mapped = ${rt}.M(text);`;
+        const unique = s => core.includes(s) && core.indexOf(s) === core.lastIndexOf(s);
+        if (!unique(dispatch) || !unique(map)) return null;
+        const marker = '"lfmc:bta:npc"';
+        const mark = (script, horn) => {
+            const call = horn ? 'send(p, "§7" + (ob.nameTag || "") + ": §f" + pick(hornLines[l]))'
+                : 'send(p, "§e" + name + ": §f" + line)';
+            if (!script?.includes(call) || script.indexOf(call) !== script.lastIndexOf(call)) return script;
+            let ast;
+            try { ast = parse(script); } catch { return script; }
+            const imported = (from, name) => ast.body.some(n => n.type === 'ImportDeclaration' && n.source.value === from &&
+                n.specifiers.some(sp => sp.imported?.name === name && sp.local.name === name));
+            if (!imported('./core.js', 'send') ||
+                !(horn ? imported('./core.js', 'pick') : imported('./dialogue.js', 'lineFor'))) return script;
+            const owner = ast.body.find(n => horn
+                ? n.type === 'FunctionDeclaration' && n.id.name === 'hornReact'
+                : n.type === 'ExpressionStatement' && script.startsWith('world.afterEvents.playerInteractWithEntity.subscribe(', n.start) &&
+                    script.slice(n.start, n.end).includes('emit("talkedTo", p, e)'));
+            if (!owner) return script;
+            const body = script.slice(owner.start, owner.end);
+            if (horn ? !body.includes('const l = p.getDynamicProperty("sando:lang") === "es" ? "es" : "en";')
+                : !body.includes('const name = (e.nameTag || t(p, "role.citizen")).replace(/§./g, "");') ||
+                  !body.includes('const line = level(p) >= 2 ? t(p, "talk.wanted") : (Math.random() < 0.15 ? t(p, "talk." + randInt(1, LINES)) : lineFor(p, e));')) return script;
+            let found = false, shadow = false;
+            walk(owner, n => {
+                if (n.type === 'Identifier' && (n.name === 'send' || n.name === (horn ? 'pick' : 'lineFor')) &&
+                    (n.parent.type !== 'CallExpression' || n.parent.callee !== n)) shadow = true;
+                if (n.type === 'CallExpression' && n.callee.name === 'send' && script.slice(n.start, n.end) === call) found = true;
+            });
+            return found && !shadow ? script.replace(call, () => call.slice(0, -1) + ', ' + marker + ')') : script;
+        };
+        const talk = mark(life, false), horn = mark(traffic, true);
+        if (talk === life && horn === traffic) return null;
+        // Preserve existing successful mappings. The generic folded comparison
+        // can drop the cross on the short English "Vet", so keep it as text.
+        const vets = dictionary?.includes('"role.vet": "Vet"')
+            ? [...dictionary.matchAll(/\["Vet","(script\.i18n\.str(?:_\d+)?)"\]/g)] : [];
+        const vetKey = vets.length === 1 && owns(vets[0][1]) ? JSON.stringify(vets[0][1]) : 'null';
+        const patched = core.replace(dispatch, () => dispatch.replace(prefix, prefix + ', arguments[2] === ' + marker))
+            .replace(`const ${helper} = (player, message, prefix)`, `const ${helper} = (player, message, prefix, npc)`)
+            .replace(map, () => `${map}
+        if (npc) {
+            const cut = text.lastIndexOf(": §f");
+            if (cut >= 2) {
+                const who = text.slice(2, cut);
+                const vet = who === "✚ Vet" || who === "§a✚ Vet";
+                const line = ${rt}.M(text.slice(cut + 4));
+                const entry = line?.rawtext?.length === 1 && line.rawtext[0];
+                if (entry?.translate?.startsWith("script.") && !entry.with &&
+                    (vet || !mapped?.rawtext?.some(n => n.translate === entry.translate))) {
+                    const head = [{ text: prefix }];
+                    const key = ${vetKey};
+                    if (vet && key) head.push({ text: text.slice(0, cut - 3) }, { translate: key }, { text: ": §f" });
+                    else head.push({ text: text.slice(0, cut + 4) });
+                    return { rawtext: [...head, line] };
+                }
+            }
+        }`);
+        return [patched, talk, horn];
+    };
     // These BTA6 2.7.0 place nodes share historical keys with other dictionary
     // fields. Reuse the checked registrations only after the runtime verifies
     // a typed place record and its backing block.

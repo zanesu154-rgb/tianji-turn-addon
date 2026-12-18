@@ -1695,6 +1695,10 @@
             const scripts = Object.fromEntries(Object.entries(files).map(([role, path]) => [role, pending.get(path)]));
             const patched = NS.patchBtaPlaces(scripts, key => ctx.keyFiles.get(key)?.has(files.dictionary));
             if (patched) for (const [role, content] of Object.entries(patched)) pending.set(files[role], content);
+            const chat = ['core.js', 'life.js', 'traffic.js'].map(name => folder + name);
+            const npc = NS.patchBtaNpcChat(...chat.map(file => pending.get(file)), scripts.dictionary,
+                key => ctx.keyFiles.get(key)?.has(files.dictionary));
+            if (npc) chat.forEach((file, i) => { if (npc[i]) pending.set(file, npc[i]); });
             const hud = files.hud;
             const combatHud = NS.patchBtaCombatHud(pending.get(hud), pending.get(folder.replace(/bta\/$/, 'bod/sando/lang.js')));
             if (combatHud) pending.set(hud, combatHud);
