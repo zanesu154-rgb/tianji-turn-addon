@@ -634,8 +634,7 @@
             try { d = parseJsonLenient(await fs.readText(p)); } catch (e) { continue; }
             const it = d && d['minecraft:item'];
             if (!it || !it.description || typeof it.description.identifier !== 'string') continue;
-            const mc = it.description.menu_category;
-            if (mc && typeof mc === 'object' && (String(mc.category || '').toLowerCase() === 'none' || mc.is_hidden_in_commands === true)) continue;
+            if (NS.isHiddenFromCreative(it.description)) continue;
             ctx.visibleItemBlocks.add(it.description.identifier);
             const bp = it.components && it.components['minecraft:block_placer'];
             if (bp && bp.replace_block_item) { const b = typeof bp.block === 'string' ? bp.block : bp.block && bp.block.name; if (b) ctx.visibleItemBlocks.add(b); }

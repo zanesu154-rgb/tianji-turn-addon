@@ -4,10 +4,11 @@ Grouped by date; each day shows the last version of that day (the current versio
 
 [简体中文](CHANGELOG.md)
 
-## 2026.12.19-212 (2026-12-19)
+## 2026.12.19-213 (2026-12-19)
 
 ### Fixed
 
+- Fill missing names for items and blocks with explicit creative categories even when commands are hidden (#187).
 - BTA6 now retains the Blockball team message and its green reset after the team name when importing Chinese-only history (#205).
 - Fill missing names for brewing items in Caves & Kingdoms, disks and a disk core in Adrift, and the equipped grappling hook in More Mobs! (#187).
 - BTA6 civilian dialogue and horn messages now translate lines separately while preserving the ✚ before the veterinarian name and keeping unknown names intact (#199).
