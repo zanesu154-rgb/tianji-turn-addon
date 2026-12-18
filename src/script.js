@@ -4373,6 +4373,67 @@ function ${tag}Bar(lines, entries, sep) {
     }
     NS.playbackSite = playbackSite;
 
+    // #187. A captured dragon changes the orb's variant and lore, not its name.
+    // Only accept a stack passed unchanged to the nearby player's inventory.
+    NS.orbPickup = function (ast, orb) {
+        const imports = ast.body.filter(n => n.type === 'ImportDeclaration' && n.source.value === '@minecraft/server')
+            .flatMap(n => n.specifiers);
+        const native = (name, local) => imports.some(s => s.imported?.name === name && s.local.name === local);
+        const vars = body => body.flatMap(n => n.kind === 'const' ? n.declarations : []);
+        const call = (n, name, arg) => n?.type === 'CallExpression' && propName(n.callee) === name && n.arguments[0]?.value === arg;
+        for (const st of ast.body) {
+            const sub = st.expression, event = sub?.callee?.object;
+            if (sub?.type !== 'CallExpression' || propName(sub.callee) !== 'subscribe' ||
+                propName(event) !== 'scriptEventReceive' || propName(event.object) !== 'afterEvents' ||
+                !native('system',event.object.object.name)) continue;
+            const fn = sub.arguments[0], param = fn?.params?.[0]?.name;
+            if (!param || fn.body.type !== 'BlockStatement') continue;
+            const body = fn.body.body, bindings = vars(body);
+            const field = name => bindings.find(d => propName(d.init) === name && d.init.object.name === param)?.id.name;
+            const msg = field('message'), id = field('id'), sender = field('sourceEntity');
+            if (!msg || !id || !sender) continue;
+            const sw = body.find(n => n.type === 'SwitchStatement' && n.discriminant.name === msg);
+            const steps = sw?.cases.find(c => c.test?.value === 'pickup')?.consequent;
+            const guard = steps?.[0], test = guard?.test;
+            if (guard?.type !== 'IfStatement' || guard.consequent.type !== 'ReturnStatement' ||
+                !['!=','!=='].includes(test.operator) || test.left.name !== id || test.right.value !== orb) continue;
+            const [variant, item, player, inv] = vars(steps);
+            const attr = variant?.init, expr = item?.init, ctor = expr?.consequent;
+            if (propName(attr) !== 'value' || !call(attr.object,'getComponent','minecraft:variant') ||
+                attr.object.callee.object.name !== sender || expr?.type !== 'ConditionalExpression' ||
+                expr.test.operator !== '===' || expr.test.left.name !== variant.id.name || expr.test.right.value !== 1 ||
+                ctor.type !== 'NewExpression' || !native('ItemStack',ctor.callee.name) || ctor.arguments[0]?.value !== orb) continue;
+            const nearest = player?.init?.object, bag = inv?.init;
+            if (player?.init?.property?.value !== 0 || propName(nearest?.callee) !== 'getPlayers' ||
+                propName(nearest.callee.object) !== 'dimension' || nearest.callee.object.object.name !== sender ||
+                propName(bag) !== 'container' || !call(bag.object,'getComponent','minecraft:inventory') ||
+                bag.object.callee.object.name !== player.id.name || !inv.id.name || !item.id.name) continue;
+            const add = steps.find(n => propName(n.expression?.callee) === 'addItem')?.expression;
+            if (add?.type !== 'CallExpression' || add.callee.object.name !== inv.id.name ||
+                add.arguments[0]?.name !== item.id.name) continue;
+            let unsafe = false;
+            walk(fn, n => {
+                if (n.type === 'Identifier' && n.name === ctor.callee.name &&
+                    !(n.parent.type === 'NewExpression' && n.parent.callee === n)) unsafe = true;
+            });
+            // The only intervening exit is a full inventory. A different
+            // return could specifically exclude the filled variant.
+            for (const step of steps.slice(1, steps.findIndex(s => s.expression === add))) walk(step,n => {
+                if (['BreakStatement','ThrowStatement','ContinueStatement'].includes(n.type)) unsafe = true;
+                if (n.type === 'ReturnStatement') {
+                    const cond = n.parent.test, left = cond?.left?.expression;
+                    if (n.parent.consequent !== n || cond?.operator !== '===' || cond.right.value !== 0 ||
+                        propName(left) !== 'emptySlotsCount' || left.object.name !== inv.id.name) unsafe = true;
+                }
+                if (n.type !== 'Identifier' || n.name !== item.id.name || n === item.id || n === add.arguments[0]) return;
+                if (n.parent.object !== n || !['setLore','setDynamicProperty'].includes(propName(n.parent)) ||
+                    n.parent.parent.callee !== n.parent) unsafe = true;
+            });
+            if (!unsafe) return true;
+        }
+        return false;
+    };
+
     // #187. Firing the hook swaps the held item for a locked, unnamed
     // stack in the same slot. The projectile's own inventory is unrelated.
     NS.hookSlot = function (ast, id) {
