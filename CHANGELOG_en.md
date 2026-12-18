@@ -4,10 +4,11 @@ Grouped by date; each day shows the last version of that day (the current versio
 
 [简体中文](CHANGELOG.md)
 
-## 2026.12.19-207 (2026-12-19)
+## 2026.12.19-208 (2026-12-19)
 
 ### Fixed
 
+- The converter now fills missing names for hidden items visible in storage interfaces in Stonefactory and Adrift and in crafting and drops in Productive Bees (#187).
 - Build Your Vehicle now uses the selected fixed translations for the 3D labels in three pairing tutorial steps (#171).
 - BTA6 bilingual reimports retain Chinese translations for multiline text and page fragments across 14 fields, including property purchases, the wallet and tutorials (#205).
 - Script titles with selectors and interpolation preserve argument evaluation order. Ambiguous translations for identical text are kept and flagged for review (#354).

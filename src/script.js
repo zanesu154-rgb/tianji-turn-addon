@@ -4373,6 +4373,100 @@ function ${tag}Bar(lines, entries, sep) {
     }
     NS.playbackSite = playbackSite;
 
+    // #187. Only follow ItemStacks placed directly into a storage button,
+    // or the unrenamed treat dropped by the item-spawn handler.
+    NS.hiddenItemDisplays = function (ast, slots, add) {
+        const imports = ast.body.filter(n => n.type === 'ImportDeclaration' && n.source.value === '@minecraft/server')
+            .flatMap(n => n.specifiers);
+        const stacks = new Set(imports.filter(s => s.imported?.name === 'ItemStack').map(s => s.local.name));
+        const namespaces = new Set(imports.filter(s => s.type === 'ImportNamespaceSpecifier').map(s => s.local.name));
+        const prefix = 'fluffyalien_asn:storage_viewer_ui_';
+        const labels = new Map();
+        for (const n of ast.body) for (const d of n.declarations || []) {
+            if (isStr(d.init) && d.init.value.startsWith(prefix)) labels.set(d.id.name,d.init.value);
+        }
+        let stackButton = false, cycles = false;
+        for (const fn of ast.body) {
+            const sub = fn.expression;
+            if (propName(sub?.callee) === 'subscribe' && propName(sub.callee.object) === 'entitySpawn' &&
+                propName(sub.callee.object.object) === 'afterEvents' &&
+                propName(sub.callee.object.object.object) === 'world' &&
+                namespaces.has(sub.callee.object.object.object.object.name)) {
+                walk(sub, n => {
+                    if (n.type !== 'VariableDeclarator' || !n.id.name || n.parent.kind !== 'const' ||
+                        n.parent.declarations.length !== 1 || n.init?.type !== 'NewExpression' ||
+                        propName(n.init.callee) !== 'ItemStack' || !namespaces.has(n.init.callee.object.name) ||
+                        n.init.arguments[0]?.value !== 'vtng_pb:honey_treat_type') return;
+                    const statements = n.parent.parent.body;
+                    if (!Array.isArray(statements)) return;
+                    for (const st of statements) {
+                        if (st.start < n.end) continue;
+                        const call = st.expression;
+                        if (propName(call?.callee) === 'spawnItem' && propName(call.callee.object) === 'dimension' &&
+                            call.arguments[0]?.name === n.id.name) { add(n.init.arguments[0].value); break; }
+                        // The handler copies lore, but never passes the stack
+                        // to another helper or changes its display name.
+                        let escaped = false;
+                        walk(st, v => {
+                            if (v.type !== 'Identifier' || v.name !== n.id.name) return;
+                            if (v.parent.object !== v || !['getLore','setLore'].includes(propName(v.parent))) escaped = true;
+                        });
+                        if (escaped) break;
+                    }
+                });
+            }
+            if (!slots.size || fn.type !== 'FunctionDeclaration') continue;
+            const inv = fn.body.body.flatMap(n => n.declarations || []).find(d => propName(d.init) === 'container' &&
+                propName(d.init.object.callee) === 'getComponent' && d.init.object.arguments[0]?.value === 'inventory');
+            if (!inv?.id.name) continue;
+            // Reject ambiguous references in this renderer. A local name may hide
+            // either the module's item ID or the native ItemStack constructor.
+            const local = new Set();
+            const bind = pattern => {
+                if (!pattern) return;
+                if (pattern.type === 'Identifier') local.add(pattern.name);
+                else if (pattern.type === 'AssignmentPattern') bind(pattern.left);
+                else if (pattern.type === 'RestElement') bind(pattern.argument);
+                else if (pattern.type === 'ArrayPattern') pattern.elements.forEach(bind);
+                else if (pattern.type === 'ObjectPattern') pattern.properties.forEach(p => bind(p.value || p));
+            };
+            walk(fn, n => {
+                if (n.id) bind(n.id);
+                if (n.params) n.params.forEach(bind);
+                if (n.type === 'CatchClause') bind(n.param);
+                if (n.type === 'AssignmentExpression') bind(n.left);
+            });
+            walk(fn.body, n => {
+                if (n.type !== 'CallExpression' || propName(n.callee) !== 'setItem' || n.callee.object.name !== inv.id.name) return;
+                const [slot,item] = n.arguments;
+                if (!slots.has(slot?.value) || item?.type !== 'NewExpression' ||
+                    !stacks.has(item.callee.name) || local.has(item.callee.name)) return;
+                const record = value => {
+                    if (value?.type === 'ConditionalExpression') { record(value.consequent); record(value.alternate); }
+                    else if (value?.type === 'Identifier' && !local.has(value.name) && labels.has(value.name)) add(labels.get(value.name));
+                    else if (value?.type === 'TemplateLiteral' && value.quasis.length === 2 &&
+                        value.quasis[0].value.cooked === prefix + 'stack_size_' && value.quasis[1].value.cooked === '' &&
+                        propName(value.expressions[0].callee) === 'toString' &&
+                        propName(value.expressions[0].callee.object) === 'stackSize') {
+                        stackButton = true;
+                    }
+                };
+                record(item.arguments[0]);
+            });
+        }
+        // The dynamic suffix is emitted only for the seven values in the
+        // viewer's 1 → 2 → ... → 64 → 1 click cycle.
+        if (stackButton) walk(ast, n => {
+            if (n.type !== 'AssignmentExpression' || propName(n.left) !== 'stackSize' ||
+                n.right.type !== 'ConditionalExpression') return;
+            const {test,consequent,alternate} = n.right;
+            const same = v => propName(v) === 'stackSize' && v.object.name === n.left.object.name;
+            if (test.operator === '>=' && same(test.left) && test.right.value === 64 &&
+                consequent.value === 1 && alternate.operator === '*' && alternate.left.value === 2 && same(alternate.right)) cycles = true;
+        });
+        if (cycles) for (let size = 1; size <= 64; size *= 2) add(prefix + 'stack_size_' + size);
+    };
+
     // Only local, read-only Ore UI flows can change their Observable type. In
     // particular, a method on an object says nothing about its other callers.
     function collectNativeDisplays(ast, source) {

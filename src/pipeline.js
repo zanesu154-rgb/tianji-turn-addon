@@ -464,7 +464,9 @@
             if (data === undefined) log(`[跳过] ${p}：JSON 解析失败`, 'warn');   // 整个包都会被跳过，得让人看到
             if (!data || !data.header) continue;
             const rootDir = p === 'manifest.json' ? '' : p.slice(0, -'/manifest.json'.length);
-            packs.push({ root: rootDir, type: packTypeOf(data), manifestPath: p, manifest: data });
+            // Malformed module lists provide no executable entry points.
+            const manifest = Array.isArray(data.modules) ? data : {...data,modules:[]};
+            packs.push({ root: rootDir, type: packTypeOf(manifest), manifestPath: p, manifest });
         }
         if (!packs.length) throw new Error('没有找到任何 manifest.json，这不是有效的附加包');
         let restructured = false;
@@ -1867,6 +1869,61 @@
             }
             if (packs.length > 2) for (const bp of bpsAll) log(`[配对] ${bp.root || '(根目录)'} → ${pairOf.has(bp.root) ? (pairOf.get(bp.root).root || '(根目录)') : '无资源包'}`);
         }
+        // #187. Creative visibility and an existing item's displayed name
+        // are separate. Only fill missing keys in the matching resource pack.
+        const displayedItems = new Map();
+        if (opt.fillMissing && !opt.includeHiddenItems) for (const [root,rp] of pairOf) {
+            const source = packLangs.get(rp.root)?.get('en_US')?.map;
+            if (!source) continue;
+            const bp = packs.find(p => p.root === root);
+            const candidates = new Set();
+            for (const it of info.defs.items) {
+                if (!it.hidden || it.hasName || packOf(it.file) !== bp || !source.get('item.' + it.id)?.trim()) continue;
+                const tags = it.data['minecraft:item'].components?.['minecraft:tags']?.tags;
+                if (it.id === 'vtng_pb:honey_treat_type' || Array.isArray(tags) && (
+                    it.id.startsWith('fluffyalien_asn:storage_viewer_ui_') && tags.includes('fluffyalien_asn:ui_item') ||
+                    it.id.startsWith('vtng_pb:upgrade_') && tags.includes('vtng_pb:bee_upgrade'))) candidates.add(it.id);
+            }
+            if (!candidates.size) continue;
+            const add = id => {
+                if (!candidates.has(id)) return;
+                if (!displayedItems.has(rp)) displayedItems.set(rp,new Set());
+                displayedItems.get(rp).add('item.' + id);
+            };
+            if ([...candidates].some(id => id.startsWith('vtng_pb:upgrade_'))) {
+                for (const p of allFiles) {
+                    if (packOf(p) !== bp || !/^recipes\/vtng_pb\/upgrades\/.+\.json$/i.test(relOf(p,bp))) continue;
+                    const recipe = (await readJson(p))?.['minecraft:recipe_shaped'];
+                    if (Array.isArray(recipe?.tags) && recipe.tags.includes('crafting_table') &&
+                        typeof recipe.result?.item === 'string' && recipe.result.item.startsWith('vtng_pb:upgrade_')) add(recipe.result.item);
+                }
+            }
+            const slots = new Set();
+            const active = node => node && node.enabled !== false && node.visible !== false && node.ignored !== true &&
+                ![node.size,node.$slot_size].some(size => Array.isArray(size) && size.includes(0));
+            for (const {path,data} of uiData) {
+                if (packOf(path) !== rp || data.namespace !== 'fluffyalien_asn:storage_interface' ||
+                    data.item_slot?.collection_name !== 'container_items' || !Array.isArray(data.top_half?.controls)) continue;
+                // Follow $index down to the actual chest cell, not just the slot wrapper.
+                if (!active(data.top_half) || !active(data.item_slot) || !Array.isArray(data.item_slot.controls) ||
+                    !data.item_slot.controls.some(row => {
+                        const cell = row?.['slot@chest.chest_grid_item'];
+                        return active(cell) && cell.collection_index === '$index';
+                    })) continue;
+                for (const row of data.top_half.controls) for (const [name,slot] of Object.entries(row || {})) {
+                    if (name.endsWith('_btn_slot@' + data.namespace + '.item_slot') &&
+                        active(slot) && Number.isInteger(slot.$index)) slots.add(slot.$index);
+                }
+            }
+            if (!opt.processScripts || !Array.isArray(bp.manifest.modules) ||
+                !slots.size && !candidates.has('vtng_pb:honey_treat_type')) continue;
+            for (const mod of bp.manifest.modules) {
+                if (mod?.type !== 'script' || typeof mod.entry !== 'string') continue;
+                const file = (root ? root + '/' : '') + mod.entry;
+                const scan = scriptInfos.get(file);
+                if (scan?.ast) NS.hiddenItemDisplays(scan.ast,slots,add);
+            }
+        }
         // 每个新键属于哪些包
         const keyPacks = (k) => {
             const files = ctx.keyFiles.get(k) || new Set([ctx.entries.get(k) && ctx.entries.get(k).file].filter(Boolean));
@@ -2943,7 +3000,8 @@
                 const filled = [];
                 if (opt.fillMissing && isRP) {
                     for (const k of allExistingKeys) {
-                        if (map.has(k) || entries.has(k) || ctx.hiddenKeys.has(k) || junk.has(k) || aliasOf(k)) continue;
+                        if (map.has(k) || entries.has(k) || junk.has(k) || aliasOf(k)) continue;
+                        if (ctx.hiddenKeys.has(k) && !displayedItems.get(pk)?.has(k)) continue;
                         if (indexedOnly.has(k) || ctx.commandHistory?.has(k)) continue;   // 词库行和待核对的旧稿不复制到其他语言
                         if (shopCatalogsByRp.has(pk) && k.endsWith(shopAliasSuffix) && !authorKeys.has(k)) continue;
                         if (walletAliases?.has(k)) continue;
