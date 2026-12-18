@@ -4,10 +4,11 @@ Grouped by date; each day shows the last version of that day (the current versio
 
 [简体中文](CHANGELOG.md)
 
-## 2026.12.19-214 (2026-12-19)
+## 2026.12.19-215 (2026-12-19)
 
 ### Fixed
 
+- Preserve shared title command translations when script order changes. Keep conflicting drafts available for review (#371).
 - Keep existing translations and color codes for the BTA6 foul subtitle and both surround warnings in Chinese-only history (#205).
 - Fill missing names for items and blocks with explicit creative categories even when commands are hidden (#187).
 - BTA6 now retains the Blockball team message and its green reset after the team name when importing Chinese-only history (#205).

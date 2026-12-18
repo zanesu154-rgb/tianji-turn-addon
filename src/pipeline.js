@@ -369,6 +369,145 @@
         return {panels,orders,player,fallback:fallback[0],base:'script.' + fileBaseOf(owner) + '.str'};
     }
 
+    // #371: 按本次仍共享标题的脚本分组。只有同一行为包内、文件名能唯一定位的
+    // 脚本才可沿用原来的共享键。无关脚本、已删除的脚本都不参与。
+    function matchSharedTitles(ctx, scripts, packOf, pairOf, packLangs) {
+        const titles = ctx.commandTitles, uses = new Map(), files = new Map(), history = new Map();
+        const text = token => token.slice(token.indexOf('\0') + 1);
+        for (const [base, values] of titles) for (const value of values.keys()) {
+            if (!uses.has(value)) uses.set(value, []);
+            uses.get(value).push(base);
+        }
+        if (![...uses.values()].some(group => group.length > 1)) return;
+        for (const path of scripts.keys()) {
+            const base = 'script.' + fileBaseOf(path) + '.command';
+            files.set(base, files.has(base) ? null : packOf(path));
+        }
+        for (const key of ctx.prevKeys) {
+            const base = key.replace(/_[1-9]\d*$/, '');
+            if (!titles.has(base) || ctx.commandHistory?.has(key)) continue;
+            if (!history.has(base)) history.set(base, []);
+            history.get(base).push(key);
+        }
+        const signature = s => (s.match(/%[1-9]\d*\$s/g) || []).sort().join(',');
+        const plan = new Map(), visited = new Set();
+        const route = (base, token, key, local = false) => {
+            const scope = local ? 'command:shared:' + base : token.slice(0,token.indexOf('\0'));
+            for (const id of titles.get(base).get(token)) plan.set(id, {key, scope});
+        };
+        for (const bases of uses.values()) {
+            if (bases.length < 2 || visited.has(bases[0])) continue;
+            const group = new Set(bases), seen = new Set();
+            for (const base of group) {
+                visited.add(base);
+                for (const value of titles.get(base).keys()) if (!seen.has(value)) {
+                    seen.add(value);
+                    for (const file of uses.get(value)) group.add(file);
+                }
+            }
+            const bp = files.get(bases[0]), rp = bp && pairOf.get(bp.root);
+            if (!rp || [...group].some(base => files.get(base) !== bp)) continue;
+            if ([...group].some(base => {
+                const texts = new Set([...titles.get(base).keys()].map(text));
+                return ctx.seriesLog.get(base)?.some(row => !texts.has(row.text));
+            })) continue;
+            const langs = packLangs.get(rp.root), english = langs?.get('en_US')?.map;
+            const rows = [...group].flatMap(base => history.get(base) || []);
+            if (!langs || !rows.length || rows.some(k => ctx.authorKeys.has(k) || ctx.referenced.has(k) ||
+                !ctx.existingValues.has(k) || ![...langs.values()].some(e => e.map.has(k)) ||
+                [...packLangs.values()].some(other => other !== langs && [...other.values()].some(e => e.map.has(k))))) continue;
+
+            // 先核对保有完整系列的脚本，再从其他脚本扣除已确认共享的行。
+            // 仅中文时，必须整组行数和参数编号都吻合，避免借用相邻的同形译稿。
+            const owners = new Map(), pending = new Set(group);
+            while (pending.size) {
+                const found = new Map();
+                for (const base of pending) {
+                    const keys = history.get(base) || [];
+                    const values = [...titles.get(base).keys()].filter(v => !owners.has(v));
+                    const index = k => k === base ? 0 : Number(k.slice(base.length + 1));
+                    keys.sort((a,b) => index(a) - index(b));
+                    if (keys.length === values.length && keys.every((k,i) => english
+                        ? english.get(k) === NS.toLangValue(text(values[i]))
+                        : [...ctx.existingValues.get(k)].every(v => signature(v) === signature(text(values[i])))))
+                        found.set(base, values);
+                }
+                if (!found.size) break;
+                for (const [base, values] of found) {
+                    pending.delete(base);
+                    values.forEach((value,i) => {
+                        if (!owners.has(value)) owners.set(value, new Map());
+                        owners.get(value).set(base, history.get(base)[i]);
+                    });
+                }
+            }
+            if (pending.size && !english && rows.length < seen.size &&
+                new Set([...seen].map(text)).size === seen.size) {
+                // 仅中文缺行：完整脚本已经确认的归属仍然有效。剩余行必须在
+                // 原脚本内双向唯一，避免按导入顺序把相邻同形译稿借给共享标题。
+                const complete = new Set(owners.keys());
+                for (const base of pending) {
+                    const slots = new Map();
+                    for (const value of titles.get(base).keys()) {
+                        if (complete.has(value)) continue;
+                        const id = signature(text(value));
+                        if (!slots.has(id)) slots.set(id, { values: [], keys: [] });
+                        slots.get(id).values.push(value);
+                    }
+                    for (const key of history.get(base) || []) {
+                        const forms = new Set([...ctx.existingValues.get(key)].map(signature));
+                        if (forms.size === 1) slots.get(forms.values().next().value)?.keys.push(key);
+                    }
+                    for (const { values, keys } of slots.values()) {
+                        if (!keys.length) continue;
+                        if (keys.length === 1 && values.length === 1) {
+                            const [value] = values;
+                            if (!owners.has(value)) owners.set(value, new Map());
+                            owners.get(value).set(base, keys[0]);
+                        } else {
+                            // 分脚本回退，否则下次换序时重新填写的译稿也会错位。
+                            for (const value of values) for (const file of uses.get(value)) route(file, value, null, true);
+                        }
+                    }
+                }
+                for (const key of rows) (ctx.unmatchedTitles ||= new Set()).add(key);
+            } else if (pending.size) {
+                // 有增删或重排时，仍可按唯一英文核对。仅中文则不猜新位置。
+                owners.clear();
+                for (const value of seen) {
+                    if (!english && seen.size !== 1) continue;
+                    const hits = new Map();
+                    let conflict = false;
+                    for (const base of uses.get(value)) {
+                        const matches = (history.get(base) || []).filter(k => english
+                            ? english.get(k) === NS.toLangValue(text(value))
+                            : [...ctx.existingValues.get(k)].every(v => signature(v) === signature(text(value))));
+                        if (matches.length > 1) conflict = true;
+                        if (matches.length === 1) hits.set(base, matches[0]);
+                    }
+                    const changed = english && !hits.size && uses.get(value).some(base =>
+                        (history.get(base) || []).some(k => english.has(k) &&
+                            signature(english.get(k)) === signature(text(value))));
+                    if (conflict && seen.size === 1 || !conflict && changed) {
+                        // 只有同形但英文不同的行，或多条同样可能的候选，不能拿给新标题用。
+                        for (const base of uses.get(value)) route(base, value);
+                    } else if (english && !conflict && hits.size &&
+                        ![...seen].some(other => other !== value && text(other) === text(value))) {
+                        owners.set(value, hits);
+                    }
+                }
+                for (const key of rows) (ctx.unmatchedTitles ||= new Set()).add(key);
+            }
+            for (const [value, keys] of owners) for (const base of uses.get(value)) {
+                // 原有多份独立译稿时，各自保留；其他脚本不能随意选取其中一份。
+                const local = keys.size > 1;
+                const key = local ? keys.get(base) : keys.values().next().value;
+                route(base, value, key, local);
+            }
+        }
+        if (plan.size) ctx.sharedTitles = plan;
+    }
+
     async function runPipeline(fs, userOptions = {}, log = () => {}) {
         await NS.ensureVanillaIntl();
         // 重新转换时只放回了译文 lang（没有上次的原文）：先预演一遍记下这次的分配顺序，
@@ -424,6 +563,8 @@
                     }
                     // #354: 两条不同的旧命令可能折叠到同一英文。正式认领前需看到整份脚本。
                     if (dry?.ctx.commandVariants) dry._alignPlan.set('#commandVariants', dry.ctx.commandVariants);
+                    if (dry?.ctx.sharedTitles) dry._alignPlan.set('#sharedTitles', dry.ctx.sharedTitles);
+                    if (dry?.ctx.unmatchedTitles) dry._alignPlan.set('#unmatchedTitles', dry.ctx.unmatchedTitles);
                     if (dry && dry._alignPlan && dry._alignPlan.size) {
                         let n = 0;
                         for (const m of dry._alignPlan.values()) n += m.size;
@@ -2154,6 +2295,12 @@
         // ---------------- 8. 写 lang ----------------
         // ---- 语言文件黑名单：模板残留的无效条目 ----
         // 键和值都与黑名单相同，且包里没有对应实体 / 没有引用这个键 → 从所有语言里删除
+        if (ctx.commandTitles) matchSharedTitles(ctx, scriptInfos, packOf, pairOf, packLangs);
+        for (const key of ctx.alignPlan?.get('#unmatchedTitles') || []) {
+            if (ctx.entries.has(key) || ctx.claimed.has(key)) continue;
+            ctx.claimed.add(key);
+            ctx.warn(`保留旧标题译文 ${key}，无法确认共享命令所属的脚本，请核对原文。`);
+        }
         if (ctx.commandHistory) ctx.existingValues = existingValues;
         if (ctx.commandHistory) for (const key of ctx.commandHistory.keys()) {
             ctx.warn(`保留旧命令译文 ${key}，无法确认参数对应关系，请核对原文。`);
