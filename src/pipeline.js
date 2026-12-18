@@ -930,6 +930,7 @@
             }
         }
         const gangTags = new Map(), menuAmountSites = new Map(), rouletteOptions = new Map();
+        const warMenus = new Set();
         const skillHuds = new Map(), hudSeries = new Map(), hudFiles = new Set();
         if (opt.injectRuntime) for (const bp of packs.filter(pk => pk.type === 'BP')) {
             const folder = (bp.root ? bp.root + '/' : '') + 'scripts/';
@@ -1164,6 +1165,25 @@
                     return v && norm(v) !== norm(s) && validNumberedLine(v,format);
                 });
                 if (translated.length === 1) reserve(casinoDictionary, fields);
+                if (site.field !== 'war.go') continue;
+                const english = languages.get('en_US'), en = english?.map;
+                const once = (raw, k) => raw.match(new RegExp('^\\s*' + k.replace(/\./g,'\\.') + '\\s*=', 'gm'))?.length === 1;
+                // A Chinese-only pass exports numbered menu entries alongside
+                // ordinary {0} literals. On bilingual reimport require both
+                // numbered rows and check the exact literal owner below.
+                const replay = fields.every(([k,s]) => en?.get(k) === norm(s) &&
+                    historical.get(k) === norm(historical.get(k) || '') && once(english.raw,k));
+                // #205: only the original menu amount pair can reuse these
+                // stakes when the earlier tie message displaced both labels.
+                if (translated.length === 2 && !opt.splitNewlines && !String(opt.scriptLangFields || '').trim() &&
+                    fields.every(([k,s]) => {
+                        const prior = historical.get(k);
+                        return hasCJK(prior) && /^[^{}%§()\r\n]+ \(\+%1\$s\)$/.test(norm(prior)) &&
+                            !authorKeys.has(k) && ![...packLangs].some(([root, tables]) =>
+                                root !== rp.root && [...tables.values()].some(({map}) => map.has(k))) &&
+                            (replay || !en?.has(k) && ![...(en?.values() || [])].some(v => norm(v) === norm(s))) &&
+                            once(zh.raw,k);
+                    })) warMenus.add(casinoDictionary);
             }
             if (scriptInfos.get(stats)?.ast && scriptInfos.get(casinoDictionary)?.ast) {
                 const fields = NS.btaCasinoAmountFields(await fs.readText(stats), scriptInfos.get(casinoDictionary).ast);
@@ -2558,7 +2578,24 @@
                 const templates = [];
                 for (const variant of site.keys) {
                     const [lang, key, source, alternate] = variant;
-                    if ((site.chatName || site.chatValue || site.narrator || site.casinoButton || site.menuAmount || site.balanceBody || site.statsRow || ui) &&
+                    // Keep the ordinary literal registration. A numbered menu
+                    // button can independently claim its unused historical key.
+                    if (site.field === 'war.go' && warMenus.has(dictionary) && !ctx.keyFiles.has(key) &&
+                        !ctx.entries.has(key) && !ctx.claimed.has(key) && !ctx.referenced.has(key)) {
+                        const literal = ctx.dedupe.get('script\u0000' + source);
+                        const en = input.get('en_US')?.map;
+                        if (en?.has(key) && (en.get(literal) !== source || authorKeys.has(literal) ||
+                            [...en].some(([k,v]) => k !== key && k !== literal &&
+                                NS.numberedValue(v,true) === NS.numberedValue(source,true)))) continue;
+                        if (ownsCasinoKey({key:literal}) && /^script\.lang\.str(?:_\d+)?$/.test(literal) &&
+                            (!knownKeys.has(literal) || input.get('zh_CN')?.map.get(literal) === source) &&
+                            NS.btaSingleSlotDictionary(pending.get(dictionary), scriptInfos.get(dictionary)?.ast,
+                                { ...site, keys: [[lang,literal,source]] })) {
+                            ctx.claimed.add(key);
+                            ctx.entries.set(key,{value:source,file:dictionary,kind:'script'});
+                            ctx.keyFiles.set(key,new Set([dictionary]));
+                        } else continue;
+                    } else if ((site.chatName || site.chatValue || site.narrator || site.casinoButton || site.menuAmount || site.balanceBody || site.statsRow || ui) &&
                         !NS.btaSingleSlotDictionary(pending.get(dictionary), scriptInfos.get(dictionary)?.ast,
                             { ...site, keys: [variant] })) continue;
                     const owners = ctx.keyFiles.get(key);
