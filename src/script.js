@@ -5773,8 +5773,13 @@ function ${tag}Bar(lines, entries, sep) {
                 }
                 if (r.changed) {
                     markHandled(e);
-                    // 整个 {"text":"<占位>"} 节点 → 运行时 TJ(expr)，动态值本身也能被翻译
-                    const cmdOut = r.cmd.replace(/\{"text":"(?:(\d+)|(\d+))"\}/g, (all, a, b) => `${a || b}`);
+                    // #354: 从纯文本命令搬入 JSON 的参数保持原值，不通过 TJ
+                    // 把对象解释成 RawMessage，或把同名玩家替换成已登记的翻译键。
+                    if (r.literalArgs) {
+                        const kept = Array.from(r.cmd.matchAll(NS.SENTINEL_RE), m => +(m[1] ?? m[2]));
+                        if (kept.length !== exprs.length || kept.some((n,i) => n !== i)) return;
+                    }
+                    const cmdOut = r.literalArgs ? r.cmd : r.cmd.replace(/\{"text":"(?:(\d+)|(\d+))"\}/g, (all, a, b) => `${a || b}`);
                     // 只有目标等原位插值时仍可改写。需要 TJ 或 J 时保留整个命令表达式。
                     const dynamicJSON = cmdOut !== r.cmd || /\d+/.test(r.cmd);
                     if (!injectRuntime) {
@@ -5785,11 +5790,19 @@ function ${tag}Bar(lines, entries, sep) {
                         if (kept.length !== exprs.length || kept.some((n,i) => n !== i)) return;
                     } else if (dynamicJSON) usesRuntime = true;
                     overrides.set(e, () => {
+                        const argument = p => {
+                            const code = renderPart(p);
+                            if (!r.literalArgs) return code;
+                            // 模板请求 string，字符串加法请求 default。括号还要
+                            // 保住逗号表达式，避免 J(a,b) 只取第一个值。
+                            return p.expr?.parent?.type === 'TemplateLiteral'
+                                ? '`${(' + code + ')}`' : '"" + (' + code + ')';
+                        };
                         const out = cmdOut.split(/(\d+|\d+|\d+)/).map(seg => {
                             let m;
                             if ((m = /^(\d+)$/.exec(seg))) return '${' + RT + '.TJ(' + renderPart(exprs[+m[1]]) + ')}';
-                            if ((m = /^(\d+)$/.exec(seg))) return '${' + renderPart(exprs[+m[1]]) + '}';
-                            if ((m = /^(\d+)$/.exec(seg))) return '${' + RT + '.J(' + renderPart(exprs[+m[1]]) + ')}';
+                            if ((m = /^(\d+)$/.exec(seg))) return '${' + argument(exprs[+m[1]]) + '}';
+                            if ((m = /^(\d+)$/.exec(seg))) return '${' + RT + '.J(' + argument(exprs[+m[1]]) + ')}';
                             return templateEscape(seg);
                         }).join('');
                         return '`' + out + '`';

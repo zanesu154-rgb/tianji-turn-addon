@@ -10,7 +10,7 @@
     const NS = root.AddonI18n;
 
     /** 从 i 开始读取一个命令目标（选择器 / 引号名字 / 普通名字），返回结束位置 */
-    function readTarget(s, i, blockStates = false) {
+    function readTarget(s, i, blockStates = false, requireEnd = false) {
         if (s[i] === '@' || (blockStates && s[i] === '[')) {
             if (s[i] === '@') i++;
             while (i < s.length && /[A-Za-z_]/.test(s[i])) i++;
@@ -33,6 +33,7 @@
                         if (depth === 0) { i++; break; }
                     }
                 }
+                if (requireEnd && depth) return -1;
             }
             return i;
         }
@@ -130,28 +131,173 @@
      */
     // 消息里的选择器（say / title 的文字会把它换成实体名）："@s，起来！"、"@p[r=5]"；邮箱一类的 a@pack 不算
     const SEL_RE = /@(?:[aeprsvn](?![\w])(?:\[[^\]]*\])?|initiator\b)/g;
+    // #354: 旧版只给选择器编号，正文中的脚本实参仍是内部标记。
+    // 修正后才变成同文的命令需要分开，原本共享的正常命令仍然共用译文。
+    const commandBase = key => key.replace(/_[1-9]\d*$/, '');
+    function commandPlayback(ctx, base, text, value, slots, meta, dynamic) {
+        const local = 'command:' + base, id = base + '\0' + value;
+        const history = ctx.commandHistory?.size && [...ctx.commandHistory].filter(([k]) => commandBase(k) === base);
+        const variants = ctx.alignPlan?.get('#commandVariants');
+        let count = 0;
+        const prior = dynamic && text.replace(/%/g, '%%').replace(SEL_RE, () => `%${++count}$s`);
+        const old = dynamic ? (count ? prior : text) : value;
+        // 只在选择器内部插值时旧原文不变，照常认领。同一旧式原文若只在
+        // 一个脚本下有历史，另一脚本不能因此占用自己的下一条正常译文。
+        if (old !== value) {
+            const aliases = ctx.commandAliases ||= new Map();
+            const shared = ctx.dedupe.get('command\0' + value);
+            if (!history?.length && aliases.has(old)) {
+                meta.scope = aliases.get(old);
+            } else if (!history?.length && ctx.commandHistory?.size && (ctx.seriesLog ||
+                [...variants || []].some(([k, forms]) => k.endsWith('\0' + value) && forms.has(old)))) {
+                // 旧键所属的脚本还没处理到，先独立分配。
+                meta.scope = local;
+                return { separate: true };
+            } else if (ctx.dedupe.has(local + '\0' + value) || !shared || commandBase(shared) !== base) {
+                meta.scope = local;
+            }
+            if (!aliases.has(old)) aliases.set(old, meta.scope);
+        }
+        if (!history?.length) return;
+        if (ctx.seriesLog) {
+            const seen = ctx.commandVariants ||= new Map();
+            const forms = seen.get(id) || new Set();
+            // 仅中文时按正常命令原有的出现次序对齐，不能让先出现的插值改变其位置。
+            if (old === value && !forms.has(value)) seen.delete(id);
+            seen.set(id, forms.add(old));
+        }
+        const forms = variants?.get(id);
+        const clean = NS.toLangValue(value);
+        const english = history[0][1].english;
+        const exact = english && [...english].filter(([k, v]) => commandBase(k) === base &&
+            v === clean && ctx.prevKeys.has(k) && ctx.existingValues.has(k));
+        // 同文的正常命令已有唯一原文，或仅中文时当前脚本另有同文正常
+        // 命令，让它们共同认领正常行。标记旧稿保留并提示核对。
+        if (exact?.length === 1 && !ctx.referenced.has(exact[0][0])) {
+            if (forms?.has(value)) meta.scope = 'command';
+            return;
+        }
+        if (!english && forms?.has(value)) {
+            // 新增一个同文选择器时，唯一的正常旧行可能属于下一句。
+            // 只有同系列的正常行数量和全部参数编号逐行吻合时才可按原序复用。
+            const current = [...variants].filter(([k, forms]) =>
+                k.startsWith(base + '\0') && forms.has(k.slice(base.length + 1)));
+            const signature = v => (v.match(/%[1-9]\d*\$s/g) || []).sort().join(',');
+            const index = k => k === base ? 0 : Number(k.slice(base.length + 1));
+            const previous = [...ctx.prevKeys].filter(k => commandBase(k) === base &&
+                ctx.existingValues.has(k)).sort((a,b) => index(a) - index(b));
+            if (current.length === previous.length &&
+                current.every(([k], i) => [...ctx.existingValues.get(previous[i])].every(v =>
+                    signature(v) === signature(k.slice(base.length + 1))))) {
+                const key = previous[current.findIndex(([k]) => k === id)];
+                if (!ctx.referenced.has(key)) {
+                    meta.scope = 'command';
+                    return { key, old:value, value };
+                }
+            }
+        }
+        if (old === value && !(forms?.size > 1)) return;
+
+        // 无法证实的旧稿不能进入默认顺序认领，否则可能借走下一条的译文。
+        meta.scope = local;
+        const separate = { separate: true };
+        const hits = history.filter(([, row]) => row.source === NS.toLangValue(old));
+        if (hits.length !== 1 || exact?.length || forms?.size > 1) return separate;
+        const [key, { rows }] = hits[0];
+        if (ctx.referenced.has(key) || ctx.entries.has(key)) return separate;
+        for (const [other, row] of history) {
+            if (!row.source?.match(NS.SENTINEL_RE)) continue;
+            let index = 0;
+            const normalized = row.source.replace(/%%|%\d+\$s|\ue000\d+\ue001/g,
+                token => token === '%%' ? token : `%${++index}$s`);
+            // 旧版在嵌套选择器中可能过早截断。多出的语法不能当译文迁移。
+            if (other === key ? count && normalized !== clean : normalized === clean) return separate;
+        }
+        const repairs = new Map([[NS.toLangValue(old), clean]]), numbered = new Set(slots.values());
+        for (const row of rows) {
+            if (row === NS.toLangValue(old)) continue;
+            // 手工修正过的译文必须拥有完整的新编号，不能按旧编号猜测。
+            const marked = row.match(NS.SENTINEL_RE);
+            const seen = new Set();
+            let valid = true;
+            const next = row.replace(/%%|%(?:\d+\$)?[a-zA-Z]|%\d+|\ue000\d+\ue001|[\ue000-\ue005]/g, token => {
+                if (token === '%%') return token;
+                if (!(marked ? slots : numbered).has(token) || seen.has(token)) valid = false;
+                seen.add(token);
+                return slots.get(token) || token;
+            });
+            if (!valid || seen.size !== slots.size) return separate;
+            if (marked) repairs.set(row, next);
+        }
+        ctx.claimed.delete(key);
+        return { key, old, value, repairs };
+    }
+
+    const ARG_RE = new RegExp(SEL_RE.source + '|' + NS.SENTINEL_RE.source + '|%', 'g');
+    // 正文选择器可能包含 hasitem=[…] 或带 ] 的引号名。先读完整个
+    // 选择器，内部插值仍属于它，不单独占用翻译参数。
+    function commandArguments(text, replace) {
+        let pos = 0, out = '', match;
+        ARG_RE.lastIndex = 0;
+        while ((match = ARG_RE.exec(text))) {
+            const token = match[0];
+            if (token.startsWith('@') && (token.includes('[') || text[ARG_RE.lastIndex] === '[')) {
+                const end = readTarget(text, match.index, false, true);
+                if (end < 0) return null;
+                ARG_RE.lastIndex = end;
+            }
+            out += text.slice(pos, match.index) + replace(text.slice(match.index, ARG_RE.lastIndex));
+            pos = ARG_RE.lastIndex;
+        }
+        return out + text.slice(pos);
+    }
 
     function convertSay(text, target, mode, ctx, baseKey, meta, sender, isMe) {
         const sels = [];
-        const value = text.replace(/%/g, '%%').replace(SEL_RE, (m) => { sels.push({ selector: m }); return `%${sels.length}$s`; });
+        const dynamic = baseKey.startsWith('script.') && text.match(NS.SENTINEL_RE);
+        const slots = dynamic && ctx.commandHistory?.size ? new Map() : null;
+        let selectors = 0;
+        // 选择器优先，内部插值只做 JSON 转义。所有参数按原文顺序求值。
+        const value = dynamic ? commandArguments(text, m => {
+            if (m === '%') return '%%';
+            const selector = m[0] === '@';
+            sels.push(selector ? { selector: markForJson(m) } : { text: markForJson(m) });
+            const slot = `%${sels.length}$s`;
+            slots?.set(selector ? `%${++selectors}$s` : m, slot);
+            return slot;
+        }) : text.replace(/%/g, '%%').replace(SEL_RE, (m) => { sels.push({ selector: m }); return `%${sels.length}$s`; });
+        if (value === null) return null;
         const literal = value.replace(/%\d+\$s/g, ' ');
         if (!NS.looksLikeText(literal) && !NS.isShownText(literal)) return null;
         const finalValue = sels.length ? value : text;
-        const key = ctx.alloc(baseKey, finalValue, meta);
+        const playback = sels.length && baseKey.startsWith('script.') &&
+            commandPlayback(ctx, baseKey, text, finalValue, slots, meta, dynamic);
+        const family = playback?.separate ? baseKey + '_args' : baseKey;
+        const key = ctx.alloc(family, finalValue, playback?.key ? { ...meta, playback } : meta);
+        if (playback?.repairs) {
+            ctx.claimed.add(playback.key);
+            const override = ctx.sourceOverride.get(key);
+            if (key === playback.key && override) {
+                override.commandValues = playback.repairs;
+                // 预演要收齐同文的所有旧式写法，不能在遇到第一条时删掉索引。
+                if (!ctx.seriesLog) ctx.commandHistory.delete(key);
+            }
+        }
         const node = sels.length ? { translate: key, with: { rawtext: sels } } : { translate: key };
+        const message = cmd => dynamic ? { cmd, literalArgs: true } : { cmd };
         const who = (typeof sender === 'function' ? sender() : sender) || { selector: '@s' };
         if (mode === 'tellraw') {
             // /me 的格式是“* 发送者 消息”
             const head = isMe ? [{ text: '* ' }, who, { text: ' ' }] : [{ text: '[' }, who, { text: '] ' }];
-            return `tellraw ${target} ${JSON.stringify({ rawtext: [...head, node] })}`;
+            return message(`tellraw ${target} ${JSON.stringify({ rawtext: [...head, node] })}`);
         }
-        const sub = mode === 'actionbar' ? 'actionbar' : 'title';
-        return `titleraw ${target} ${sub} ${JSON.stringify({ rawtext: [node] })}`;
+        const sub = mode === 'actionbar' || mode === 'subtitle' ? mode : 'title';
+        return message(`titleraw ${target} ${sub} ${JSON.stringify({ rawtext: [node] })}`);
     }
 
     /**
      * 处理一条命令。
-     * @returns {{cmd: string, changed: boolean}}
+     * @returns {{cmd: string, changed: boolean, literalArgs?: boolean}}
      */
     function translateCommand(cmd, ctx, baseKey, file, opts = {}) {
         if (typeof cmd !== 'string' || !cmd.trim()) return { cmd, changed: false };
@@ -176,9 +322,18 @@
             SEL_RE.lastIndex = 0;
             if (SEL_RE.test(text)) {
                 SEL_RE.lastIndex = 0;
-                const r = convertSay(text, cmd.substring(tStart, tEnd), sub.toLowerCase() === 'actionbar' ? 'actionbar' : 'title', ctx, baseKey, meta);
+                const r = convertSay(text, cmd.substring(tStart, tEnd), sub.toLowerCase(), ctx, baseKey, meta);
                 if (!r) return { cmd, changed: false };
-                return { cmd: prefix + (sub.toLowerCase() === 'subtitle' ? r.replace(/^titleraw (\S+(?:\[[^\]]*\])?) title /, 'titleraw $1 subtitle ') : r), changed: true };
+                return { ...r, cmd: prefix + r.cmd, changed: true };
+            }
+            // 仅中文时要按整组正常命令对齐，静态标题也占一个位置。
+            if (baseKey.startsWith('script.') && ctx.commandHistory?.size) {
+                let index = 0;
+                const value = text.match(NS.SENTINEL_RE)
+                    ? NS.pctArgs(text).replace(NS.SENTINEL_RE, () => `%${++index}$s`) : text;
+                const playback = commandPlayback(ctx, baseKey, text, value, null, meta, false);
+                if (playback?.separate) baseKey += '_args';
+                else if (playback) meta.playback = playback;
             }
             const parts = ctx.rawParts(markForJson(text), baseKey, meta);
             if (!parts) return { cmd, changed: false };
@@ -238,7 +393,7 @@
             const sender = kw === 'say' && mode === 'tellraw' && opts.sender && executesAsEntity(prefix)
                 ? undefined : opts.sender;
             const conv = mode !== 'keep' ? convertSay(text, target, mode, ctx, baseKey, meta, sender, kw === 'me') : null;
-            if (conv) return { cmd: prefix + conv, changed: true };
+            if (conv) return { ...conv, cmd: prefix + conv.cmd, changed: true };
             if (NS.looksLikeText(text) || NS.isShownText(text)) ctx.report(file, `/${kw}`, text, `${kw} 命令不支持翻译键（可在选项中设置转换为 tellraw / titleraw）`);
             return { cmd, changed: false };
         }

@@ -422,6 +422,8 @@
                             dry._alignPlan.set('#nativeOrder',order);
                         }
                     }
+                    // #354: 两条不同的旧命令可能折叠到同一英文。正式认领前需看到整份脚本。
+                    if (dry?.ctx.commandVariants) dry._alignPlan.set('#commandVariants', dry.ctx.commandVariants);
                     if (dry && dry._alignPlan && dry._alignPlan.size) {
                         let n = 0;
                         for (const m of dry._alignPlan.values()) n += m.size;
@@ -572,6 +574,17 @@
         if (typeof NS.ExtractContext !== 'function') throw new Error('页面文件没有完整加载（context.js），请刷新页面后重试');
         const ctx = new NS.ExtractContext({ knownKeys, existingValues, keyLangs, prevKeys, splitNewlines: opt.splitNewlines, alignPlan: opt.alignPlan || null, recordSeries: !!opt._alignDry });
         ctx.sayMode = opt.sayMode;
+        // #354: 保留旧版写入内部标记的命令行，不能用序号认领或当作废键删除。
+        for (const key of prevKeys) {
+            if (authorKeys.has(key) || !/^script\..+\.command(?:_[1-9]\d*)?$/.test(key) ||
+                ![...existingValues.get(key)].some(v => v.match(NS.SENTINEL_RE))) continue;
+            const owners = [...packLangs.values()].filter(langs => [...langs.values()].some(e => e.map.has(key)));
+            const english = owners.length === 1 ? owners[0].get('en_US')?.map : undefined;
+            if (!ctx.commandHistory) ctx.existingValues = new Map(existingValues);
+            (ctx.commandHistory ||= new Map()).set(key, {english, source:english?.get(key), rows:existingValues.get(key)});
+            ctx.existingValues.delete(key);
+            ctx.claimed.add(key);
+        }
         ctx.listCommandBlockNames = !!opt.listCommandBlockNames;
         if (opt._alignDry) {
             ctx.authorKeys = authorKeys;
@@ -1989,6 +2002,10 @@
         // ---------------- 8. 写 lang ----------------
         // ---- 语言文件黑名单：模板残留的无效条目 ----
         // 键和值都与黑名单相同，且包里没有对应实体 / 没有引用这个键 → 从所有语言里删除
+        if (ctx.commandHistory) ctx.existingValues = existingValues;
+        if (ctx.commandHistory) for (const key of ctx.commandHistory.keys()) {
+            ctx.warn(`保留旧命令译文 ${key}，无法确认参数对应关系，请核对原文。`);
+        }
         const junkByPack = new Map();
         if (opt.removeJunkLang && NS.getLangBlacklist) {
             const bl = NS.getLangBlacklist();
@@ -2907,7 +2924,7 @@
                 if (opt.fillMissing && isRP) {
                     for (const k of allExistingKeys) {
                         if (map.has(k) || entries.has(k) || ctx.hiddenKeys.has(k) || junk.has(k) || aliasOf(k)) continue;
-                        if (indexedOnly.has(k)) continue;   // 保留已有语言文件里的词库行，不复制到其他语言
+                        if (indexedOnly.has(k) || ctx.commandHistory?.has(k)) continue;   // 词库行和待核对的旧稿不复制到其他语言
                         if (shopCatalogsByRp.has(pk) && k.endsWith(shopAliasSuffix) && !authorKeys.has(k)) continue;
                         if (walletAliases?.has(k)) continue;
                         if (combatByRp.has(pk.root) && combatAliases.has(k) && !authorKeys.has(k)) continue;
@@ -2948,6 +2965,9 @@
                 let raw = e ? (aliasRaw != null ? aliasRaw : e.raw) : '';
                 let fixedN = 0;
                 if (e) raw = raw.replace(/^([^#\s=][^=\r\n]*=)([^\r\n]*)$/gm, (line, k, v) => {
+                    // 不修正待核对的原稿。已验证的行在下方按参数身份和注释边界写回。
+                    const key = k.slice(0, -1).trim();
+                    if (ctx.commandHistory?.has(key) || ctx.sourceOverride.get(key)?.commandValues) return line;
                     const f = fixMixedPlaceholders(v);
                     if (f == null || f === v) return line;
                     fixedN++;
@@ -2956,9 +2976,17 @@
                 });
                 // 沿用的默认名称键：值还是旧原文的语言（源语言、还没翻译的）换成 display_name 的新原文
                 let overN = 0;
-                if (e && ctx.sourceOverride.size) raw = raw.replace(/^([^#\s=][^=\r\n]*)=([^\r\n]*)$/gm, (line, k, v) => {
+                if (e && ctx.sourceOverride.size) raw = raw.replace(/^([ \t]*[^#\s=][^=\r\n]*)=([^\r\n]*)$/gm, (line, k, v) => {
                     const o = ctx.sourceOverride.get(k.trim());
                     if (!o || !entries.has(k.trim())) return line;
+                    if (o.commandValues) {
+                        const at = v.search(/##|\t#/);
+                        const text = at < 0 ? v : v.slice(0, at);
+                        if (!o.commandValues.has(text)) return line;
+                        overN++;
+                        return k + '=' + o.commandValues.get(text) + v.slice(text.length);
+                    }
+                    if (/^[ \t]/.test(k)) return line;  // 其他类型的行仍按原来的边界处理
                     if (o.oldLabels && (authorKeys.has(k.trim()) || o.oldLabels.get(lang) !== v)) return line;
                     const nv = toLangValue(o.value);
                     if (v === nv) return line;
