@@ -8607,16 +8607,27 @@ const ${rt}_tag = (id, source, ...args) => {
         ['bank', 'destination', [['Bank', 'script.i18n.str_393'], ['Banco', 'script.i18n.str_1319']]],
         ['police', 'police', [['Police Station', 'script.i18n.str_989'], ['Comisaría', 'script.i18n.str_1663']]],
     ];
+    // #201. Typed default names found in the 2.7.0 world. The home label
+    // belongs to place.home, not the identically worded match scoreboard.
+    const btaMapDefaults = [
+        ['stadium', 'stadium', [['Stadium', 'script.i18n.str_752'], ['Estadio', 'script.i18n.str_1667']]],
+        ['airport', 'airport', [['Airport', 'script.i18n.str_757'], ['Aeropuerto', 'script.i18n.str_1672']]],
+        ['hotel', 'destination', [['Hotel', 'script.i18n.str_990']]],
+        ['beach', 'destination', [['Beach', 'script.i18n.str_992'], ['Playa', 'script.i18n.str_1883']]],
+        ['downtown', 'city', [['Downtown', 'script.i18n.str_993'], ['Centro', 'script.i18n.str_1884']]],
+        ['home', 'destination', [['Home', 'script.i18n.str_995'], ['Casa', 'script.i18n.str_1407']]],
+    ];
 
     function patchBtaPlaces(scripts, ownKey) {
         const { dictionary, phone, hud, missions } = scripts;
         if (![dictionary, phone, hud, missions].every(text => typeof text === 'string') ||
             [dictionary, phone, hud, missions].some(text => text.includes('__lfmcPlace'))) return null;
-        const routes = btaPlaceNames.map(([id, type, names]) => [id, [type,
+        const declared = ([id, , names]) => names.every(([name]) =>
+            dictionary.includes(JSON.stringify('place.' + id) + ': ' + JSON.stringify(name)));
+        if (!btaPlaceNames.every(declared)) return null;
+        const places = btaPlaceNames.concat(btaMapDefaults.filter(declared));
+        const routes = places.map(([id, type, names]) => [id, [type,
             names.map(([name, key]) => [name, ownKey(key) && dictionary.includes(JSON.stringify([name, key])) ? key : null])]]);
-        // Bank and police are the only place IDs covered by this adapter.
-        if (!btaPlaceNames.every(([id, , names]) => names.every(([name]) =>
-            dictionary.includes(JSON.stringify('place.' + id) + ': ' + JSON.stringify(name))))) return null;
 
         const replace = (text, before, after) => {
             const at = text.indexOf(before);
@@ -8633,6 +8644,34 @@ const ${rt}_tag = (id, source, ...args) => {
         const rtFor = (text, next) => {
             const name = /const (\w+) = \(\(\) => \{/.exec(text)?.[1];
             return name ? next(name) : null;
+        };
+
+        // Only the map selection sends this confirmation. Both author languages
+        // use the same one-slot text, so keep the original t() evaluation and
+        // the existing {0} language entries, including on a missed lookup.
+        const confirmation = text => {
+            const select = 'const z = all[r.selection]; setWaypoint(p, z); ';
+            const templates = [...dictionary.matchAll(/"map\.set": ("[^"\\{}\r\n]*\{0\}[^"\\{}\r\n]*")/g)];
+            if (templates.length !== 2 || templates[0][1] !== templates[1][1] ||
+                !text.includes('import { valid, send, sound, fmt, showForm, pget, pset, hdist, HOOKS, compass } from "./core.js";')) return text;
+            const patched = replace(text, select + 'send(p, t(p, "map.set", z.name));',
+                select + '__lfmcPlaceConfirm(p, t(p, "map.set", z.name), z);');
+            if (!patched) return text;
+            return `import { Player as __lfmcPlacePlayer } from "@minecraft/server";
+import * as __lfmcPlaceCore from "./core.js";
+import { __lfmcPlaceLine, __lfmcPlaceRow } from "./i18n.js";
+function __lfmcPlaceConfirm(p, text, z) {
+    let line;
+    try {
+        if (p instanceof __lfmcPlacePlayer && typeof __lfmcPlaceCore.PREFIX === "string")
+            line = __lfmcPlaceRow(p, text, 0, z, ${templates[0][1]})[__lfmcPlaceLine];
+    } catch { }
+    if (!line?.[1].translate) return send(p, text);
+    try {
+        if (valid(p)) p.sendMessage({ rawtext: [{ text: __lfmcPlaceCore.PREFIX }, ...line] });
+    } catch { }
+}
+` + patched;
         };
 
         const newPhone = rtFor(phone, rt => rewrite(phone, [
@@ -8663,7 +8702,7 @@ const ${rt}_tag = (id, source, ...args) => {
 export const __lfmcPlaceSource = Symbol("LFMC source place");
 export const __lfmcPlaceLine = Symbol("LFMC place display line");
 const __lfmcPlaceRoutes = new Map(${JSON.stringify(routes)});
-const __lfmcPlaceDefaultNames = new Set(${JSON.stringify(btaPlaceNames.flatMap(([, , names]) => names.map(([name]) => name)))});
+const __lfmcPlaceDefaultNames = new Set(${JSON.stringify(places.flatMap(([, , names]) => names.map(([name]) => name)))});
 function __lfmcPlaceMatch(p, z) {
     const route = __lfmcPlaceRoutes.get(z.place), dimension = p.dimension;
     if (!route || z.type !== route[0] || z.d !== dimension?.id) return null;
@@ -8699,7 +8738,7 @@ export function __lfmcPlaceRow(p, text, prio, z, template) {
 `;
         return {
             dictionary: dictionary + source,
-            phone: 'import { __lfmcPlaceSource, __lfmcPlaceMapLabel } from "./i18n.js";\n' + newPhone,
+            phone: 'import { __lfmcPlaceSource, __lfmcPlaceMapLabel } from "./i18n.js";\n' + confirmation(newPhone),
             hud: 'import { __lfmcPlaceLine, __lfmcPlaceRow } from "./i18n.js";\n' + hudDisplay,
             missions: 'import { __lfmcPlaceSource, __lfmcPlaceRow, __lfmcPlaceLabel } from "./i18n.js";\n' + missionDisplay,
         };
