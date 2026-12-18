@@ -10476,6 +10476,31 @@ ${btaReadLocale.replace(/^/gm, '    ')}
     }
 
     NS.btaSingleSlotSites = btaSingleSlotSites;
+    // The two language tables have separate historical rows even when the
+    // translations are identical. Never infer the owner from their order.
+    NS.btaSurroundedFields = ast => {
+        if (!ast.body.some(n => n.type === 'ExportNamedDeclaration' && n.declaration?.id?.name === 't')) return [];
+        const fields = [
+            ['EN', 1193, "§c§lSURROUNDED! §r§fEscape or you'll be arrested in §e{0} s"],
+            ['ES', 2069, '§c§l¡RODEADO! §r§fHuye o te arrestan en §e{0} s'],
+        ];
+        const declarations = ast.body.flatMap(n => n.kind === 'const' ? n.declarations : []);
+        for (const [name,, source] of fields) {
+            const obj = declarations.find(n => n.id.name === name)?.init;
+            if (obj?.type !== 'ObjectExpression' || obj.properties.some(p => p.computed || p.type !== 'Property')) return [];
+            const hits = obj.properties.filter(p => propKey(p) === 'life.surrounded');
+            if (hits.length !== 1 || hits[0].value.value !== source) return [];
+        }
+        const seen = new Set(), duplicate = new Set();
+        walk(ast, node => {
+            const text = node.type === 'Literal' ? node.value :
+                node.type === 'TemplateLiteral' && !node.expressions.length ? node.quasis[0].value.cooked : null;
+            if (!fields.some(([, , s]) => text === s)) return;
+            if (seen.has(text)) duplicate.add(text);
+            seen.add(text);
+        });
+        return fields.filter(([, , s]) => !duplicate.has(s)).map(([, id, s]) => [id, s]);
+    };
     // #205: a literal newline and an escaped lang newline compare differently.
     // Only recover verified rows of this dictionary, including the exact page
     // fragments registered by registerExact. No translation-only inference.
