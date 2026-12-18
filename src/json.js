@@ -525,10 +525,12 @@
         return !!(base && varMisused(base.obj, base.key, base.ns, name, elements, seen));
     }
 
-    /** 创造物品栏里隐藏的物品 / 方块（menu_category.category 为 none，或标了 is_hidden_in_commands）：多为技术用途 */
+    /** is_hidden_in_commands 限制命令使用，不隐藏明确放入创造栏的物品或方块。 */
     function isHiddenFromCreative(desc) {
         const mc = desc && desc.menu_category;
         if (!mc || typeof mc !== 'object') return false;
+        if (['construction', 'nature', 'equipment', 'items'].includes(mc.category)) return false;
+        // 未指定类别或类别不明时沿用原有筛选。
         return String(mc.category || '').toLowerCase() === 'none' || mc.is_hidden_in_commands === true;
     }
 
@@ -700,7 +702,7 @@
 
     Object.assign(NS, {
         replaceKeyField, replaceRawtextField, scanCommandFields,
-        processItem, processBlock, processEntity, processDialogue,
+        isHiddenFromCreative, processItem, processBlock, processEntity, processDialogue,
         processAnimationCommands, reportLootNames, collectUiVarUsage, processUI,
         processManifest, reportSplashes,
     });
