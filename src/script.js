@@ -10135,6 +10135,56 @@ ${btaReadLocale.replace(/^/gm, '    ')}
     }
 
     NS.btaSingleSlotSites = btaSingleSlotSites;
+    // #205: a literal newline and an escaped lang newline compare differently.
+    // Only recover verified rows of this dictionary, including the exact page
+    // fragments registered by registerExact. No translation-only inference.
+    NS.btaMultilineHistory = (ast, english, chinese) => {
+        const expected = [
+            ['prop.confirm', [461], [1383]], ['prop.manage_body', [466], [1388]], ['bank.body_bta', [490], [1412]], ['wallet.body', [503], [1425]],
+            ['tut.1', [827], [1720]], ['tut.2', [831,832], [1724,1725]], ['tut.3', [838,839], [1731,1732]], ['tut.4', [844,845], [1737,1738]],
+            ['tut.5', [850,851], [1743,1744]], ['admin.body', [857], [1750]], ['admin.props_body', [912], [1804]],
+            ['shop.body_simple', [959], [1853]], ['tut.short', [965,967,972], [1859,1861,1866]], ['intro.credits', [1063], [1951]],
+        ];
+        const declarations = ast.body.flatMap(n => n.kind === 'const' ? n.declarations : []);
+        const table = name => declarations.find(n => n.id.name === name)?.init;
+        const en = table('EN'), es = table('ES');
+        if (en?.type !== 'ObjectExpression' || es?.type !== 'ObjectExpression' ||
+            !ast.body.some(n => n.type === 'ExportNamedDeclaration' && n.declaration?.id?.name === 't')) return [];
+        const field = (obj, id) => {
+            const hits = obj.properties.filter(p => propKey(p) === id);
+            return hits.length === 1 && hits[0].value.type === 'Literal' ? hits[0].value.value : null;
+        };
+        if (field(en,'prop.confirm') !== 'Buy {0} for {1}?\nType: {2}\nDaily income: {3}' ||
+            field(es,'prop.confirm') !== '¿Comprar {0} por {1}?\nTipo: {2}\nIngreso diario: {3}' ||
+            [...en.properties,...es.properties].some(p => p.computed || p.type !== 'Property')) return [];
+        const values = new Map(), counts = new Map(), matched = [];
+        for (const [k, v] of english) if (/^script\.i18n\.str(?:_\d+)?$/.test(k))
+            values.set(v, values.has(v) ? null : k);
+        const parts = value => {
+            const split = value.length > 48 && /\. [A-Z]/.test(value) ? value.split(/(?<=\.)\s+(?=[A-Z])/) : [];
+            return [value, ...split.filter(s => s !== value && s.includes('\n')).map(s => s.trim())];
+        };
+        walk(ast, node => {
+            const value = node.type === 'Literal' ? node.value :
+                node.type === 'TemplateLiteral' && !node.expressions.length ? node.quasis[0].value.cooked : null;
+            if (typeof value === 'string' && value.includes('\n'))
+                for (const s of parts(value)) counts.set(s, (counts.get(s) || 0) + 1);
+        });
+        const slots = v => (v.match(/\{\d+\}|[{}]|%(?:\d+\$)?[sdf]/g) || []).sort().join('|');
+        for (const [id, a, b] of expected) for (const [obj, ids, peer] of [[en,a,es],[es,b,en]]) {
+            const source = field(obj,id);
+            if (typeof source !== 'string' || !source.includes('\n') || typeof field(peer,id) !== 'string') continue;
+            const texts = parts(source);
+            if (texts.length !== ids.length) continue;
+            texts.forEach((text,i) => {
+                const key = 'script.i18n.str_' + ids[i], value = NS.toLangValue(text), zh = chinese.get(key);
+                if (counts.get(text) === 1 && values.get(value) === key && zh && NS.hasCJK(zh) &&
+                    value.split('\\n').length === zh.split('\\n').length && slots(value) === slots(zh))
+                    matched.push([key,text]);
+            });
+        }
+        return matched;
+    };
     NS.btaTransferFields = (bank, dictionary) => {
         const sites = btaSingleSlotSites.filter(site => site.chatName);
         if (!dictionary || !sites.every(site => bank.includes(site.entry) &&
