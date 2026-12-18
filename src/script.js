@@ -1889,6 +1889,91 @@ function ${tag}Bar(lines, entries, sep) {
         return { extra, stages };
     };
 
+    // #170 BV-A. Bind only the two CustomForm labels in the blueprint preview.
+    // Use the palette's item ID: the displayed spelling has already lost its namespace.
+    function blueprintLabels(ast, file) {
+        if (!/(?:^|\/)scripts\/rc_bv\/main\.js$/.test(file) || !ast.body.some(n =>
+            n.type === 'ImportDeclaration' && n.source.value === '@minecraft/server-ui' &&
+            n.specifiers.some(s => s.imported?.name === 'CustomForm' && s.local.name === 'Sr'))) return;
+        const panel = ast.body.find(n => n.type === 'FunctionDeclaration' && n.id.name === 'cV');
+        const table = ast.body.filter(n => n.type === 'VariableDeclaration').flatMap(n => n.declarations)
+            .find(d => d.id.name === 'n_')?.init;
+        if (!panel || table?.type !== 'ObjectExpression') return;
+        const label = n => propName(n?.callee) === 'label' && n.callee.object.name === 'd';
+        let form, facing, join, loop, sorted;
+        walk(panel.body, n => {
+            if (n.type === 'AssignmentExpression' && n.left.name === 'd' && n.right.type === 'NewExpression' &&
+                n.right.callee.name === 'Sr') form = true;
+            if (n.type === 'VariableDeclarator' && n.id.name === '_' && propName(n.init?.callee) === 'sort') sorted = true;
+            if (n.type === 'TemplateLiteral' && label(n.parent) && n.quasis.at(-2)?.value.cooked?.includes('front to the')) {
+                const value = n.expressions.at(-1);
+                if (propName(value) === 'facing' && value.object.name === 'n') facing = value;
+            }
+            if (n.type === 'ForOfStatement' && propName(n.right.callee) === 'slice' &&
+                n.right.callee.object.name === '_' && n.right.arguments[0]?.value === 0 && n.right.arguments[1]?.value === 20 &&
+                n.left.declarations?.[0].id.elements?.[0]?.name === 'y') loop = n;
+            if (n.type === 'CallExpression' && propName(n.callee) === 'join' && n.callee.object.name === 'm' &&
+                n.arguments.length === 1 && (n.arguments[0].value === '\n' ||
+                    n.arguments[0].quasis?.length === 1 && n.arguments[0].quasis[0].value.cooked === '\n') &&
+                n.parent.consequent === n && label(n.parent.parent)) join = n;
+        });
+        if (!form || !facing || !loop || !join || !sorted || loop.end > join.start) return;
+        const styles = [];
+        walk(loop.body, n => {
+            if (n.type === 'CallExpression' && n.callee.name === 'e_' && n.arguments[0]?.name === 'y' &&
+                n.parent.type === 'TemplateLiteral' && n.parent.expressions[1] === n &&
+                n.parent.quasis[1].value.cooked === ' x ') styles.push(n.parent.quasis[0].value.cooked);
+        });
+        if (styles.join(',') !== '§f,§a,§c') return;
+        const ids = new Set();
+        for (const prop of table.properties) {
+            const text = prop.value?.properties?.find(p => propKey(p) === 'text')?.value;
+            if (!isStr(text)) continue;
+            let plan;
+            try { plan = JSON.parse(text.value); } catch { continue; }
+            if (Array.isArray(plan?.p)) for (const row of plan.p) {
+                if (typeof row?.i === 'string' && /^(?:minecraft|rc_bv):[a-z0-9_]+$/.test(row.i)) ids.add(row.i);
+            }
+        }
+        if (ids.size) return { facing, join, ids };
+    }
+
+    // The panel has finished sorting, checking stock and building its original
+    // lines. Replace only the material component; keep the existing shortage
+    // translation and its count arguments without mutating cached messages.
+    function blueprintList(rt, names) {
+        return `((lines, sorted, keys) => {
+  const rawtext = [];
+  lines.forEach((line, i) => {
+    if (i) rawtext.push({text:"\\n"});
+    const entry = i < 20 && sorted[i], key = entry && keys[entry[0]];
+    if (!entry) {
+      const footer = ${rt}.T(line);
+      rawtext.push(...(footer.rawtext || [footer]));
+      return;
+    }
+    const prefix = line.slice(0, 2) + entry[1] + " x ";
+    if (!line.startsWith(prefix)) { rawtext.push({text:line}); return; }
+    const label = typeof key === "string" ? {translate:key} : null;
+    if (/^§[af]/.test(line) && label) {
+      rawtext.push({text:prefix}, label);
+      return;
+    }
+    const end = line.lastIndexOf(" §7(you have ");
+    if (line.startsWith("§c") && end >= prefix.length) {
+      const parts = ${rt}.T(line).rawtext, msg = parts?.[0], args = msg?.with?.rawtext;
+      if (parts?.length === 1 && msg.translate && args?.length === 3) {
+        const name = label || {text:line.slice(prefix.length, end)};
+        rawtext.push({translate:msg.translate, with:{rawtext:[args[0], name, args[2]]}});
+        return;
+      }
+    }
+    rawtext.push({text:line});
+  });
+  return {rawtext};
+})(m, _, ${JSON.stringify(names)})`;
+    }
+
     // #191. Keep the drop ID and the entity display name separate. A
     // renamed entity can be linked by its two loot table registrations.
     function harvestSlots(ast, ctx) {
@@ -5185,11 +5270,19 @@ function ${tag}Bar(lines, entries, sep) {
         }
 
         const harvest = source.includes('SOUL_MAPPING') && harvestSlots(ast, ctx);
+        const blueprint = injectRuntime && blueprintLabels(ast, file);
         if (ctx.seriesLog && harvest?.book && ast.body.some(n => n.id?.name === 'handleEnchantmentTableInteraction')) {
             (ctx.enchantmentSeries ||= new Map()).set(keyBase('sendmessage'), file);
         }
         function messageSlot(part) {
             const value = renderPart(part), normal = `${RT}.T(${value})`;
+            if (blueprint && part.expr === blueprint.facing) {
+                const names = {};
+                for (const id of ['north','east','south','west']) {
+                    names[id] = ctx.alloc(keyBase('blueprint.facing.' + id), id, {file, kind:'script', nameAlias:false});
+                }
+                return `(v => {const k = ${JSON.stringify(names)}[v]; return typeof k === "string" ? {translate:k} : {text:String(v)}})(${value})`;
+            }
             const slot = injectRuntime && harvest && harvest.slots.get(part.expr);
             if (slot === 'entity') {
                 for (const key of Object.values(harvest.names)) ctx.ref(key, file);
@@ -7386,6 +7479,19 @@ ${feedbackAdapter}        read(text,rules) {
         // their order are the same. Evaluate all live arguments exactly once.
         if (opts.placement) for (const node of opts.placement.sites) {
             overrides.set(node, () => `${JSON.stringify(opts.placement.ids)}.includes(mode) ? t("eb.mode." + mode) : mode`);
+        }
+        if (blueprint && overrides.has(blueprint.join)) {
+            const names = {};
+            for (const id of blueprint.ids) {
+                const vanilla = NS.VANILLA?.ids?.[id];
+                if (vanilla) names[id] = vanilla;
+                else if (id.startsWith('rc_bv:') && ctx.knownKeys.has('tile.' + id + '.name')) {
+                    // The original tile key includes a second line with the pack name.
+                    const short = id.slice(6), name = short[0].toUpperCase() + short.slice(1).replace(/_/g,' ');
+                    names[id] = ctx.alloc(keyBase('blueprint.material.' + short), name, {file, kind:'script', nameAlias:false});
+                }
+            }
+            if (Object.keys(names).length) overrides.set(blueprint.join, () => blueprintList(RT, names));
         }
         if (opts.collectionTag) for (const [node, edit] of opts.collectionTag.edits) {
             const { id, index, args = [] } = edit;

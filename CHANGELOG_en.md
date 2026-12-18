@@ -4,10 +4,11 @@ Grouped by date; each day shows the last version of that day (the current versio
 
 [简体中文](CHANGELOG.md)
 
-## 2026.12.19-199 (2026-12-19)
+## 2026.12.19-200 (2026-12-19)
 
 ### Fixed
 
+- Build Your Vehicle now translates material names and facing directions while preserving custom names (#170).
 - Both Effortless Building placement messages now show the translated name of the selected building mode (#170).
 - AdventureCraft guide and staff forms now translate plain labels passed as keys and keep valid dynamic keys working (#190).
 - Script commands that contain literal private-use placeholder sequences now stay intact instead of interrupting conversion (#357).
