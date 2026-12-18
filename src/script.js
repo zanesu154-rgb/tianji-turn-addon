@@ -985,6 +985,62 @@ const ${rt}_equipmentTag = (name, c) => {
         return p.key.type === 'Identifier' ? p.key.name : (typeof p.key.value === 'string' ? p.key.value : null);
     }
 
+    // #170 EB-1: the placement message takes the captured mode ID, while the
+    // preview already passes a nested eb.mode.* message to the author's t().
+    NS.ebPlacement = (file, scripts, langs, fillMissing) => {
+        const folder = file.slice(0, -'main.js'.length);
+        const main = scripts.get(file)?.ast, registry = scripts.get(folder + 'modes/ModeRegistry.js')?.ast;
+        const text = scripts.get(folder + 'utils/Text.js')?.ast;
+        const en = langs?.get('en_US')?.map, title = en?.get('eb.bar.placed');
+        if (!main || !registry || !text || !/%1(?!\d)/.test(title) || !/%2(?!\d)/.test(title)) return;
+        const imported = (ast, name) => ast.body.find(n => n.type === 'ImportDeclaration' &&
+            n.specifiers.some(s => s.local.name === name && s.imported?.name === name))?.source.value;
+        if (imported(main,'t') !== './utils/Text.js' || imported(main,'getModeHandler') !== './modes/ModeRegistry.js' ||
+            imported(main,'getState') !== './core/PlayerState.js' || imported(main,'placeBlocks') !== './core/BlockPlacer.js') return;
+        const helper = text.body.find(n => n.declaration?.id?.name === 't')?.declaration;
+        let nested = false;
+        if (helper) walk(helper, n => {
+            if (propKey(n) === 'with' && n.value.properties?.some(p => propKey(p) === 'rawtext')) nested = true;
+        });
+        if (!nested) return;
+        const constant = (block, name) => Array.isArray(block?.body) && block.body.map(n => n.declaration || n)
+            .filter(n => n.kind === 'const').flatMap(n => n.declarations).find(d => d.id.name === name)?.init;
+        const fn = main.body.find(n => n.type === 'FunctionDeclaration' && n.id.name === 'confirmPlacement');
+        const state = constant(fn?.body,'state'), mode = constant(fn?.body,'mode'), lookup = constant(fn?.body,'handler');
+        if (fn?.params[0]?.name !== 'player' || state?.callee?.name !== 'getState' || state.arguments[0]?.name !== 'player' ||
+            mode?.object?.name !== 'state' || propName(mode) !== 'mode' ||
+            lookup?.callee?.name !== 'getModeHandler' || lookup.arguments[0]?.name !== 'mode') return;
+        const list = constant(registry,'MODE_LIST')?.elements;
+        const ids = [];
+        for (const field of constant(registry,'REGISTRY')?.properties || []) {
+            const id = propKey(field), name = field.value?.name;
+            if (!name || !id || !/^[a-z_]+$/.test(id) ||
+                !list?.some(row => row?.properties?.some(p => propKey(p) === 'id' && p.value.value === id))) continue;
+            const path = imported(registry, name);
+            if (!/^\.\/\w+\.js$/.test(path)) continue;
+            const handler = constant(scripts.get(folder + 'modes/' + path.slice(2))?.ast, name);
+            if (!handler?.properties?.some(p => propKey(p) === 'getPositions' && p.method)) continue;
+            const key = 'eb.mode.' + id;
+            if (en.get(key)?.trim() && [...langs.values()].every(({map}) =>
+                map.has(key) ? map.get(key).trim() : fillMissing)) ids.push(id);
+        }
+        if (!ids.length) return;
+        const sites = [];
+        let shadowed = false;
+        walk(fn.body, n => {
+            if (n.type === 'VariableDeclarator' && (n.id.name === 'mode' && n.init !== mode || n.id.name === 't') ||
+                n.params?.some(p => p.name === 'mode' || p.name === 't')) shadowed = true;
+            if (n.type !== 'CallExpression' || n.callee.name !== 't' || n.arguments.length !== 3 ||
+                n.arguments[0].value !== 'eb.bar.placed' || n.arguments[1].name !== 'placed' || n.arguments[2].name !== 'mode') return;
+            const bar = n.parent, guard = bar.parent?.parent?.parent;
+            if (propName(bar.callee) !== 'setActionBar' || propName(bar.callee.object) !== 'onScreenDisplay' ||
+                bar.callee.object.object?.name !== 'player' || guard?.type !== 'IfStatement' ||
+                guard.test.operator !== '>' || guard.test.left.name !== 'placed' || guard.test.right.value !== 0) return;
+            if (constant(guard.parent,'placed')?.callee?.name === 'placeBlocks') sites.push(n.arguments[2]);
+        });
+        if (sites.length && !shadowed) return {sites, ids};
+    };
+
     // #212: this exported list and display table describe simultaneous
     // options, not alternative translations of one message.
     function languageChoices(ast) {
@@ -7328,6 +7384,9 @@ ${feedbackAdapter}        read(text,rules) {
             separator => ctx.alloc(keyBase('item_name'), '%1$s' + separator + '%2$s', meta('item_name')))) usesRuntime = true;
         // Install after extraction so that the existing language rows and
         // their order are the same. Evaluate all live arguments exactly once.
+        if (opts.placement) for (const node of opts.placement.sites) {
+            overrides.set(node, () => `${JSON.stringify(opts.placement.ids)}.includes(mode) ? t("eb.mode." + mode) : mode`);
+        }
         if (opts.collectionTag) for (const [node, edit] of opts.collectionTag.edits) {
             const { id, index, args = [] } = edit;
             const key = index ? JSON.stringify(id + '.') + ' + ' + index : JSON.stringify(id);
