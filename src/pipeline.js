@@ -2056,7 +2056,7 @@
             if (!source) continue;
             const bp = packs.find(p => p.root === root);
             const candidates = new Set();
-            const hook = 'cc_bv:hook.2';
+            const hook = 'cc_bv:hook.2', orb = 'oct_drag:dragon_orb';
             const reagent = 'gs_cp:frog_lump_essence', potion = 'gs_cp:heat_potion';
             const driveDrops = new Map([
                 ['fluffyalien_asn:storage_drive','fluffyalien_asn:used_storage_disk'],
@@ -2066,7 +2066,7 @@
             for (const it of info.defs.items) {
                 if (!it.hidden || it.hasName || packOf(it.file) !== bp || !source.get('item.' + it.id)?.trim()) continue;
                 const tags = it.data['minecraft:item'].components?.['minecraft:tags']?.tags;
-                if (it.id === hook && it.data['minecraft:item'].components?.[hook] ||
+                if ((it.id === hook || it.id === orb) && it.data['minecraft:item'].components?.[it.id] ||
                     disks.has(it.id) || it.id === reagent || it.id === potion || it.id === 'vtng_pb:honey_treat_type' || Array.isArray(tags) && (
                     it.id.startsWith('fluffyalien_asn:storage_viewer_ui_') && tags.includes('fluffyalien_asn:ui_item') ||
                     it.id.startsWith('vtng_pb:upgrade_') && tags.includes('vtng_pb:bee_upgrade'))) candidates.add(it.id);
@@ -2133,13 +2133,27 @@
                 }
             }
             if (!opt.processScripts || !Array.isArray(bp.manifest.modules) ||
-                !slots.size && !driveDrops.size && !candidates.has(hook) && !candidates.has('vtng_pb:honey_treat_type')) continue;
+                !slots.size && !driveDrops.size && !candidates.has(orb) && !candidates.has(hook) && !candidates.has('vtng_pb:honey_treat_type')) continue;
             const firedHook = candidates.has(hook) && info.defs.items.some(it => it.id === 'cc_bv:hook' &&
                 packOf(it.file) === bp && it.data['minecraft:item'].components?.[it.id]);
             for (const mod of bp.manifest.modules) {
                 if (mod?.type !== 'script' || typeof mod.entry !== 'string') continue;
                 const file = (root ? root + '/' : '') + mod.entry;
                 const scan = scriptInfos.get(file);
+                if (candidates.has(orb) && mod.entry === 'scripts/octovon/drag/main.js') {
+                    const folder = file.slice(0,-'main.js'.length) + 'spells_v2/';
+                    const imports = (ast, name) => ast?.body.some(n => n.type === 'ImportDeclaration' && n.source.value === name);
+                    const events = scriptInfos.get(folder + 'events.js')?.ast;
+                    const path = (root ? root + '/' : '') + 'entities/octovon/drag/spells/dragon_orb.json';
+                    const entity = allFiles.includes(path) && packOf(path) === bp && (await readJson(path))?.['minecraft:entity'];
+                    const sensors = entity?.component_groups?.['oct_drag:item']?.['minecraft:entity_sensor']?.subsensors;
+                    if (Array.isArray(sensors) && sensors.some(s => s?.event === 'oct_drag:pickup') &&
+                        entity?.description?.identifier === orb &&
+                        entity.events?.['oct_drag:pickup']?.queue_command?.command === 'scriptevent ' + orb + ' pickup' &&
+                        entity.component_groups?.['oct_drag:filled']?.['minecraft:variant']?.value === 1 &&
+                        imports(scan?.ast,'./spells_v2/main.js') && imports(scriptInfos.get(folder + 'main.js')?.ast,'./events.js') &&
+                        events && NS.orbPickup(events,orb)) add(orb);
+                }
                 if (scan?.ast && firedHook && NS.hookSlot(scan.ast,hook)) add(hook);
                 if (scan?.ast) NS.hiddenItemDisplays(scan.ast,slots,add,driveDrops);
             }
