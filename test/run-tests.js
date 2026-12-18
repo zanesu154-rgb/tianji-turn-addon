@@ -3237,6 +3237,7 @@ export function show(player, item) {
     await require('./issue-192')(NS, MemFS, check);
     await require('./issue-351')(NS, MemFS, check);
     await require('./waypoint-labels')(NS, MemFS, check);
+    await require('./issue-357')(NS, MemFS, check);
     await require('./issue-173')(NS, MemFS, check);
     require('./issue-287')(NS, check);
     await require('./issue-193')(NS, MemFS, check, readSyntheticWorld);

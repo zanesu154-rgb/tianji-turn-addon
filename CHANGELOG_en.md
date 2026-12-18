@@ -4,6 +4,12 @@ Grouped by date; each day shows the last version of that day (the current versio
 
 [简体中文](CHANGELOG.md)
 
+## 2026.12.19-197 (2026-12-19)
+
+### Fixed
+
+- Script commands that contain literal private-use placeholder sequences now stay intact instead of interrupting conversion (#357).
+
 ## 2026.12.16-196 (2026-12-16)
 
 ### Fixed

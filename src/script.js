@@ -5259,17 +5259,27 @@ function ${tag}Bar(lines, entries, sep) {
                 }
                 return;
             }
+            const parts = (e.type === 'TemplateLiteral' || (e.type === 'BinaryExpression' && e.operator === '+')) ? flattenConcat(e) : null;
+            // #357. Author text can spell the same tokens used below for expressions.
+            // Join adjacent literals, keep real expressions apart, and account for
+            // JSON escapes that are decoded by tellraw/titleraw after JS cooking.
+            const literal = isStr(e) ? e.value : parts?.map(p => p.lit ?? ' ').join('');
+            const collision = literal && /\ue000\d+\ue001|\ue002\d+\ue003|\ue004\d+\ue005/.test(
+                literal.replace(/\\u([0-9a-fA-F]{4})/g, (_, hex) => String.fromCharCode(parseInt(hex, 16))));
+            // Keep the old extraction slot for zh-only playback, but never
+            // render an author's literal as an expression index.
             if (isStr(e)) {
                 const r = translateCommand(e.value, ctx, keyBase('command'), file);
+                if (collision) { markHandled(e); return; }
                 if (r.changed) { markHandled(e); overrides.set(e, () => JSON.stringify(r.cmd)); }
                 else handled.add(e);   // 原样执行的命令字符串，不是显示文本
                 return;
             }
-            const parts = (e.type === 'TemplateLiteral' || (e.type === 'BinaryExpression' && e.operator === '+')) ? flattenConcat(e) : null;
             if (parts) {
                 const exprs = [];
                 const cmd = parts.map(p => ('lit' in p) ? p.lit : `${exprs.push(p) - 1}`).join('');
                 const r = translateCommand(cmd, ctx, keyBase('command'), file);
+                if (collision) { markHandled(e); return; }
                 if (!r.changed && injectRuntime) {
                     const value = effectMessage(e);
                     if (value) {
