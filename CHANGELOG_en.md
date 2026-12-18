@@ -4,10 +4,11 @@ Grouped by date; each day shows the last version of that day (the current versio
 
 [简体中文](CHANGELOG.md)
 
-## 2026.12.19-205 (2026-12-19)
+## 2026.12.19-206 (2026-12-19)
 
 ### Fixed
 
+- BTA6 bilingual reimports retain Chinese translations for multiline text and page fragments across 14 fields, including property purchases, the wallet and tutorials (#205).
 - Script titles with selectors and interpolation preserve argument evaluation order. Ambiguous translations for identical text are kept and flagged for review (#354).
 - Skyblock now translates the biome heading and two guide captions while keeping the dynamic name and its spacing (#219).
 - Skyblock quest and achievement forms translate visible labels while retaining markers used to track progress and claim rewards (#218).

@@ -939,6 +939,26 @@
             }
             if (!bta) continue;
             const bank = folder + 'bta/bank.js', bankDictionary = folder + 'bta/i18n.js';
+            if (!opt.splitNewlines && !String(opt.scriptLangFields || '').trim() && scriptInfos.get(bankDictionary)?.ast) {
+                const en = languages.get('en_US'), start = en?.raw.indexOf(MARK) ?? -1;
+                if (start >= 0) {
+                    const rows = NS.btaMultilineHistory(scriptInfos.get(bankDictionary).ast,
+                        parseLang(en.raw.slice(start)), historical);
+                    if (rows.length) {
+                        const seen = new Set(), duplicate = new Set();
+                        for (const raw of [en.raw,zh.raw]) {
+                            seen.clear();
+                            for (const line of raw.split('\n')) {
+                                const key = /^\s*(script\.i18n\.str_\d+)\s*=/.exec(line)?.[1];
+                                if (!key) continue;
+                                if (seen.has(key)) duplicate.add(key);
+                                seen.add(key);
+                            }
+                        }
+                        for (const row of rows) if (!duplicate.has(row[0])) reserve(bankDictionary, [row]);
+                    }
+                }
+            }
             // #203: the same author role is used by the live nameTag and the
             // saved-label refresh. A missing historical role must not be
             // allocated to a different field before the dictionary reaches it.
