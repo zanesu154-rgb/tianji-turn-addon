@@ -4,10 +4,11 @@ Grouped by date; each day shows the last version of that day (the current versio
 
 [简体中文](CHANGELOG.md)
 
-## 2026.12.19-210 (2026-12-19)
+## 2026.12.19-211 (2026-12-19)
 
 ### Fixed
 
+- Fill missing names for brewing items in Caves & Kingdoms, disks and a disk core in Adrift, and the equipped grappling hook in More Mobs! (#187).
 - BTA6 civilian dialogue and horn messages now translate lines separately while preserving the ✚ before the veterinarian name and keeping unknown names intact (#199).
 - BTA6 now translates six more default locations in maps, waypoints and escort tasks, and shows translated place names in GPS confirmations. Custom names and coordinates are preserved (#201).
 - The converter now fills missing names for hidden items visible in storage interfaces in Stonefactory and Adrift and in crafting and drops in Productive Bees (#187).
