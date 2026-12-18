@@ -4373,13 +4373,112 @@ function ${tag}Bar(lines, entries, sep) {
     }
     NS.playbackSite = playbackSite;
 
-    // #187. Only follow ItemStacks placed directly into a storage button,
-    // or the unrenamed treat dropped by the item-spawn handler.
-    NS.hiddenItemDisplays = function (ast, slots, add) {
+    // #187. Firing the hook swaps the held item for a locked, unnamed
+    // stack in the same slot. The projectile's own inventory is unrelated.
+    NS.hookSlot = function (ast, id) {
+        const imports = ast.body.filter(n => n.type === 'ImportDeclaration' && n.source.value === '@minecraft/server')
+            .flatMap(n => n.specifiers);
+        const api = (name, local) => imports.some(s => s.imported?.name === name && s.local.name === local);
+        const vars = body => body.flatMap(n => n.declarations || []);
+        const globals = vars(ast.body), find = name => ast.body.find(n => n.type === 'FunctionDeclaration' && n.id?.name === name);
+        const literal = value => globals.find(d => d.init?.value === value)?.id.name;
+        const held = literal(id), hook = literal('cc_bv:hook');
+        if (!held || !hook) return false;
+        const registered = new Map();
+        walk(ast, n => {
+            if (n.type === 'CallExpression' && propName(n.callee) === 'registerCustomComponent' &&
+                propName(n.callee.object) === 'itemComponentRegistry' && n.arguments[1]?.name)
+                registered.set(n.arguments[0]?.name,n.arguments[1].name);
+        });
+        if (!registered.has(hook) || !registered.has(held)) return false;
+        const handler = globals.find(d => d.id.name === registered.get(hook))?.init;
+        const use = handler?.properties?.find(p => propKey(p) === 'onUse')?.value;
+        const fn = use?.name && find(use.name);
+        if (!fn?.params[0]?.name) return false;
+        const body = fn.body.body, local = vars(body);
+        const [bind] = body.at(-2)?.declarations || [], wrap = bind?.init, item = wrap?.arguments?.[0];
+        if (!bind?.id.name || wrap?.type !== 'CallExpression' || item?.type !== 'NewExpression' ||
+            !api('ItemStack',item.callee.name) || item.arguments[0]?.name !== held) return false;
+        const copy = wrap.callee.name && find(wrap.callee.name);
+        const clone = copy?.body.body[0]?.declarations?.[0], returned = copy?.body.body.at(-1)?.argument;
+        if (!clone?.id.name || propName(clone.init?.callee) !== 'clone' ||
+            clone.init.callee.object.name !== copy.params[0]?.name || returned?.expressions?.at(-1)?.name !== clone.id.name) return false;
+        let unsafe = false;
+        walk(copy, n => { if (propName(n) === 'nameTag') unsafe = true; });
+        if (unsafe) return false;
+        const player = local.find(d => propName(d.init) === 'source' && d.init.object.name === fn.params[0].name)?.id.name;
+        const slot = local.find(d => propName(d.init) === 'selectedSlotIndex' && d.init.object.name === player)?.id.name;
+        const actions = body.at(-1)?.expression?.expressions;
+        if (!player || !slot || actions?.length !== 3) return false;
+        const [lock, link, write] = actions, call = write.type === 'ChainExpression' ? write.expression : write;
+        const inv = call.callee?.object?.object;
+        const components = inv?.arguments?.[0]?.object?.name;
+        if (!api('EntityComponentTypes',components) || [...fn.params, ...local.map(d => d.id)].some(n =>
+            [item.callee.name, components, held, wrap.callee.name].includes(n.name))) return false;
+        return propName(lock.left) === 'lockMode' && lock.left.object.name === bind.id.name &&
+            propName(link.callee) === 'setDynamicProperty' && link.callee.object.name === bind.id.name &&
+            link.arguments[0]?.value === 'linked.entity.id' && propName(call.callee) === 'setItem' &&
+            call.arguments[0]?.name === slot && call.arguments[1]?.name === bind.id.name &&
+            propName(call.callee.object) === 'container' && propName(inv?.callee) === 'getComponent' &&
+            inv.callee.object.name === player && propName(inv.arguments[0]) === 'Inventory';
+    };
+
+    // #187. Match the actual drive component registered at startup, not
+    // a debug command or a test of a disk already held by the player.
+    function driveDiskLabels(ast, imports, stacks, drives, add) {
+        const systems = new Set(imports.filter(s => s.imported?.name === 'system').map(s => s.local.name));
+        const handlers = new Map();
+        for (const st of ast.body) for (const d of st.declarations || []) {
+            if (d.init?.type !== 'ObjectExpression') continue;
+            const fn = d.init.properties.find(p => propKey(p) === 'onPlayerBreak' && p.method);
+            if (fn && d.id.name) handlers.set(d.id.name,fn.value);
+        }
+        // The bundle joins consecutive calls with commas.
+        const expressions = body => body.flatMap(st => st.expression?.type === 'SequenceExpression'
+            ? st.expression.expressions : [st.expression || st]);
+        for (const sub of expressions(ast.body)) {
+            if (propName(sub.callee) !== 'subscribe' || propName(sub.callee.object) !== 'startup' ||
+                propName(sub.callee.object.object) !== 'beforeEvents' || !systems.has(sub.callee.object.object.object.name)) continue;
+            const cb = sub.arguments[0], event = cb?.params?.[0]?.name;
+            if (!event || cb.body.type !== 'BlockStatement') continue;
+            for (const call of expressions(cb.body.body)) {
+                if (propName(call.callee) !== 'registerCustomComponent' || propName(call.callee.object) !== 'blockComponentRegistry' ||
+                    call.callee.object.object.name !== event) continue;
+                const id = drives.get(call.arguments[0]?.value), fn = handlers.get(call.arguments[1]?.name);
+                if (!id || !fn?.params[0]?.name) continue;
+                const [read,guard] = fn.body.body, data = read?.declarations?.[0];
+                const block = n => propName(n) === 'block' && n.object.name === fn.params[0].name;
+                if (!data?.id.name || !block(data.init?.arguments?.[0]) || guard?.type !== 'IfStatement' ||
+                    !(guard.test.name === data.id.name || propName(guard.test) === 'length' && guard.test.object.name === data.id.name) ||
+                    guard.consequent.type !== 'BlockStatement') continue;
+                const [make,...body] = expressions(guard.consequent.body), item = make?.declarations?.[0];
+                const drop = body.pop(), ctor = item?.init;
+                if (make?.kind !== 'const' || make.declarations.length !== 1 || !item.id.name ||
+                    ctor?.type !== 'NewExpression' || !stacks.has(ctor.callee.name) || ctor.arguments[0]?.value !== id ||
+                    [fn.params[0].name,data.id.name,item.id.name].includes(ctor.callee.name) ||
+                    propName(drop?.callee) !== 'spawnItem' || propName(drop.callee.object) !== 'dimension' ||
+                    !block(drop.callee.object.object) || drop.arguments[0]?.name !== item.id.name ||
+                    propName(drop.arguments[1]) !== 'location' || !block(drop.arguments[1].object)) continue;
+                // Allow a single property copy or a loop copying fluid entries.
+                // A rename, reassignment or passing the item elsewhere is unsafe.
+                let copied = false, escaped = false;
+                for (const st of body) walk(st, n => {
+                    if (n.type !== 'Identifier' || n.name !== item.id.name) return;
+                    if (n.parent.object === n && propName(n.parent) === 'setDynamicProperty' && n.parent.parent.callee === n.parent) copied = true;
+                    else escaped = true;
+                });
+                if (copied && !escaped) add(id);
+            }
+        }
+    }
+
+    // #187. Only follow unrenamed drops and ItemStacks placed directly into a storage button.
+    NS.hiddenItemDisplays = function (ast, slots, add, driveDrops = new Map()) {
         const imports = ast.body.filter(n => n.type === 'ImportDeclaration' && n.source.value === '@minecraft/server')
             .flatMap(n => n.specifiers);
         const stacks = new Set(imports.filter(s => s.imported?.name === 'ItemStack').map(s => s.local.name));
         const namespaces = new Set(imports.filter(s => s.type === 'ImportNamespaceSpecifier').map(s => s.local.name));
+        if (driveDrops.size) driveDiskLabels(ast, imports, stacks, driveDrops, add);
         const prefix = 'fluffyalien_asn:storage_viewer_ui_';
         const labels = new Map();
         for (const n of ast.body) for (const d of n.declarations || []) {

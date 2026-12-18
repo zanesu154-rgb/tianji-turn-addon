@@ -1881,10 +1881,18 @@
             if (!source) continue;
             const bp = packs.find(p => p.root === root);
             const candidates = new Set();
+            const hook = 'cc_bv:hook.2';
+            const reagent = 'gs_cp:frog_lump_essence', potion = 'gs_cp:heat_potion';
+            const driveDrops = new Map([
+                ['fluffyalien_asn:storage_drive','fluffyalien_asn:used_storage_disk'],
+                ['fluffyalien_asn:fluid_drive','fluffyalien_asn:used_fluid_storage_disk']
+            ]);
+            const disks = new Set([...driveDrops.values(),'fluffyalien_asn:fluid_storage_disk','fluffyalien_asn:fluid_storage_disk_core']);
             for (const it of info.defs.items) {
                 if (!it.hidden || it.hasName || packOf(it.file) !== bp || !source.get('item.' + it.id)?.trim()) continue;
                 const tags = it.data['minecraft:item'].components?.['minecraft:tags']?.tags;
-                if (it.id === 'vtng_pb:honey_treat_type' || Array.isArray(tags) && (
+                if (it.id === hook && it.data['minecraft:item'].components?.[hook] ||
+                    disks.has(it.id) || it.id === reagent || it.id === potion || it.id === 'vtng_pb:honey_treat_type' || Array.isArray(tags) && (
                     it.id.startsWith('fluffyalien_asn:storage_viewer_ui_') && tags.includes('fluffyalien_asn:ui_item') ||
                     it.id.startsWith('vtng_pb:upgrade_') && tags.includes('vtng_pb:bee_upgrade'))) candidates.add(it.id);
             }
@@ -1894,6 +1902,36 @@
                 if (!displayedItems.has(rp)) displayedItems.set(rp,new Set());
                 displayedItems.get(rp).add('item.' + id);
             };
+            // Adrift crafts empty fluid disks and cores. Used disks are different
+            // stacks, dropped only by the corresponding registered drive component.
+            for (const [drive,id] of driveDrops) {
+                const block = candidates.has(id) && info.defs.blocks.find(b => b.id === drive && packOf(b.file) === bp);
+                if (!block || !(await readJson(block.file))?.['minecraft:block']?.components?.[drive]) driveDrops.delete(drive);
+            }
+            for (const [name,type] of [['fluid_storage_disk','shapeless'],['fluid_storage_disk_core','shaped']]) {
+                const id = 'fluffyalien_asn:' + name;
+                if (!candidates.has(id)) continue;
+                const path = (root ? root + '/' : '') + 'recipes/asn/' + name + '.bec.json';
+                const recipe = allFiles.includes(path) && packOf(path) === bp && (await readJson(path))?.['minecraft:recipe_' + type];
+                if (recipe?.description?.identifier === id && recipe.result?.item === id &&
+                    Array.isArray(recipe.tags) && recipe.tags.includes('crafting_table')) add(id);
+            }
+            // Caves & Kingdoms hides both the brewing ingredient and the drink
+            // in Creative. Bind them to the same pack's actual brewing recipe.
+            if (candidates.has(reagent) || candidates.has(potion)) {
+                const path = (root ? root + '/' : '') + 'recipes/gs/cp/magma_caves/heat_potion.json';
+                const recipe = allFiles.includes(path) && packOf(path) === bp &&
+                    (await readJson(path))?.['minecraft:recipe_brewing_container'];
+                const item = id => info.defs.items.find(it => it.id === id && packOf(it.file) === bp);
+                if (recipe?.description?.identifier === potion && recipe.output === potion &&
+                    recipe.input === 'minecraft:potion_type:awkward' && recipe.reagent === reagent &&
+                    Array.isArray(recipe.tags) && recipe.tags.includes('brewing_stand') &&
+                    Array.isArray(recipe.unlock) && recipe.unlock.some(u => u?.item === reagent) &&
+                    item(reagent) && item(potion)?.data['minecraft:item'].components?.['minecraft:use_animation'] === 'drink') {
+                    add(reagent);
+                    add(potion);
+                }
+            }
             if ([...candidates].some(id => id.startsWith('vtng_pb:upgrade_'))) {
                 for (const p of allFiles) {
                     if (packOf(p) !== bp || !/^recipes\/vtng_pb\/upgrades\/.+\.json$/i.test(relOf(p,bp))) continue;
@@ -1920,12 +1958,15 @@
                 }
             }
             if (!opt.processScripts || !Array.isArray(bp.manifest.modules) ||
-                !slots.size && !candidates.has('vtng_pb:honey_treat_type')) continue;
+                !slots.size && !driveDrops.size && !candidates.has(hook) && !candidates.has('vtng_pb:honey_treat_type')) continue;
+            const firedHook = candidates.has(hook) && info.defs.items.some(it => it.id === 'cc_bv:hook' &&
+                packOf(it.file) === bp && it.data['minecraft:item'].components?.[it.id]);
             for (const mod of bp.manifest.modules) {
                 if (mod?.type !== 'script' || typeof mod.entry !== 'string') continue;
                 const file = (root ? root + '/' : '') + mod.entry;
                 const scan = scriptInfos.get(file);
-                if (scan?.ast) NS.hiddenItemDisplays(scan.ast,slots,add);
+                if (scan?.ast && firedHook && NS.hookSlot(scan.ast,hook)) add(hook);
+                if (scan?.ast) NS.hiddenItemDisplays(scan.ast,slots,add,driveDrops);
             }
         }
         // 每个新键属于哪些包
