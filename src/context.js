@@ -490,6 +490,23 @@
             }
             const map = new Map();
             for (const [n, m] of pairs) map.set(news[n].j, olds[m].k);
+            // #178. Older exports appended a progress line after the other
+            // formats. Only recover a single missing pair in a complete series.
+            const progress = ctx.bookProgress?.get(base);
+            if (progress && seq.every(r => r.file === progress.file)) {
+                const assigned = new Set(seq.map(r => r.exact || map.get(r.j)).filter(Boolean));
+                const unpaired = seq.filter(r => !r.exact && !map.has(r.j));
+                const all = ctx._seriesIdx.get(base);
+                const unused = all.filter(([,key]) => !assigned.has(key));
+                if (seq.length === all.length && assigned.size === seq.length - 1 && unused.length === 1 &&
+                    unpaired.length === 1 && unpaired[0].text === progress.text &&
+                    all.every(([,key]) => ctx.prevKeys.has(key) && !ctx.authorKeys?.has(key) &&
+                        !ctx.referenced.has(key) && ctx.keyLangs.get(key)?.size === 1 && ctx.keyLangs.get(key).has('zh_CN'))) {
+                    const key = unused[0][1], values = existingList(ctx.existingValues.get(key));
+                    if (values.length === 1 && NS.hasCJK(values[0]) && /^[^%§\\\r\n]*%1\$s[^%§\\\r\n]*$/.test(values[0]))
+                        map.set(unpaired[0].j, key);
+                }
+            }
             if (map.size) plan.set(base, map);
         }
         // #301: older inspection exports can have all four reformatted rows

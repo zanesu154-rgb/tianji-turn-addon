@@ -4798,6 +4798,66 @@ function ${tag}Bar(lines, entries, sep) {
 };\n`;
     }
 
+    // #178, #179. These book fields are already laid out as rows. Rejoining
+    // them as wrapped prose lets an unrelated template span several fields.
+    function bookRows(ast, file) {
+        const rows = new Map();
+        const adaptive = /(?:^|\/)scripts\/powers\/adaptive\.js$/.test(file);
+        if (!adaptive && !/(?:^|\/)scripts\/core\/masteryUi\.js$/.test(file)) return rows;
+        const imports = (path, name) => ast.body.some(n => n.type === 'ImportDeclaration' &&
+            n.source.value === path && n.specifiers.some(s => s.imported?.name === name && s.local.name === name));
+        if (!imports('@minecraft/server-ui','ActionFormData')) return rows;
+        const functions = ast.body.map(s => s.declaration || s).filter(s => s.type === 'FunctionDeclaration');
+        const find = name => functions.find(f => f.id?.name === name);
+        const inspect = (fn, check) => {
+            if (!fn) return;
+            walk(fn.body, n => {
+                if (n.type !== 'CallExpression' || propName(n.callee) !== 'body' || n.arguments.length !== 1) return;
+                const title = n.callee.object, form = title?.callee?.object;
+                if (propName(title?.callee) === 'title' && form?.type === 'NewExpression' &&
+                    form.callee.name === 'ActionFormData') check(n.arguments[0]);
+            });
+        };
+        if (adaptive) {
+            const manage = find('manage');
+            if (!manage) return rows;
+            let list;
+            walk(manage.body, n => {
+                if (n.type !== 'VariableDeclarator' || n.id.name !== 'requirements') return;
+                const join = n.init, map = join?.callee?.object, source = map?.callee?.object;
+                if (propName(join?.callee) === 'join' && join.arguments[0]?.value === '\n\n' &&
+                    propName(map?.callee) === 'map' && propName(source?.callee) === 'entries' &&
+                    source.callee.object.name === 'Object' && source.arguments[0]?.name === 'TYPES') list = n;
+            });
+            if (list) rows.requirements = list.init;
+            if (list) inspect(manage, body => {
+                if (body.type !== 'BinaryExpression' || body.operator !== '+' || list.end > body.start) return;
+                walk(body, n => {
+                    if (n.type === 'Identifier' && n.name === 'requirements' && n.parent.operator === '+') rows.set(n,'list');
+                });
+            });
+            return rows;
+        }
+        const guide = find('openMasteryGuide'), declarations = guide?.body.body.flatMap(s => s.declarations || []) || [];
+        const init = id => declarations.find(d => d.id.name === id)?.init;
+        const page = init('page');
+        if (imports('./masteryGuide.js','buildPowerGuide') && init('pages')?.callee?.name === 'buildPowerGuide' &&
+            page?.computed && page.object?.name === 'pages') inspect(guide, body => {
+            if (body.type !== 'TemplateLiteral') return;
+            const parts = body.expressions;
+            if (!parts.some(n => n.object?.name === 'page' && propName(n) === 'title')) return;
+            for (const n of parts) if (n.object?.name === 'page' && propName(n) === 'body') rows.set(n,'guide');
+        });
+        if (imports('./masteryUiLayout.js','formatMasteryBody') && find('bodyText')?.body.body.some(n =>
+            n.type === 'ReturnStatement' && n.argument?.callee?.name === 'formatMasteryBody')) {
+            inspect(find('openMasteryBook'), body => {
+                if (body.callee?.name === 'bodyText' && body.arguments[0]?.name === 'player' &&
+                    body.arguments[1]?.name === 'entry') rows.set(body,'book');
+            });
+        }
+        return rows;
+    }
+
     function processScript(source, file, ctx, opts = {}) {
         // 动作栏先按技能名切掉消息开头。第二条正则没有词边界，"Blink" 会切进 "Blinked"，玩家看到 "ed 5 blocks!"。
         let hudBoundary = false;
@@ -5274,8 +5334,11 @@ function ${tag}Bar(lines, entries, sep) {
         if (ctx.seriesLog && harvest?.book && ast.body.some(n => n.id?.name === 'handleEnchantmentTableInteraction')) {
             (ctx.enchantmentSeries ||= new Map()).set(keyBase('sendmessage'), file);
         }
+        const structured = injectRuntime && bookRows(ast,file);
+        const slotText = (part, value) => structured && structured.has(part.expr)
+            ? `${RT}_rows(${value},"${structured.get(part.expr)}")` : `${RT}.T(${value})`;
         function messageSlot(part) {
-            const value = renderPart(part), normal = `${RT}.T(${value})`;
+            const value = renderPart(part), normal = slotText(part,value);
             if (blueprint && part.expr === blueprint.facing) {
                 const names = {};
                 for (const id of ['north','east','south','west']) {
@@ -5363,7 +5426,7 @@ function ${tag}Bar(lines, entries, sep) {
                 } else {
                     for (const p of line) {
                         if ('lit' in p) els.push(JSON.stringify({ text: p.lit }));
-                        else els.push(`${RT}.T(${renderPart(p)})`);
+                        else els.push(slotText(p,renderPart(p)));
                     }
                 }
             });
@@ -5450,6 +5513,10 @@ function ${tag}Bar(lines, entries, sep) {
         function wrapM(e) {
             if (!injectRuntime) return;
             usesRuntime = true;
+            if (structured.get(e) === 'book') {
+                overrides.set(e, () => `${RT}_rows(${renderOrig(e)},"book")`);
+                return;
+            }
             if (e === btaHudTitle) {
                 overrides.set(e, () => `${RT}.panelTitle(${renderOrig(e)})`);
                 return;
@@ -6327,6 +6394,12 @@ function ${tag}Bar(lines, entries, sep) {
                 if (unitPat) for (const w of unitWords) {
                     const u = w.toLowerCase();
                     if (!ctx.isKey(u) && !exact.some(([x]) => x === u)) exact.push([u, ctx.alloc(keyBase('str'), u, meta('str'))]);
+                }
+                const percentage = percentWord && line.length === 2 && line[0].pct && (line[0].expr || line[0].prefixNode);
+                if (ctx.seriesLog && percentage && structured?.requirements && structured.size &&
+                    percentage.start >= structured.requirements.start && percentage.end <= structured.requirements.end) {
+                    const labels = ctx.bookProgress ||= new Map(), base = keyBase('fmt');
+                    labels.set(base, labels.has(base) ? null : { file, text:partsToValue(line) });
                 }
                 const key = ctx.alloc(keyBase('fmt'), partsToValue(line), meta('fmt'));
                 pushPattern(key, lits);
@@ -7570,6 +7643,25 @@ ${feedbackAdapter}        read(text,rules) {
             body = body.slice(nl + 1);
         }
         if (adventure) body = adventure + body;
+        if (structured && body.includes(RT + '_rows(')) body = `function ${RT}_rows(value, kind) {
+    if (typeof value !== "string" || !value.includes("\\n") ||
+        (kind === "guide" && !/\\n§7[^\\n]+§r\\n§7[^\\n]+§r/.test(value))) return ${RT}.T(value);
+    const rawtext = [];
+    for (const [i, line] of value.split("\\n").entries()) {
+        if (i) rawtext.push({ text:"\\n" });
+        if (!line) continue;
+        const bar = kind === "list" && /^((?:§[a-z0-9]|\\|)+ +§[a-z0-9])(.+)$/i.exec(line);
+        if (bar && bar[1].includes("|")) rawtext.push({text:bar[1]});
+        const text = bar && bar[1].includes("|") ? bar[2] : line;
+        const edges = kind === "book" && /^((?:§[a-z0-9])+)(\\d+ +[^§]+)§r$/i.exec(text);
+        if (edges) rawtext.push({text:edges[1]});
+        const node = ${RT}.T(edges ? edges[2] : text);
+        rawtext.push(...(node.rawtext || [node]));
+        if (edges) rawtext.push({text:"§r"});
+    }
+    return { rawtext };
+}
+` + body;
         if (brandAdapter) body = brandAdapter + body;
         if (bakedLore) body = bakedLoreHelper(RT) + body;
         if (opts.gangTag && overrides.has(opts.gangTag.value)) {
