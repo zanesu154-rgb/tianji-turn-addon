@@ -141,6 +141,13 @@
         let count = 0;
         const prior = dynamic && text.replace(/%/g, '%%').replace(SEL_RE, () => `%${++count}$s`);
         const old = dynamic ? (count ? prior : text) : value;
+        const titleId = variants?.get(id)?.has(value) ? id : base + '\0' + old;
+        const sharedTitle = meta.title && ctx.alignPlan?.get('#sharedTitles')?.get(titleId);
+        if (sharedTitle) {
+            meta.scope = sharedTitle.scope;
+            if (!sharedTitle.key) return { separate:true };
+            return { key:sharedTitle.key, old:value, value };
+        }
         // 只在选择器内部插值时旧原文不变，照常认领。同一旧式原文若只在
         // 一个脚本下有历史，另一脚本不能因此占用自己的下一条正常译文。
         if (old !== value) {
@@ -157,6 +164,15 @@
                 meta.scope = local;
             }
             if (!aliases.has(old)) aliases.set(old, meta.scope);
+        }
+        // #371: 按实际去重范围记录各脚本的标题；不同写法的插值即使原文
+        // 相同也可能各有译稿。旧版带内部标记的行仍由 #354 核对。
+        if (meta.title && ctx.seriesLog && (old === value || !ctx.commandHistory?.size)) {
+            const titles = ctx.commandTitles ||= new Map();
+            if (!titles.has(base)) titles.set(base, new Map());
+            const current = titles.get(base), token = meta.scope + '\0' + value;
+            if (!current.has(token)) current.set(token, new Set());
+            current.get(token).add(titleId);
         }
         if (!history?.length) return;
         if (ctx.seriesLog) {
@@ -310,6 +326,7 @@
         const meta = { file, kind: 'command', scope: 'command', punct: true };   // 命令里的文字都是显示给玩家的，"???"、"Spawnpoint_Save" 这类也翻译
 
         if (kw === 'title') {
+            meta.title = true;
             const tStart = skipWs(cmd, afterKw);
             const tEnd = readTarget(cmd, tStart);
             const sStart = skipWs(cmd, tEnd);
@@ -327,7 +344,8 @@
                 return { ...r, cmd: prefix + r.cmd, changed: true };
             }
             // 仅中文时要按整组正常命令对齐，静态标题也占一个位置。
-            if (baseKey.startsWith('script.') && ctx.commandHistory?.size) {
+            if (baseKey.startsWith('script.') &&
+                (ctx.commandHistory?.size || ctx.seriesLog || ctx.alignPlan?.has('#sharedTitles'))) {
                 let index = 0;
                 const value = text.match(NS.SENTINEL_RE)
                     ? NS.pctArgs(text).replace(NS.SENTINEL_RE, () => `%${++index}$s`) : text;

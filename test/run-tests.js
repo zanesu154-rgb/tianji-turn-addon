@@ -3249,6 +3249,7 @@ export function show(player, item) {
     await require('./issue-354')(NS, MemFS, check);
     require('./issue-354-runtime')(NS, check);
     await require('./issue-354-history')(NS, MemFS, check);
+    await require('./issue-371')(NS, MemFS, check);
     await require('./issue-187')(NS, MemFS, check);
     await require('./issue-187-caves')(NS, MemFS, check);
     await require('./issue-187-hook')(NS, MemFS, check);
