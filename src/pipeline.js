@@ -1130,23 +1130,36 @@
                 })) reserve(casinoDictionary, fields);
             }
             const match = folder + 'ball/match.js', narrator = folder + 'ball/i18n.js';
-            // #205 BF-001: the old team message can restore its green colour
-            // after {t}. Verify the 2.7.0 field before accepting that extra code.
-            const joined = 'script.i18n.str_148', prior = historical.get(joined);
-            const source = '§a[Blockball] You now play for {t}', english = languages.get('en_US')?.map;
-            const ballTable = scriptInfos.get(narrator)?.ast;
-            if (!opt.splitNewlines && !String(opt.scriptLangFields || '').trim() &&
-                ballTable && !english?.has(joined) && prior && hasCJK(prior) &&
-                /^§a\[[^\]{}%§\r\n]+\] [^{}%§\r\n]*\{t\}\s*§a[^{}%§\r\n]+$/.test(prior) && !prior.includes('\\n') &&
-                zh.raw.match(/^\s*script\.i18n\.str_148\s*=/gm)?.length === 1 &&
-                ![...(english?.values() || [])].includes(source)) {
-                const table = ballTable.body.flatMap(n => n.declaration?.declarations || [])
-                    .find(d => d.id.name === 'L')?.init;
-                const rows = NS.collectTranslationGroups(ballTable, { mode:'auto' }).groups
-                    .filter(g => g.get('en_US')?.value === source);
-                if (rows.length === 1 && rows[0].entryId === table?.start + ':c_joined' &&
-                    rows[0].get('es_ES')?.value === '§a[Blockball] Ahora juegas en {t}')
-                    reserve(narrator, [[joined, source]]);
+            // #205: a colour reset after the argument changes the signature.
+            // Allow only these verified dictionary fields and historical shapes.
+            if (!opt.splitNewlines && !String(opt.scriptLangFields || '').trim()) {
+                const english = languages.get('en_US')?.map;
+                const recover = (file, id, source, pattern) => {
+                    const key = 'script.i18n.str_' + id, prior = historical.get(key);
+                    if (!prior || !hasCJK(prior) || !pattern.test(prior) || prior.includes('\\n') ||
+                        english?.has(key) || [...(english?.values() || [])].includes(source)) return;
+                    if (zh.raw.match(new RegExp('^\\s*script\\.i18n\\.str_' + id + '\\s*=', 'gm'))?.length === 1)
+                        reserve(file, [[key, source]]);
+                };
+                const ball = scriptInfos.get(narrator)?.ast;
+                if (ball) {
+                    const table = ball.body.flatMap(n => n.declaration?.declarations || [])
+                        .find(d => d.id.name === 'L')?.init;
+                    const groups = NS.collectTranslationGroups(ball, { mode:'auto' }).groups;
+                    const field = (id, name, en, es, pattern) => {
+                        const rows = groups.filter(g => g.get('en_US')?.value === en);
+                        if (rows.length === 1 && rows[0].entryId === table?.start + ':' + name &&
+                            rows[0].get('es_ES')?.value === es) recover(narrator, id, en, pattern);
+                    };
+                    field(148, 'c_joined', '§a[Blockball] You now play for {t}', '§a[Blockball] Ahora juegas en {t}',
+                        /^§a\[[^\]{}%§\r\n]+\] [^{}%§\r\n]*\{t\}\s*§a[^{}%§\r\n]+$/);
+                    field(127, 't_foul_sub', '§f{a} §7on §f{b}', '§f{a} §7sobre §f{b}',
+                        /^§f\{a\} §7[^{}%§\r\n]+ §f\{b\} §7[^{}%§\r\n]+$/);
+                }
+                const dictionary = scriptInfos.get(bankDictionary)?.ast;
+                if (dictionary) for (const [id, source] of NS.btaSurroundedFields(dictionary))
+                    recover(bankDictionary, id, source,
+                        /^§c§l[^{}%§\r\n]+§r§f[^{}%§\r\n]+§e\{0\}[^{}%§\r\n]*§f[^{}%§\r\n]+$/);
             }
             if (scriptInfos.get(match)?.ast && scriptInfos.get(narrator)?.ast) {
                 const fields = NS.btaNarratorFields(await fs.readText(match), scriptInfos.get(narrator).ast);
