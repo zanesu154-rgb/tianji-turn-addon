@@ -1920,7 +1920,30 @@
                         ? ctx.alloc(`script.i18n.crime_murder_${locale}`, name, { file: dictionary, kind: 'str' }) : null;
                     return [id, name, displayKey];
                 })]]);
-            pending.set(file, script.replace(marker, () => `const ${rt}_${adapter}Routes = new Map(${JSON.stringify(data)});`));
+            let patched = script.replace(marker, () => `const ${rt}_${adapter}Routes = new Map(${JSON.stringify(data)});`);
+            // #393: the Spanish police role has no separate key here. The
+            // shared registration belongs to the station, not the job menu.
+            if (adapter === 'hired' && packOf(file)?.manifest?.header?.version?.join?.('.') === '2.7.0') {
+                const labels = new Map(data);
+                const police = locale => labels.get(locale)?.[1].find(([id]) => id === 'police');
+                const es = police('es');
+                const city = file.replace(/jobs\.js$/, 'city2.js');
+                const key = ctx.dedupe.get('script\u0000Policía');
+                const station = JSON.stringify(['Policía', key]);
+                if (police('en')?.[1] === 'Police officer' && es?.[1] === 'Policía' && !es[2] &&
+                    /^script\.city2\.str(?:_\d+)?$/.test(key) &&
+                    pending.get(city)?.includes(station) && pending.get(dictionary)?.includes(station)) {
+                    const name = 't(p, "job." + id)';
+                    const label = `${rt}.T(${name})`;
+                    const line = opt.splitNewlines ? '{"text":"\\n"},{"text":"§7"}' : '{"text":"\\n§7"}';
+                    const button = `for (const id of ids) { f.button({"rawtext":[${label},${line},${rt}.T(t(p, "job.salary", SALARY[id]))]}); acts.push(id); }`;
+                    if (script.includes(button) && script.indexOf(button) === script.lastIndexOf(button)) {
+                        const role = `((name) => id === "police" && name === "Policía" ? { text: name } : ${rt}.T(name))(${name})`;
+                        patched = patched.replace(button, () => button.replace(label, () => role));
+                    }
+                }
+            }
+            pending.set(file, patched);
             for (const [, key] of keys) ctx.numberedScriptKeys.set(key, true);
         }
 
