@@ -9491,6 +9491,48 @@ function __lfmcBtaCombatLine(text) {
         return hud.replace(anchor, () => append) + helper;
     }
 
+    // #414: color codes and digits can break alignment of plain titles
+    // in a Chinese-only history. Only pin verified mission fields with
+    // those edits. The shared protect/role name uses #412 instead.
+    NS.btaEditedMissionNames = (ast, history, en, raw) => {
+        const slots = [
+            ['taxi', 653, 'Taxi Ride', 1573, 'Viaje en taxi'],
+            ['delivery', 655, 'Food Delivery', 1575, 'Reparto de comida'],
+            ['parcels', 659, 'Parcel Route', 1579, 'Ruta de paquetes'],
+            ['race', 661, 'Street Race', 1581, 'Carrera callejera'],
+            ['steal_car', 665, 'Grand Theft', 1585, 'Gran robo'],
+            ['kill_leader', 667, 'Cut the Head', 1587, 'Cortar la cabeza'],
+            ['escape', 671, 'Hot Pursuit', 1591, 'Persecución'],
+            ['transport', 673, 'Hot Merchandise', 1593, 'Mercancía caliente'],
+            ['recover_money', 677, 'Stolen Cash', 1597, 'Dinero robado'],
+            ['contraband', 681, 'The Deal', 1601, 'El trato'],
+            ['capture', 683, 'Manhunt', 1603, 'Cacería'],
+            ['terror', 685, 'Terror Alert', 1605, 'Alerta terrorista'],
+            ['escort', 691, 'VIP Escort', 1609, 'Escolta VIP'],
+            ['retake_zone', 701, 'Retake the Zone', 1619, 'Recuperar la zona'],
+            ['security', 723, 'Security Shift', 1640, 'Turno de seguridad'],
+            ['courier', 979, 'Courier', 1873, 'Mensajero'],
+            ['express', 981, 'Express Delivery', 1875, 'Entrega exprés'],
+            ['hit_politician', 1024, 'The Politician', 1914, 'El Político'],
+            ['hit_business', 1028, 'Hostile Takeover', 1918, 'Adquisición hostil'],
+            ['capture_animal', 1173, 'Escaped Animal', 2050, 'Animal escapado'],
+            ['zookeeper', 1180, 'Zookeeper for a Day', 2056, 'Cuidador del zoo por un día'],
+        ];
+        const result = [];
+        for (const [id, ei, english, si, spanish] of slots) {
+            const field = 'mis.' + id + '.t';
+            for (const [lang, i, source] of [['en', ei, english], ['es', si, spanish]]) {
+                const key = 'script.i18n.str_' + i, value = history.get(key);
+                if (en?.has(key) || !value || !/§[0-9a-v]|\d/i.test(value) || !NS.hasCJK(value) ||
+                    /[{}\r\n]|\\n|~LINEBREAK~|%[1-9]\d*\$s|%s/.test(value)) continue;
+                if (raw.match(new RegExp('^\\s*script\\.i18n\\.str_' + i + '\\s*=', 'gm'))?.length !== 1) continue;
+                if (btaSingleSlotNodes(ast, { field, keys: [[lang, key, source]] }).length === 1)
+                    result.push([key, source]);
+            }
+        }
+        return result;
+    };
+
     // #412: a bilingual export can use the NPC's name in both languages.
     // A mission title edited independently must survive that shared entry.
     NS.btaProtectTitles = (ast, history, languages) => {
