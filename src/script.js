@@ -3266,6 +3266,36 @@ function ${tag}Bar(lines, entries, sep) {
         return sites.length === 1 ? sites[0] : null;
     }
 
+    // #409: "Equipo" is also the Spanish name of a team. Select by
+    // merchant ID at the option button, never by shared text alone.
+    function btaEquipmentButton(ast, src) {
+        const fn = ast.body.find(n => n.type === 'FunctionDeclaration' && n.async && n.id?.name === 'editMenu');
+        if (!fn || fn.params.map(n => n.name).join(',') !== 'p,b') return;
+        const init = (body, name) => body.flatMap(n => n.kind === 'const' ? n.declarations : [])
+            .find(d => d.id.name === name)?.init;
+        const rows = init(ast.body, 'SHOP_KINDS')?.elements;
+        const equipment = rows?.filter(n => n?.elements?.[0]?.value === 'equipment');
+        if (equipment?.length !== 1 || equipment[0].elements.length !== 3 ||
+            equipment[0].elements[1]?.value !== 'Equipment' || equipment[0].elements[2]?.value !== 'Equipo') return;
+        if (!ast.body.some(n => n.type === 'ImportDeclaration' && n.source.value === '@minecraft/server-ui' &&
+            n.specifiers.some(s => s.imported?.name === 'ActionFormData' && s.local.name === 'ActionFormData'))) return;
+        const compact = n => n && src.slice(n.start, n.end).replace(/\s/g, '');
+        for (const branch of fn.body.body) {
+            if (branch.type !== 'IfStatement' || branch.consequent.type !== 'BlockStatement') continue;
+            const body = branch.consequent.body, options = init(body, 'opts');
+            if (options?.type !== 'ConditionalExpression' || options.test.operator !== '===' ||
+                options.test.left.name !== 'type' || options.test.right.value !== 'merchant' ||
+                compact(options.consequent) !== 'SHOP_KINDS.map((x)=>[x[0],T(x[1],x[2])])') continue;
+            let form = init(body, 'sf');
+            while (form?.type === 'CallExpression' && form.callee.type === 'MemberExpression') form = form.callee.object;
+            if (form?.type !== 'NewExpression' || form.callee.name !== 'ActionFormData') continue;
+            const loop = body.find(n => n.type === 'ForOfStatement' && n.right.name === 'opts');
+            const call = loop?.body.expression;
+            if (loop?.left.kind === 'const' && loop.left.declarations[0].id.name === 'o' &&
+                call?.type === 'CallExpression' && compact(call) === 'sf.button(o[1])') return call.arguments[0];
+        }
+    }
+
     // #397: apply the existing item route only to the filtered resale menu.
     // Keep the two icon paths and the payout expression owned by this loop.
     function btaSellButtonSite(ast) {
@@ -8402,6 +8432,15 @@ ${feedbackAdapter}        read(text,rules) {
         if (walletSite) {
             usesRuntime = true;
             overrides.set(walletArg, () => `${RT}_walletButton(p, d.id)`);
+        }
+        if (injectRuntime && opts.btaEquipmentButton) {
+            const arg = btaEquipmentButton(ast, src);
+            const key = exact.find(([s]) => s === 'Equipo')?.[1];
+            if (arg && overrides.has(arg) && /^script\.npcpoints\.str(?:_\d+)?$/.test(key) &&
+                ctx.keyFiles.get(key)?.size === 1 && ctx.keyFiles.get(key).has(file)) {
+                const local = JSON.stringify({rawtext:[{translate:key}]});
+                overrides.set(arg, () => `(label => type === "merchant" && o[0] === "equipment" && label === "Equipo" ? ${local} : ${RT}.M(label))(o[1])`);
+            }
         }
         const shopSite = injectRuntime && btaShopButtonSites(ast, file);
         const shop = shopSite && shopSite.uses.every(arg => overrides.has(arg)) ? shopSite : null;

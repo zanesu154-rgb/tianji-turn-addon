@@ -1735,6 +1735,7 @@
                     masteryGuide: rel === 'scripts/core/masteryProfiles.js'
                         ? scriptInfos.get(p.replace(/masteryProfiles\.js$/, 'masteryGuide.js'))?.ast : null,
                     btaDailySite: dailySites.get(p), btaDailyDictionary: dailyDictionaries.has(p),
+                    btaEquipmentButton: rel === 'scripts/bta/npcpoints.js' && pk.manifest?.header?.version?.join?.('.') === '2.7.0',
                     btaSellButtons: rel === 'scripts/bta/shops.js' && pk.manifest?.header?.version?.join?.('.') === '2.7.0',
                     btaSingleSlotSites: pk.manifest?.header?.version?.join?.('.') === '2.7.0'
                         ? NS.btaSingleSlotSites.filter(site => {
