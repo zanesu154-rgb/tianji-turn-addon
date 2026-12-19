@@ -4,10 +4,11 @@ Grouped by date; each day shows the last version of that day (the current versio
 
 [简体中文](CHANGELOG.md)
 
-## 2026.12.19-227 (2026-12-19)
+## 2026.12.19-228 (2026-12-19)
 
 ### Fixed
 
+- Use the existing translations for BTA6 job salary messages. Show the amount actually paid, including a partial payment near the daily cap (#398).
 - Show the same translated names in the BTA6 purchase and sell menus. Match by item ID and keep the payout, icon and selection order (#397).
 - Keep the Spanish police job separate from the police station in the BTA6 job menu. Without a dedicated job translation, the button keeps the same role name as the hiring message (#393).
 - Use existing BTA6 translations for successful purchases and sales. Keep item names, quantities, prices and the chat prefix, including translations with a different word order (#391).

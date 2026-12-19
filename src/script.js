@@ -9807,7 +9807,36 @@ function __lfmcBtaCombatLine(text) {
         }
         return pairs.values();
     };
+    // #398: use the value returned by earn, including a partial final payment.
+    const btaSalaryPaid = {
+        file: 'jobs.js', entry: 'on("missionDone", (p, id, got, isJob) => {', field: 'job.salary_paid',
+        langImport: '__lfmcSalaryLang', chatValue: 'pay', salaryPaid: true,
+        chat: '  const j = job(p); if (!j || !JOBS[j].includes(id)) return;\n' +
+            '  const pay = earn(p, SALARY[j], "salary:" + j);\n' +
+            '  stat(p, "jobTasks", 1); emit("jobTask", p);\n' +
+            '  if (pay) send(p, t(p, "job.salary_paid", pay));',
+        keys: [
+            ['en', 'script.i18n.str_566', '§aSalary: +${0}'],
+            ['es', 'script.i18n.str_1488', '§aSalario: +${0}'],
+        ],
+    };
+    NS.btaSalaryFields = (ast, jobs, dictionary, core) => {
+        if (!ast || !dictionary || !core?.includes('export const PREFIX = ') ||
+            !core.includes('export function send(p, text) { try { if (valid(p)) p.sendMessage(PREFIX + text); } catch { } }') ||
+            jobs.includes('__lfmcSalaryPrefix') || jobs.includes(btaSalaryPaid.langImport)) return [];
+        const imports = (from, ...names) => names.every(name => ast.body.some(n => n.type === 'ImportDeclaration' &&
+            n.source.value === from && n.specifiers.some(s => s.imported?.name === name && s.local.name === name)));
+        const call = btaSalaryPaid.entry + '\n' + btaSalaryPaid.chat;
+        if (!imports('./core.js', 'on', 'emit', 'valid', 'send') || !imports('./i18n.js', 't') ||
+            !imports('./economy.js', 'earn', 'stat') || jobs.indexOf(call) !== jobs.lastIndexOf(call) ||
+            !ast.body.some(n => n.type === 'ExpressionStatement' && n.expression.callee?.name === 'on' &&
+                jobs.startsWith(call, n.start)) || !dictionary.body.some(n => n.type === 'ExportNamedDeclaration' &&
+                n.declaration?.type === 'FunctionDeclaration' && n.declaration.id.name === 'getLang')) return [];
+        return btaSalaryPaid.keys.flatMap(row =>
+            btaSingleSlotNodes(dictionary, { ...btaSalaryPaid, keys: [row] }).length === 1 ? [row.slice(1)] : []);
+    };
     const btaSingleSlotSites = [
+        btaSalaryPaid,
         {
             file: 'shops.js', entry: 'async function doBuy(p, id, qty, price, method, kind) {', field: 'shop.bought',
             receipt: true, count: 'qty', amount: 'fmt(price * qty)', numbered: 'bta-receipt',
@@ -10737,7 +10766,8 @@ ${btaReadLocale}
         const sendSite = `send(${player}, t(${player}, ${field}, ${site.chatValue || 'fmt(v)'}${name}));`;
         const value = site.chatValue || 'amount';
         const prefix = site.langImport.replace(/Lang$/, 'Prefix');
-        const parameters = site.chatValue ? `{ rawtext: [{ text: ${value} }] }` :
+        const parameters = site.salaryPaid ? '{ rawtext: [{ text: String(pay) }] }' :
+            site.chatValue ? `{ rawtext: [{ text: ${value} }] }` :
             site.chatName ? `{ rawtext: [{ text: amount }, { text: ${site.chatName} }] }` : '[amount]';
         const notice = `${site.chatValue ? '' : 'const amount = fmt(v);'}
         const route = (${JSON.stringify(routes)})[${site.langImport}(${player})];
@@ -10751,7 +10781,7 @@ ${btaReadLocale.replace('p.clientSystemInfo', player + '.clientSystemInfo')}
         const imports = `import { getLang as ${site.langImport} } from "./i18n.js";\n` +
             `import { PREFIX as ${prefix} } from "./core.js";\n`;
         return (script.startsWith(imports) ? '' : imports) + script.replace(site.chat, () =>
-            site.chat.replace(sendSite, () => site.chatName ? `{ ${notice} }` : notice));
+            site.chat.replace(sendSite, () => site.chatName || site.salaryPaid ? `{ ${notice} }` : notice));
     }
 
     function patchBtaBankAmount(script, site, routes) {
