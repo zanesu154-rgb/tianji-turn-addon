@@ -2050,7 +2050,10 @@
                     // A previous import may have filled the empty slot with
                     // an unrelated source that is still registered there.
                     const occupied = title && !retained && ctx.dedupe.get('script\u0000' + title) === key;
-                    if (!title || occupied) return row.shared && owner !== entity ? entity : null;
+                    if (!title || occupied) {
+                        row.useEntity = row.shared;
+                        return row.shared && owner !== entity ? entity : null;
+                    }
                     if (!retained && owner === key) return;
                     if (ctx.entries.has(alias) || ctx.referenced.has(alias) || ctx.keyFiles.has(alias)) return;
                     ctx.used.add(alias);
@@ -2666,6 +2669,61 @@
             const input = packLangs.get(resource.root);
             if (!input) continue;
             const index = folder + 'index.js';
+            // #413: leave the dictionary's {0} entries untouched. The phone
+            // uses its own display keys, with one independently translated title.
+            const missions = folder + 'missions.js';
+            const current = !String(opt.scriptLangFields || '').trim() &&
+                NS.patchBtaCurrentMission(pending.get(missions), scriptInfos.get(dictionary)?.ast, (lang, prior, source) => {
+                    const alias = 'script.i18n.mis_current_' + lang;
+                    const owned = ctx.dedupe.get('script\u0000' + source);
+                    if (!ctx.keyFiles.get(owned)?.has(dictionary) ||
+                        !pending.get(dictionary)?.includes(JSON.stringify([source, owned]))) return;
+                    const norm = s => NS.numberedValue(s, true);
+                    const valid = s => {
+                        const value = norm(s).replace(/%%/g, ' ');
+                        return value.split('%1$s').length === 2 &&
+                            !/[{}%\r\n]|\\n|~LINEBREAK~/.test(value.replace('%1$s', ''));
+                    };
+                    if (ctx.prevKeys.has(alias) && [...input.values()].some(e => e.map.has(alias))) ctx.claimed.add(alias);
+                    const keys = [alias];
+                    if ([...input.values()].some(e => !e.map.has(alias) && e.map.has(prior))) keys.push(prior);
+                    const blocked = k => authorKeys.has(k) || [...packLangs].some(([root, tables]) =>
+                        root !== resource.root && [...tables.values()].some(e => e.map.has(k)));
+                    const busy = k => ctx.entries.has(k) || ctx.keyFiles.has(k) || ctx.referenced.has(k);
+                    if (busy(alias) || keys.some(blocked)) return;
+                    const english = input.get('en_US')?.map;
+                    if (keys.some(k => english?.has(k) && norm(english.get(k)) !== norm(source))) return;
+                    const values = new Map();
+                    for (const [locale, entry] of input) {
+                        const k = entry.map.has(alias) ? alias : prior;
+                        if (!entry.map.has(k)) continue;
+                        const value = entry.map.get(k);
+                        if (!valid(value) || entry.raw.match(new RegExp('^\\s*' + k.replace(/\./g, '\\.') + '\\s*=', 'gm'))?.length !== 1) return;
+                        if (norm(value) !== norm(source)) values.set(locale, norm(value));
+                    }
+                    if (!values.size) return;
+                    ctx.used.add(alias);
+                    ctx.entries.set(alias, { value: norm(source), file: dictionary, kind: 'str' });
+                    ctx.keyFiles.set(alias, new Set([dictionary]));
+                    ctx.translations.set(alias, values);
+                    ctx.numberedScriptKeys.set(alias, true);
+                    // A missing #412 title can use the client-localized NPC name.
+                    // Use the author's language for the entire untranslated line.
+                    const route = { key: alias };
+                    const row = protectTitles.get(missions)?.find(r => r.lang === lang && r.useEntity);
+                    if (row) {
+                        const key = 'script.i18n.mis_current_protect_' + lang;
+                        if (busy(key) || blocked(key) || english?.has(key) && english.get(key) !== row.label) return route;
+                        const value = input.get('zh_CN').map.get(row.entity);
+                        ctx.used.add(key);
+                        ctx.entries.set(key, { value: row.label, file: dictionary, kind: 'str' });
+                        ctx.keyFiles.set(key, new Set([dictionary]));
+                        ctx.addTranslation(key, 'zh_CN', value);
+                        route.role = { key, label: row.label };
+                    }
+                    return route;
+                });
+            if (current) pending.set(missions, current);
             const zones = NS.btaZoneEntryLabels(pending.get(index), pending.get(folder + 'hud.js'),
                 scriptInfos.get(index)?.ast, scriptInfos.get(dictionary)?.ast).filter(({ kind, lang, key, source }) => {
                 const owners = ctx.keyFiles.get(key);

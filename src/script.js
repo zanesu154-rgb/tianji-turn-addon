@@ -9516,7 +9516,7 @@ function __lfmcBtaCombatLine(text) {
                 languages.get(lang === 'en' ? 'en_US' : 'es_ES')?.map.get(entity) === label &&
                 [...languages].every(([locale, { map }]) => !locale.startsWith(lang + '_') ||
                     !map.has(entity) || map.get(entity) === label);
-            if (title || shared) rows.push({ key, label, alias, title, entity, shared, retained });
+            if (title || shared) rows.push({ lang, key, label, alias, title, entity, shared, retained });
         }
         return rows;
     };
@@ -9538,6 +9538,37 @@ function __lfmcBtaMissionTitle(id, text) {
 ${routes}
     }
     return ${rt}.T(text);
+}
+`;
+    };
+
+    // #413: the author substitutes the mission name before M sees the
+    // string. Keep the title as a separate component of the translated line.
+    NS.patchBtaCurrentMission = (missions, ast, resolve) => {
+        if (!ast || !missions?.includes('import { getLang as __lfmcBtaMissionLang } from "./i18n.js";') ||
+            !missions.includes('export async function missionsMenu(p, cat)') ||
+            missions.includes('__lfmcBtaCurrentMission')) return;
+        const site = /\b(\w+)\.M\(t\(p, "mis\.current", t\(p, "mis\." \+ m\.id \+ "\.t"\)\)\)/g;
+        const calls = [...missions.matchAll(site)];
+        if (calls.length !== 1) return;
+        const rt = calls[0][1], routes = {};
+        for (const [lang, key, source] of [['en','script.i18n.str_588','Active: {0}'],
+            ['es','script.i18n.str_1509','Activa: {0}']]) {
+            if (btaSingleSlotNodes(ast, { field:'mis.current', keys:[[lang, key, source]] }).length !== 1) continue;
+            const route = resolve(lang, key, source);
+            if (route) routes[lang] = route;
+        }
+        if (!Object.keys(routes).length) return;
+        const title = missions.includes('function __lfmcBtaMissionTitle(id, text) {')
+            ? '__lfmcBtaMissionTitle(id, text)' : `${rt}.T(text)`;
+        return missions.replace(site, () => '__lfmcBtaCurrentMission(p, m.id)') + `
+function __lfmcBtaCurrentMission(p, id) {
+    const field = "mis." + id + ".t", text = t(p, field);
+    const route = ${JSON.stringify(routes)}[__lfmcBtaMissionLang(p)];
+    if (!route || text === field) return ${rt}.M(t(p, "mis.current", text));
+    const arg = id === "protect" && route.role && text === route.role.label
+        ? { translate: route.role.key } : ${title};
+    return { rawtext: [{ translate: route.key, with: { rawtext: [arg] } }] };
 }
 `;
     };
