@@ -4,10 +4,11 @@ Grouped by date; each day shows the last version of that day (the current versio
 
 [简体中文](CHANGELOG.md)
 
-## 2026.12.19-223 (2026-12-19)
+## 2026.12.19-224 (2026-12-19)
 
 ### Fixed
 
+- Keep BTA6 shop titles, jobs and products aligned when only Chinese translations are reimported from a bilingual export. Preserve separate translations for the café, drinks, gear and furniture (#389, #394).
 - Keep BTA6 Spanish snack names distinct from places and furniture in shops and deliveries. Check item IDs and retain manual edits, alternate translations, prices and quantities (#390).
 - Show translated BTA6 zone descriptions beside custom place names. Fall back separately for missing English and Spanish rows, preserving notification priority and duration (#387).
 - Localize the BTA6 roulette, wheel, horse racing and bingo countdowns while keeping live seconds, source dictionaries and prior translations intact (#384).
