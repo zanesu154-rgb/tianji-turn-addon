@@ -4,10 +4,11 @@ Grouped by date; each day shows the last version of that day (the current versio
 
 [简体中文](CHANGELOG.md)
 
-## 2026.12.20-235 (2026-12-20)
+## 2026.12.20-236 (2026-12-20)
 
 ### Fixed
 
+- Preserve BTA6 mission titles with edited colors or added numbers on Chinese-only imports (#414).
 - Translate the active mission line on the BTA6 phone and keep the mission title and the surrounding text independently editable (#413).
 
 ## 2026.12.19-234 (2026-12-19)

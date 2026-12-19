@@ -1110,6 +1110,25 @@
                         ![...packLangs].some(([root, tables]) => root !== rp.root &&
                             [...tables.values()].some(({ map }) => map.has(key) || map.has(alias) || map.has(entity))));
                 if (rows.length) protectTitles.set(missions, rows);
+                const menu = await fs.readText(missions);
+                if (menu.includes('export async function missionsMenu(p, cat)') &&
+                    menu.includes('t(p, "mis." + id + ".t")')) {
+                    const entries = NS.btaEditedMissionNames(scriptInfos.get(dictionary).ast, historical,
+                        languages.get('en_US')?.map, zh.raw);
+                    for (const entry of entries) reserve(dictionary, [entry]);
+                    // A previous bulk import could move BOTH untranslated
+                    // capture names into the empty protect slots. Only reuse
+                    // the verified NPC fallback when both edited capture
+                    // owners are present and no dedicated title exists.
+                    if (rows.length === 2 && rows.every(row => {
+                        const key = 'script.i18n.str_' + (row.lang === 'en' ? 683 : 1603);
+                        const pinned = ctx.btaPinnedScriptKeys?.get(key);
+                        return row.shared && !row.retained && !languages.get('en_US')?.map.has(row.key) &&
+                            pinned?.file === dictionary && pinned.source === row.title;
+                    })) {
+                        for (const row of rows) row.title = null;
+                    }
+                }
             }
             // #408: only consider the original choice arrays of the paired
             // 2.7.0 pack. A separate edited script label takes precedence over
