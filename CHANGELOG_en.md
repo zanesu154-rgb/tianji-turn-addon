@@ -4,10 +4,11 @@ Grouped by date; each day shows the last version of that day (the current versio
 
 [简体中文](CHANGELOG.md)
 
-## 2026.12.19-225 (2026-12-19)
+## 2026.12.19-226 (2026-12-19)
 
 ### Fixed
 
+- Keep the Spanish police job separate from the police station in the BTA6 job menu. Without a dedicated job translation, the button keeps the same role name as the hiring message (#393).
 - Use existing BTA6 translations for successful purchases and sales. Keep item names, quantities, prices and the chat prefix, including translations with a different word order (#391).
 - Keep BTA6 shop titles, jobs and products aligned when only Chinese translations are reimported from a bilingual export. Preserve separate translations for the café, drinks, gear and furniture (#389, #394).
 - Keep BTA6 Spanish snack names distinct from places and furniture in shops and deliveries. Check item IDs and retain manual edits, alternate translations, prices and quantities (#390).
