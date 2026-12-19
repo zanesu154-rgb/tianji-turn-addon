@@ -1085,6 +1085,25 @@
             }
             if (!bta) continue;
             const bank = folder + 'bta/bank.js', bankDictionary = folder + 'bta/i18n.js';
+            const shops = folder + 'bta/shops.js';
+            if (scriptInfos.has(shops) && scriptInfos.has(bankDictionary) &&
+                !String(opt.scriptLangFields || '').trim()) {
+                const ast = scriptInfos.get(bankDictionary).ast;
+                for (const [node, key] of NS.btaCatalogAliases(ast, bankDictionary,
+                    scriptInfos.get(shops).ast, languages, historical, MARK)) {
+                    if ([...packLangs].some(([root, tables]) => root !== rp.root &&
+                        [...tables.values()].some(({ map }) => map.has(key)))) continue;
+                    (ctx.btaCatalogAliases ??= new WeakMap()).set(node, key);
+                }
+                const groups = scriptInfos.has(folder + 'bta/jobs.js')
+                    ? NS.btaDirectoryHistory(ast, historical, languages.get('en_US')?.map, languages) : [];
+                for (const rows of groups) {
+                    reserve(bankDictionary, rows);
+                    for (const [key, , node, shared] of rows) if (ctx.btaPinnedScriptKeys?.get(key)?.file === bankDictionary) {
+                        (ctx.btaDirectoryNodes ??= new WeakMap()).set(node, { key, shared, retain: historical.has(key) });
+                    }
+                }
+            }
             // #387: a missing translation-only row must not let another description
             // take its place. Older tables have two phone rows where this version
             // records WASTED and the first description, so require the current marker.

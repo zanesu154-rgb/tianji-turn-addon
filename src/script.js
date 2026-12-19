@@ -3042,6 +3042,41 @@ function ${tag}Bar(lines, entries, sep) {
         return names;
     }
 
+    // #394: the bilingual export used same-ID item/block keys for these
+    // literals. Replay only that decision, not a match by translated text.
+    NS.btaCatalogAliases = (ast, file, shops, languages, history, marker) => {
+        if (!ast || !shops) return [];
+        const bilingual = languages.get('en_US')?.raw?.includes(marker);
+        // A full script history has its own M79, office chair and pastry
+        // rows. Do not override that table or a single missing translation.
+        if ([2129, 2157, 2199].some(i => history.has('script.i18n.str_' + i))) return [];
+        const notes = NS.langNotes(languages.get('zh_CN')?.raw, marker);
+        const prior = ['item.sando:m79', 'tile.bta:office_chair.name'];
+        const known = key => /^\t# LFMC shop (?:auto=|manual$)/.test(notes.get(key + '.lfmc_shop_name')?.tail);
+        if (!prior.every(known)) return [];
+        const site = btaShopButtonSites(shops, file.replace(/i18n\.js$/, 'shops.js'));
+        if (!site) return [];
+        const originals = new Map([...languages].filter(([l]) => /^(en|es)_/.test(l))
+            .map(([l, table]) => [l, NS.parseLang(table.raw.split(marker, 1)[0])]));
+        const spanish = [...originals].filter(([l]) => l.startsWith('es_')).map(([, m]) => m);
+        const sources = [...originals.values()], matches = new Map(), verified = new Set();
+        for (const [node, { id, label, snack }] of btaShopNameNodes(ast, file)) {
+            if (!site.ids.includes(id)) continue;
+            const keys = ['item.' + id, 'item.' + id + '.name', 'tile.' + id + '.name']
+                .filter(k => sources.some(table => table.get(k) === label));
+            if (keys.length === 1) {
+                verified.add(keys[0]);
+                if (!bilingual) matches.set(node, keys[0]);
+            }
+            // If an exported food has lost its Spanish item row, SNACK_ES
+            // still identifies it. Do not allocate a vacant merchant slot.
+            const item = 'item.' + id;
+            if (bilingual && snack && !keys.length && known(item) && originals.get('en_US')?.has(item) &&
+                spanish.length && spanish.every(table => !table.has(item))) matches.set(node, item);
+        }
+        return prior.every(key => verified.has(key)) ? matches : [];
+    };
+
     function btaShopButtonSites(ast, file) {
         if (!/(?:^|\/)scripts\/bta\/shops\.js$/.test(file)) return null;
         const menu = ast.body.map(n => n.declaration ?? n).find(n => n.type === 'FunctionDeclaration' && n.id?.name === 'openShop');
@@ -6888,11 +6923,20 @@ function ${tag}Bar(lines, entries, sep) {
                 const ownName = !ctx.dedupe.has('script\u0000' + t) && (factionNodes.has(sourceNode) || gangNodes.has(sourceNode));
                 const slotStyle = numbered || singleSlotNodes.get(sourceNode);
                 const binding = slotStyle ? { ...meta('str'), numbered: slotStyle } : meta('str');
+                const directory = ctx.btaDirectoryNodes?.get(sourceNode);
+                if (directory && !directory.shared) binding.nameAlias = false;
                 if (harvest?.book && loreComparison(sourceNode)) {
                     binding.nameAlias = false;
                     if (ctx.seriesLog) (ctx.enchantmentSeries ||= new Map()).set(keyBase('str'), file);
                 }
+                const alias = shopOwner && t === shopName.label && ctx.btaCatalogAliases?.get(sourceNode);
+                if (alias) ctx.dedupe.set('script\u0000' + t, alias);
                 const k = ctx.alloc(keyBase('str'), t, binding);
+                // Preserve shared entity/block registrations and the directory's
+                // own translation for later translation-only imports.
+                if (directory?.retain && k === directory.shared && ctx.prevKeys.has(directory.key)) {
+                    ctx.claimed.add(directory.key);
+                }
                 // Keep the literal's own registration and allocation order. A
                 // CustomForm title or a display-only dropdown label accepts
                 // UIRawMessage directly. Never borrow a key from a fragment.
@@ -9918,6 +9962,52 @@ function __lfmcBtaCombatLine(text) {
             return nodes.every(Boolean) ? nodes : [];
         });
     }
+
+    // #389: these dictionary slots disappear when an item or entity name
+    // wins a bilingual import. In a later translation-only import the remaining
+    // captions must keep their original fields, including around a missing row.
+    NS.btaDirectoryHistory = (ast, history, en, languages) => {
+        if (!ast?.body.some(node => node.type === 'ExportNamedDeclaration' && node.declaration?.id?.name === 't')) return [];
+        const groups = [
+            ['en', 'shop', [[377, 'black_market', 'Black Market'], [378, 'restaurant', 'Restaurant'], [379, 'cafe', 'Café']]],
+            ['en', 'shop', [[394, 'realestate', 'Real Estate Office'], [395, 'casino', 'Casino Cashier'],
+                [396, 'jobs', 'Job Center'], [397, 'gang_boss', 'Gang Boss']]],
+            ['en', 'shop', [[398, 'police_chief', 'Police Chief'], [399, 'army_officer', 'Army Officer'],
+                [400, 'casino_boss', 'Casino Manager'], [401, 'coach', 'Football Coach']]],
+            ['en', 'shop', [[403, 'vending', 'Vending Machine']]],
+            ['es', 'shop', [[1329, 'vending', 'Máquina expendedora']]],
+            ['en', 'shop', [[962, 'pick_type', 'Merchant']]],
+            ['es', 'shop', [[1856, 'pick_type', 'Comerciante']]],
+            ['en', 'job', [[575, 'waiter', 'Waiter'], [576, 'driver', 'Driver'], [577, 'security', 'Security guard'],
+                [578, 'police', 'Police officer'], [579, 'transporter', 'Transporter'], [580, 'restaurant', 'Restaurant worker']]],
+            ['es', 'job', [[1497, 'waiter', 'Mesero'], [1498, 'driver', 'Conductor'], [1499, 'security', 'Guardia de seguridad'],
+                [1500, 'transporter', 'Transportista'], [1501, 'restaurant', 'Trabajador de restaurante']]],
+        ];
+        const shared = new Map([
+            ['waiter', 'entity.sando:npc_waiter.name'],
+            ['pick_type', 'entity.bta:merchant.name'],
+            ['vending', 'tile.bta:vending_machine.name'],
+        ]);
+        const out = [];
+        for (const [lang, prefix, slots] of groups) {
+            const rows = slots.map(([id, field, source]) => {
+                const key = 'script.i18n.str_' + id;
+                const [node] = btaSingleSlotNodes(ast, { field: prefix + '.' + field, keys: [[lang, key, source]] });
+                // A bilingual export may already use the matching NPC in
+                // several locales. Keep it unless a dedicated translation differs.
+                const npc = field === 'casino' ? 'entity.sando:npc_cashier.name' :
+                    field === 'casino_boss' ? 'entity.sando:npc_manager.name' : null;
+                const reuse = npc && en?.get(npc) === source &&
+                    (!history.has(key) || history.get(key) === languages?.get('zh_CN')?.map.get(npc)) &&
+                    [...(languages?.values() || [])].every(({ map }) =>
+                        !map.has(key) || map.get(key) === source || map.get(key) === map.get(npc));
+                return [key, source, node, reuse ? npc : shared.get(field)];
+            });
+            if (!rows.every(([key, source, node]) => node && (!en?.has(key) || en.get(key) === source))) continue;
+            if (rows.some(([key]) => history.has(key))) out.push(rows);
+        }
+        return out;
+    };
 
     function btaSingleSlotDictionary(dict, ast, site, shared = false) {
         if (site.narrator || site.joined) return !!dict && !!ast && btaSingleSlotNodes(ast, site).length === 2 * site.keys.length &&
