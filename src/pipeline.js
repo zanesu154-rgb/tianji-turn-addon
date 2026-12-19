@@ -2924,6 +2924,28 @@
                         blockNames.set(block.id, block.displayKey);
                     }
                 }
+                const dictionary = pending.get(file.replace(/shops\.js$/, 'i18n.js'))?.replace(/\r\n/g, '\n');
+                const zh = locales.find(l => l.lang === 'zh_CN' && l.input);
+                const snackMenu = zh && bp.manifest?.header?.version?.join?.('.') === '2.7.0' &&
+                    dictionary?.includes('export function itemName(p, id) {\n  if (getLang(p) === "es" && id.startsWith("sando:") && SNACK_ES[id.slice(6)]) return SNACK_ES[id.slice(6)];') &&
+                    dictionary.includes('export function getLang(p)');
+                const snacks = [];
+                const sources = snackMenu ? locales.filter(l => /^(en|es)_/.test(l.lang) && l.input)
+                    .map(l => ({ ...l, original: parseLang(pack.get(l.lang).raw.split(MARK, 1)[0]) })) : [];
+                const spanish = sources.filter(l => /^es_/.test(l.lang));
+                const catalogCaptions = new Set();
+                if (snackMenu) {
+                    const remember = label => {
+                        if (!label) return;
+                        const text = NS.pctArgs(label);
+                        catalogCaptions.add(text + shopAuto + encodeURIComponent(text));
+                    };
+                    for (const key of blockNames.values()) remember(zh.input.get(key));
+                    for (const name of names) if (name.snack) {
+                        remember(name.label);
+                        remember(zh.input.get('item.' + name.id));
+                    }
+                }
                 const rows = ids.map(id => {
                     const variants = new Map();
                     for (const { label, key } of names.filter(n => n.id === id)) {
@@ -2931,8 +2953,36 @@
                     }
                     const native = id.startsWith('minecraft:') && NS.VANILLA?.ids?.[id];
                     const key = itemIds.has(id) && [`item.${id}.name`, `item.${id}`].find(k => locales.some(l => l.final.has(k)));
-                    return [id, [...variants], native || nameAlias(key || blockNames.get(id), null, true), !!native];
+                    const itemKey = native || nameAlias(key || blockNames.get(id), null, true);
+                    const snack = snackMenu && names.find(name => name.id === id && name.snack);
+                    if (snack && key === 'item.' + id && itemKey &&
+                        info.defs.items.some(item => item.id === id && packOf(item.file) === bp) &&
+                        spanish.every(l => !l.original.get(key) || l.original.get(key) === snack.label) &&
+                        (zh.input.get(key) || spanish.some(l => l.original.get(key) === snack.label))) {
+                        const variant = variants.get(snack.label);
+                        // A script slot can move when one translation is absent. Reject a generated
+                        // caption belonging to a different product, without changing the slot,
+                        // manual edits or legitimate alternate translations.
+                        const caption = zh.added.get(variant);
+                        if (variant && catalogCaptions.has(caption) && caption !== zh.added.get(itemKey) &&
+                            !locales.some(l => l.added.get(variant)?.endsWith(shopManual))) {
+                            variants.set(snack.label, null);
+                        }
+                        // Auto-filling a missing author locale from a different language must
+                        // not turn its fallback into a new translation on the next import.
+                        for (const l of sources) {
+                            if (!l.original.has(key) && l.input.get(itemKey) === shopFallback &&
+                                l.notes.get(itemKey)?.tail === shopAuto + encodeURIComponent(shopFallback) &&
+                                sources.some(s => s.original.has(key) && s.original.get(key) === l.input.get(key))) {
+                                l.added.set(itemKey, shopFallback + shopAuto + encodeURIComponent(shopFallback));
+                            }
+                        }
+                        snacks.push([id, [snack.label, itemKey, variants.get(snack.label)]]);
+                    }
+                    return [id, [...variants], itemKey, !!native];
                 }).filter(([, variants, key]) => variants.length || key);
+                const bank = file.replace(/shops\.js$/, 'bank.js');
+                if (snacks.length && pending.has(bank)) pending.set(bank, NS.patchBtaSnackDeliveries(pending.get(bank), snacks));
                 const marker = `const ${runtime}_shopRows = /* LFMC shop routes */ [];`;
                 pending.set(file, pending.get(file).replace(marker, () => `const ${runtime}_shopRows = ${JSON.stringify(rows)};`));
             }
