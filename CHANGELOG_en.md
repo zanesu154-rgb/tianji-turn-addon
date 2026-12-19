@@ -4,10 +4,11 @@ Grouped by date; each day shows the last version of that day (the current versio
 
 [简体中文](CHANGELOG.md)
 
-## 2026.12.19-233 (2026-12-19)
+## 2026.12.19-234 (2026-12-19)
 
 ### Fixed
 
+- Keep the BTA6 Bodyguard mission title separate from the mob name across bilingual and Chinese-only imports (#412).
 - Use the equipment shop label in the BTA6 NPC point menu when the Spanish caption also means team (#409).
 - Keep BTA6 ball, kit and NPC point labels on the correct options when importing only the Chinese file from a bilingual export (#408).
 - Translate BTA6 bank notices when cash or change does not fit in the inventory. Each message shows the exact amount deposited (#403).
