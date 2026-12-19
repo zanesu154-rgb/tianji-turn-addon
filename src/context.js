@@ -41,7 +41,7 @@
         if (style === 'sando') return s.replace(/%%|%([1-9][0-9]*)(?![0-9$])/g, (match, index) => index ? `%${index}$s` : match);
         if (style === 'bta-slot-jackpot') return s.replaceAll('{0}', '%1$s')
             .replace(/%1\$s%(?![%\w$])/g, '%1$s%%');
-        if (style === 'bta-slot-bonus') return s.replace(/\{([012])\}/g, (_, index) => `%${Number(index) + 1}$s`);
+        if (style === 'bta-slot-bonus' || style === 'bta-receipt') return s.replace(/\{([012])\}/g, (_, index) => `%${Number(index) + 1}$s`);
         if (style === 'bta-daily') return s.replace(/\{([01])\}/g, (_, index) => `%${Number(index) + 1}$s`);
         return s.replaceAll('{0}', '%1$s');
     };

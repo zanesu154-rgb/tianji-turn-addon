@@ -9752,6 +9752,24 @@ function __lfmcBtaCombatLine(text) {
     };
     const btaSingleSlotSites = [
         {
+            file: 'shops.js', entry: 'async function doBuy(p, id, qty, price, method, kind) {', field: 'shop.bought',
+            receipt: true, count: 'qty', amount: 'fmt(price * qty)', numbered: 'bta-receipt',
+            chat: 'send(p, t(p, "shop.bought", qty, itemName(p, id), fmt(price * qty)));',
+            keys: [
+                ['en', 'script.i18n.str_368', '§aBought {0}x {1} for {2}.'],
+                ['es', 'script.i18n.str_1293', '§aCompraste {0}x {1} por {2}.'],
+            ],
+        },
+        {
+            file: 'shops.js', entry: 'async function sellMenu(p, kind, s) {', field: 'shop.sold',
+            receipt: true, count: '1', amount: 'fmt(back)', numbered: 'bta-receipt',
+            chat: 'send(p, t(p, "shop.sold", 1, itemName(p, id), fmt(back)));',
+            keys: [
+                ['en', 'script.i18n.str_369', '§aSold {0}x {1} for {2}.'],
+                ['es', 'script.i18n.str_1294', '§aVendiste {0}x {1} por {2}.'],
+            ],
+        },
+        {
             directory: 'ball', file: 'core.js', slotStyle: 'bta-joined', joined: true,
             keys: [['c_joined', 'script.i18n.str_148', '§a[Blockball] You now play for {t}', '§a[Blockball] Ahora juegas en {t}']],
         },
@@ -10026,6 +10044,39 @@ function __lfmcBtaCombatLine(text) {
             btaSingleSlotNodes(ast, site).length === 2 * site.keys.length ? site.keys.map(row => row.slice(1)) : [];
     };
 
+    // #391: when only one translated receipt survives, sequence alignment can
+    // swap buy and sell. Preserve both verified fields, even the untranslated one.
+    NS.btaReceiptHistory = (ast, shops, core, history, en) => {
+        const sites = btaSingleSlotSites.filter(site => site.receipt);
+        if (!ast || !sites.every(site => NS.btaReceiptCaller(shops, core, site))) return [];
+        return ['en', 'es'].map(lang => sites.flatMap(site => {
+            const row = site.keys.find(([code]) => code === lang);
+            return btaSingleSlotNodes(ast, { ...site, keys: [row] }).length === 1 ? [row.slice(1)] : [];
+        })).filter(rows => rows.length === sites.length && rows.some(([key]) => {
+            if (en?.has(key) || !history.has(key)) return false;
+            const value = NS.numberedValue(history.get(key), 'bta-receipt');
+            return ['%1$s', '%2$s', '%3$s'].every(slot => value.includes(slot));
+        }) && rows.every(([key, source]) => !en?.has(key) ||
+            NS.numberedValue(en.get(key), 'bta-receipt') === NS.numberedValue(source, 'bta-receipt')));
+    };
+
+    NS.btaReceiptCaller = (ast, core, site) => {
+        if (!ast || !core?.includes('export const PREFIX = ') ||
+            !core.includes('export function send(p, text) { try { if (valid(p)) p.sendMessage(PREFIX + text); } catch { } }')) return false;
+        const fromCore = ast.body.filter(n => n.type === 'ImportDeclaration' && n.source.value === './core.js');
+        if (!['valid','send','fmt'].every(name => fromCore.some(n => n.specifiers.some(s =>
+            s.imported?.name === name && s.local.name === name)))) return false;
+        const func = ast.body.find(n => n.type === 'FunctionDeclaration' && n.async &&
+            n.id.name === (site.field === 'shop.bought' ? 'doBuy' : 'sellMenu'));
+        if (!func) return false;
+        let calls = 0;
+        walk(func.body, n => {
+            if (n.type === 'CallExpression' && n.callee.name === 'send' && n.arguments[0]?.name === 'p' &&
+                n.arguments[1]?.callee?.name === 't' && n.arguments[1].arguments[1]?.value === site.field) calls++;
+        });
+        return calls === 1;
+    };
+
     function btaSingleSlotSite(script, dictionary, ast, site, hud, missions) {
         if (site.joined) return !!script?.includes(btaJoinedCall) &&
             script.indexOf(btaJoinedCall) === script.lastIndexOf(btaJoinedCall) &&
@@ -10043,7 +10094,7 @@ function __lfmcBtaCombatLine(text) {
             script.includes(site.statsRow) && script.indexOf(site.statsRow) === script.lastIndexOf(site.statsRow) &&
             [...script.matchAll(btaCasinoStatsBody)].length === 1;
         if (!script?.includes(site.entry) ||
-            (!site.chatName && !site.chatValue && !btaSingleSlotDictionary(dictionary, ast, site))) return false;
+            (!site.receipt && !site.chatName && !site.chatValue && !btaSingleSlotDictionary(dictionary, ast, site))) return false;
         if (site.dropdown) return !script.includes(site.langImport) && [...script.matchAll(site.dropdown)].length === 1;
         if (site.escort && script.includes(btaEscortRouteMarker)) return true;
         if (site.countdown) {
@@ -10053,6 +10104,9 @@ function __lfmcBtaCombatLine(text) {
                 ((unique(missions, btaMissionRow) && hud?.includes(btaEscortTag)) ||
                     (unique(missions, btaEscortProvider) && btaEscortCapture.test(hud || '')));
         }
+        if (site.receipt && (!/const \w+_shopButton = \(id, name, price\) => \{/.test(script) ||
+            !script.includes('import { t, itemName } from "./i18n.js";') ||
+            !dictionary?.includes('export function getLang(p)') || script.includes('__lfmcReceipt'))) return false;
         const anchor = site.escort ? btaEscortProvider : site.chat ?? site.title;
         return script.includes(anchor) && script.indexOf(anchor) === script.lastIndexOf(anchor) &&
             (!site.langImport || !script.includes(site.langImport)) && (!site.escort || btaEscortCapture.test(hud || ''));
@@ -10596,7 +10650,30 @@ ${btaReadLocale}
         return langImport + script.replace(site.title, () => site.title.replace(`t(p, ${field}, ${site.amount})`, () => subtitle));
     }
 
+    // Reuse the real shop button's per-ID item route. Re-translating the
+    // resulting text by itself can select an unrelated shop or entity.
+    function patchBtaReceipt(script, site, routes) {
+        const runtime = /const (\w+)_shopButton = \(id, name, price\) => \{/.exec(script)?.[1];
+        if (!runtime || !script.includes(site.chat)) return script;
+        const imports = 'import { getLang as __lfmcReceiptLang } from "./i18n.js";\n' +
+            'import { PREFIX as __lfmcReceiptPrefix } from "./core.js";\n';
+        const body = `{
+        const name = itemName(p, id), amount = ${site.amount};
+        const route = typeof p?.sendMessage === "function" && (${JSON.stringify(routes)})[__lfmcReceiptLang(p)];
+${btaReadLocale}
+        if (route && (locale ? route.locales.includes(locale) : route.legacy)) {
+          const item = ${runtime}_shopButton(id, name, "").rawtext?.[0] || { text: name };
+          try { if (valid(p)) p.sendMessage({ rawtext: [
+            { text: __lfmcReceiptPrefix },
+            { translate: route.key, with: { rawtext: [{ text: String(${site.count}) }, item, { text: amount }] } },
+          ] }); } catch { }
+        } else send(p, t(p, ${JSON.stringify(site.field)}, ${site.count}, name, amount));
+      }`;
+        return (script.startsWith(imports) ? '' : imports) + script.replace(site.chat, () => body);
+    }
+
     function patchBtaChatNotice(script, site, routes) {
+        if (site.receipt) return patchBtaReceipt(script, site, routes);
         const field = JSON.stringify(site.field);
         const player = site.chatPlayer || 'p';
         const name = site.chatName ? ', ' + site.chatName : '';

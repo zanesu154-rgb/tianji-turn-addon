@@ -1095,6 +1095,11 @@
                         [...tables.values()].some(({ map }) => map.has(key)))) continue;
                     (ctx.btaCatalogAliases ??= new WeakMap()).set(node, key);
                 }
+                const core = folder + 'bta/core.js';
+                if (scriptInfos.has(core)) {
+                    for (const pair of NS.btaReceiptHistory(ast, scriptInfos.get(shops).ast,
+                        await fs.readText(core), historical, languages.get('en_US')?.map)) reserve(bankDictionary, pair);
+                }
                 const groups = scriptInfos.has(folder + 'bta/jobs.js')
                     ? NS.btaDirectoryHistory(ast, historical, languages.get('en_US')?.map, languages) : [];
                 for (const rows of groups) {
@@ -2654,6 +2659,9 @@
                 const siteFolder = site.directory ? folder.replace(/bta\/$/, site.directory + '/') : folder;
                 const file = siteFolder + site.file;
                 if (site.joined && !importsTeamText(file)) continue;
+                if (site.receipt && (!shopCatalogs.has(file) || !shopNameTables.has(folder + 'i18n.js') ||
+                    !scriptInfos.has(folder + 'core.js') || !NS.btaReceiptCaller(scriptInfos.get(file)?.ast,
+                        await fs.readText(folder + 'core.js'), site))) continue;
                 const dictionary = siteFolder + (site.dictionary || 'i18n.js');
                 const luckyResult = site.luckyWin || site.luckyMult || site.luckyDaily;
                 const ui = site.currentBet || site.slotBalance || site.slotWin || luckyResult || site.coinResult ? siteFolder + 'ui.js' : null;
@@ -2672,8 +2680,10 @@
                 if (shared && !NS.btaSingleSlotDictionary(pending.get(shared), scriptInfos.get(shared)?.ast, site, true)) continue;
                 const style = site.slotStyle || site.numbered || true;
                 const slotTemplate = value => NS.numberedValue(value, style);
-                const slots = site.coinFace ? [] : site.numbered ? ['%1$s', '%2$s'] : ['%1$s'];
-                const originals = new Set(site.keys.flatMap(key => key.slice(2).map(slotTemplate)));
+                const slots = site.coinFace ? [] : site.receipt ? ['%1$s', '%2$s', '%3$s'] :
+                    site.numbered ? ['%1$s', '%2$s'] : ['%1$s'];
+                const sources = site.receipt ? NS.btaSingleSlotSites.filter(s => s.receipt).flatMap(s => s.keys) : site.keys;
+                const originals = new Set(sources.flatMap(key => key.slice(2).map(slotTemplate)));
                 const templates = [];
                 for (const variant of site.keys) {
                     const [lang, key, source, alternate] = variant;
@@ -2694,9 +2704,13 @@
                             ctx.entries.set(key,{value:source,file:dictionary,kind:'script'});
                             ctx.keyFiles.set(key,new Set([dictionary]));
                         } else continue;
-                    } else if ((site.chatName || site.chatValue || site.narrator || site.casinoButton || site.menuAmount || site.balanceBody || site.statsRow || ui) &&
+                    } else if ((site.receipt || site.chatName || site.chatValue || site.narrator || site.casinoButton || site.menuAmount || site.balanceBody || site.statsRow || ui) &&
                         !NS.btaSingleSlotDictionary(pending.get(dictionary), scriptInfos.get(dictionary)?.ast,
                             { ...site, keys: [variant] })) continue;
+                    if (site.receipt) {
+                        const en = input.get('en_US')?.map.get(key);
+                        if (en != null && slotTemplate(en) !== slotTemplate(source)) continue;
+                    }
                     const owners = ctx.keyFiles.get(key);
                     if (owners?.size !== (shared ? 2 : 1) || !owners.has(dictionary) || (shared && !owners.has(shared))) continue;
                     const translations = new Map();
@@ -2707,6 +2721,8 @@
                         if (site.joined && (/[{}\r\n]|\\n|~LINEBREAK~/.test(normalized) ||
                             entry.raw.match(/^\s*script\.i18n\.str_148\s*=/gm)?.length !== 1)) continue;
                         if ((site.slotBalance || site.coinBalance) && (!normalized.endsWith('§r') || /[\r\n]|\\n|~LINEBREAK~/.test(normalized))) continue;
+                        if (site.receipt && (entry.raw.split('\n').filter(line => line.trimStart().startsWith(key + '=')).length !== 1 ||
+                            /[{}\r\n]|\\n|~LINEBREAK~/.test(normalized))) continue;
                         if ((site.slotWin || luckyResult || site.coinResult || site.menuAmount) && /[\r\n]|\\n|~LINEBREAK~/.test(normalized)) continue;
                         if (!originals.has(normalized) && slots.every(slot => normalized.split(slot).length === 2) &&
                             !/%|\{\d+\}/.test(slots.reduce((rest, slot) => rest.replace(slot, ''), normalized))) {
