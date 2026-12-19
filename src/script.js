@@ -3035,7 +3035,7 @@ function ${tag}Bar(lines, entries, sep) {
                     if (!isStr(node)) return;
                     const wallet = kind === 'NAMES' && values.length === 2 && values.every(isStr) && btaWalletIds.includes(id)
                         ? index : null;
-                    names.set(node, { id, label: node.value, key: null, wallet });
+                    names.set(node, { id, label: node.value, key: null, wallet, snack: kind === 'SNACK_ES' });
                 });
             }
         }
@@ -10780,6 +10780,39 @@ ${btaReadLocale}
     ? { rawtext: lines.flatMap((line, index) => index ? [{ text: "\\n" }, ...line] : line) }
     : ${runtime}.M(lines.map(([part]) => part.text).join("\\n") || t(p, "hist.empty")))`);
     }
+
+    const btaDeliveryLine = '  const body = box.map(([id, n]) => `§f${itemName(p, id)} §7x${n}`).join("\\n");';
+    NS.patchBtaSnackDeliveries = (bank, snacks) => {
+        if (!snacks.length || !bank?.includes('export async function deliveriesMenu(p) {\n  const box = pending(p);') ||
+            !bank.includes(btaDeliveryLine) || bank.indexOf(btaDeliveryLine) !== bank.lastIndexOf(btaDeliveryLine) ||
+            bank.includes('__lfmcSnack')) return bank;
+        const start = bank.indexOf('export async function deliveriesMenu(p) {');
+        const menu = bank.slice(start, bank.indexOf('\n}', start));
+        if (!menu.includes(btaDeliveryLine) || !bank.includes('import { t, itemName } from "./i18n.js";')) return bank;
+        const runtime = bank.match(/\/\/ ---- i18n runtime \(auto-generated\) ----\nconst (\w+) = /)?.[1];
+        const body = `.body(${runtime}.M(body)).button(${runtime}.M(t(p, "inv.claim"))`;
+        if (!runtime || !menu.includes(body) || bank.indexOf(body) !== bank.lastIndexOf(body)) return bank;
+        const lines = `  const __lfmcSnackById = __lfmcSnackLang(p) === "es" ? __lfmcSnackNames : null;
+  const __lfmcSnackRows = box.map(([id, n]) => {
+    const name = itemName(p, id);
+    const snack = __lfmcSnackById?.get(id);
+    if (snack && snack[0] === name) {
+      const title = { translate: snack[1], with: [name] };
+      const label = snack[2] ? { translate: snack[2], with: { rawtext: [title] } } : title;
+      return [{ text: "§f" }, label, { text: " §7x" + n }];
+    }
+    return "§f" + name + " §7x" + n;
+  });
+  const body = __lfmcSnackRows.some(Array.isArray)
+    ? { rawtext: __lfmcSnackRows.flatMap((row, i) => {
+        const part = Array.isArray(row) ? row : ${runtime}.T(row);
+        return (i ? [{ text: "\\n" }] : []).concat(part.rawtext ?? part);
+      }) }
+    : ${runtime}.M(__lfmcSnackRows.join("\\n"));`;
+        return 'import { getLang as __lfmcSnackLang } from "./i18n.js";\n' +
+            `const __lfmcSnackNames = new Map(${JSON.stringify(snacks)});\n` +
+            bank.replace(btaDeliveryLine, () => lines).replace(body, `.body(body).button(${runtime}.M(t(p, "inv.claim"))`);
+    };
 
     const btaZoneNotice = 'if ((pget(p, "set", {}).tips ?? true) !== false) { const tg = ZONE_TAG[z.place ?? z.type]; notify(p, "§e" + z.name + (tg ? " §7· §f" + tg[getLang(p) === "es" ? 0 : 1] : ""), 3, 3); }';
 
