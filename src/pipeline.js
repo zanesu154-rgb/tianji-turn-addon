@@ -1045,6 +1045,7 @@
             }
             return !/%|\{\d+\}|[\r\n]|\\n|~LINEBREAK~/.test(rest);
         };
+        const salarySites = new Map();
         // Pin verified display fields when a partial history cannot establish their order.
         // Keep the regular series ordinals so surrounding fields still use the alignment plan.
         if (opt.injectRuntime) for (const bp of packs.filter(pk => pk.type === 'BP')) {
@@ -1054,6 +1055,14 @@
             const picker = !opt.splitNewlines && !String(opt.scriptLangFields || '').trim() &&
                 scriptInfos.has(folder + 'gh/settings.js') && scriptInfos.get(menu)?.ast;
             if (!bta && !picker) continue;
+            const jobs = folder + 'bta/jobs.js', dictionary = folder + 'bta/i18n.js', coreFile = folder + 'bta/core.js';
+            if (bta && scriptInfos.has(jobs) && scriptInfos.has(dictionary) && scriptInfos.has(coreFile) &&
+                !String(opt.scriptLangFields || '').trim()) {
+                const code = await fs.readText(jobs);
+                const fields = NS.btaSalaryFields(scriptInfos.get(jobs).ast, code,
+                    scriptInfos.get(dictionary).ast, await fs.readText(coreFile));
+                if (fields.length) salarySites.set(jobs, { fields, code });
+            }
             const resources = packs.filter(pk => pk.type === 'RP');
             const deps = bp.manifest.dependencies || [];
             const paired = resources.filter(pk => deps.some(dep => dep.uuid && dep.uuid === pk.manifest.header?.uuid));
@@ -1084,6 +1093,10 @@
                 }
             }
             if (!bta) continue;
+            // A numbered zh-only edit can otherwise displace the neighboring hired notice.
+            for (const [key, source] of salarySites.get(jobs)?.fields || []) {
+                if (historical.has(key) && !languages.get('en_US')?.map.has(key)) reserve(dictionary, [[key, source]]);
+            }
             const bank = folder + 'bta/bank.js', bankDictionary = folder + 'bta/i18n.js';
             const shops = folder + 'bta/shops.js';
             if (scriptInfos.has(shops) && scriptInfos.has(bankDictionary) &&
@@ -1682,6 +1695,7 @@
                             const folder = 'scripts/' + (site.directory || 'bta') + '/';
                             if (rel !== folder + (site.dictionary || 'i18n.js') && rel !== site.sharedDictionary) return false;
                             const root = pk.root ? pk.root + '/' : '';
+                            if (site.salaryPaid && !salarySites.has(root + folder + site.file)) return false;
                             if (site.menuAmount && !menuAmountSites.get(root + folder)?.has(site)) return false;
                             if (site.joined && !importsTeamText(root + folder + site.file)) return false;
                             return scriptInfos.has(root + folder + site.file) &&
@@ -2686,6 +2700,7 @@
                 const siteFolder = site.directory ? folder.replace(/bta\/$/, site.directory + '/') : folder;
                 const file = siteFolder + site.file;
                 if (site.joined && !importsTeamText(file)) continue;
+                if (site.salaryPaid && !salarySites.has(file)) continue;
                 if (site.receipt && (!shopCatalogs.has(file) || !shopNameTables.has(folder + 'i18n.js') ||
                     !scriptInfos.has(folder + 'core.js') || !NS.btaReceiptCaller(scriptInfos.get(file)?.ast,
                         await fs.readText(folder + 'core.js'), site))) continue;
@@ -2700,7 +2715,8 @@
                     NS.btaMenuBalanceCalls(pending.get(file) ?? await fs.readText(file), site.file);
                 if (site.menuAmount ? !menuAmountSites.get(siteFolder)?.has(site) :
                     site.menuBalance ? !balanceScript :
-                    !NS.btaSingleSlotSite(pending.get(file), pending.get(dictionary), scriptInfos.get(dictionary)?.ast,
+                    !NS.btaSingleSlotSite(pending.get(file) ?? (site.salaryPaid ? salarySites.get(file)?.code : undefined),
+                        pending.get(dictionary), scriptInfos.get(dictionary)?.ast,
                     site, pending.get(hud), pending.get(missions))) continue;
                 if ((site.balanceBody || site.slotBalance || site.coinBalance) && !NS.btaBalanceLine(pending.get(siteFolder + 'ui.js'))) continue;
                 const shared = site.sharedDictionary && (bp ? `${bp}/${site.sharedDictionary}` : site.sharedDictionary);
@@ -2734,7 +2750,7 @@
                     } else if ((site.receipt || site.chatName || site.chatValue || site.narrator || site.casinoButton || site.menuAmount || site.balanceBody || site.statsRow || ui) &&
                         !NS.btaSingleSlotDictionary(pending.get(dictionary), scriptInfos.get(dictionary)?.ast,
                             { ...site, keys: [variant] })) continue;
-                    if (site.receipt) {
+                    if (site.receipt || site.salaryPaid) {
                         const en = input.get('en_US')?.map.get(key);
                         if (en != null && slotTemplate(en) !== slotTemplate(source)) continue;
                     }
@@ -2748,7 +2764,7 @@
                         if (site.joined && (/[{}\r\n]|\\n|~LINEBREAK~/.test(normalized) ||
                             entry.raw.match(/^\s*script\.i18n\.str_148\s*=/gm)?.length !== 1)) continue;
                         if ((site.slotBalance || site.coinBalance) && (!normalized.endsWith('§r') || /[\r\n]|\\n|~LINEBREAK~/.test(normalized))) continue;
-                        if (site.receipt && (entry.raw.split('\n').filter(line => line.trimStart().startsWith(key + '=')).length !== 1 ||
+                        if ((site.receipt || site.salaryPaid) && (entry.raw.split('\n').filter(line => line.trimStart().startsWith(key + '=')).length !== 1 ||
                             /[{}\r\n]|\\n|~LINEBREAK~/.test(normalized))) continue;
                         if ((site.slotWin || luckyResult || site.coinResult || site.menuAmount) && /[\r\n]|\\n|~LINEBREAK~/.test(normalized)) continue;
                         if (!originals.has(normalized) && slots.every(slot => normalized.split(slot).length === 2) &&
@@ -3345,7 +3361,7 @@
                     if (!statsForms.has(file)) statsForms.set(file, []);
                     statsForms.get(file).push([site, routes]);
                 } else if (site.chat) {
-                    pending.set(file, NS.patchBtaChatNotice(pending.get(file), site, routes));
+                    pending.set(file, NS.patchBtaChatNotice(pending.get(file) ?? (site.salaryPaid ? salarySites.get(file)?.code : undefined), site, routes));
                 } else if (site.dropdown) {
                     pending.set(file, NS.patchBtaBankAmount(pending.get(file), site, routes));
                 } else pending.set(file, NS.patchBtaAmountSubtitle(pending.get(file), site, routes));
