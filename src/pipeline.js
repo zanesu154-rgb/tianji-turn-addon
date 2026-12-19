@@ -1093,6 +1093,11 @@
                 }
             }
             if (!bta) continue;
+            const city = folder + 'bta/city2.js';
+            if (scriptInfos.has(city) && !String(opt.scriptLangFields || '').trim()) {
+                const fields = NS.btaCityHistory(scriptInfos.get(city).ast, historical, languages.get('en_US')?.map);
+                if (fields.length) reserve(city, fields);
+            }
             // A numbered zh-only edit can otherwise displace the neighboring hired notice.
             for (const [key, source] of salarySites.get(jobs)?.fields || []) {
                 if (historical.has(key) && !languages.get('en_US')?.map.has(key)) reserve(dictionary, [[key, source]]);

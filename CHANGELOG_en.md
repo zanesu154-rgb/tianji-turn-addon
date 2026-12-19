@@ -4,10 +4,11 @@ Grouped by date; each day shows the last version of that day (the current versio
 
 [简体中文](CHANGELOG.md)
 
-## 2026.12.19-228 (2026-12-19)
+## 2026.12.19-229 (2026-12-19)
 
 ### Fixed
 
+- Keep BTA6 police and hospital names and placement prompts separate when a translation is missing from a Chinese-only import. Preserve custom names and fall back only for missing lines (#399).
 - Use the existing translations for BTA6 job salary messages. Show the amount actually paid, including a partial payment near the daily cap (#398).
 - Show the same translated names in the BTA6 purchase and sell menus. Match by item ID and keep the payout, icon and selection order (#397).
 - Keep the Spanish police job separate from the police station in the BTA6 job menu. Without a dedicated job translation, the button keeps the same role name as the hiring message (#393).
