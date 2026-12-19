@@ -4,10 +4,11 @@ Grouped by date; each day shows the last version of that day (the current versio
 
 [简体中文](CHANGELOG.md)
 
-## 2026.12.19-230 (2026-12-19)
+## 2026.12.19-231 (2026-12-19)
 
 ### Fixed
 
+- Translate BTA6 bank notices when cash or change does not fit in the inventory. Each message shows the exact amount deposited (#403).
 - Use the translated handcuffs name in the BTA6 shop and receipts when the item ID, display key and both source labels match (#402).
 - Keep BTA6 police and hospital names and placement prompts separate when a translation is missing from a Chinese-only import. Preserve custom names and fall back only for missing lines (#399).
 - Use the existing translations for BTA6 job salary messages. Show the amount actually paid, including a partial payment near the daily cap (#398).

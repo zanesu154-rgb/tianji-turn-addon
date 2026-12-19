@@ -1045,7 +1045,9 @@
             }
             return !/%|\{\d+\}|[\r\n]|\\n|~LINEBREAK~/.test(rest);
         };
-        const salarySites = new Map();
+        const salarySites = new Map(), overflowSites = new Map();
+        const noticeScript = (file, site) => pending.get(file) ?? (site.salaryPaid ? salarySites.get(file)?.code :
+            site.cashOverflow ? overflowSites.get(file)?.code : undefined);
         // Pin verified display fields when a partial history cannot establish their order.
         // Keep the regular series ordinals so surrounding fields still use the alignment plan.
         if (opt.injectRuntime) for (const bp of packs.filter(pk => pk.type === 'BP')) {
@@ -1056,6 +1058,14 @@
                 scriptInfos.has(folder + 'gh/settings.js') && scriptInfos.get(menu)?.ast;
             if (!bta && !picker) continue;
             const jobs = folder + 'bta/jobs.js', dictionary = folder + 'bta/i18n.js', coreFile = folder + 'bta/core.js';
+            const economy = folder + 'bta/economy.js';
+            if (bta && scriptInfos.has(economy) && scriptInfos.has(dictionary) && scriptInfos.has(coreFile) &&
+                !String(opt.scriptLangFields || '').trim()) {
+                const code = await fs.readText(economy);
+                const sites = NS.btaOverflowSites(scriptInfos.get(economy).ast, code,
+                    scriptInfos.get(dictionary).ast, await fs.readText(coreFile));
+                if (sites.length) overflowSites.set(economy, { code, sites });
+            }
             if (bta && scriptInfos.has(jobs) && scriptInfos.has(dictionary) && scriptInfos.has(coreFile) &&
                 !String(opt.scriptLangFields || '').trim()) {
                 const code = await fs.readText(jobs);
@@ -1098,6 +1108,10 @@
                 const fields = NS.btaCityHistory(scriptInfos.get(city).ast, historical, languages.get('en_US')?.map);
                 if (fields.length) reserve(city, fields);
             }
+            // A missing change notice must not take the cash reward's translation, or vice versa.
+            const overflow = overflowSites.get(economy);
+            if (overflow) for (const fields of NS.btaOverflowHistory(overflow.sites, scriptInfos.get(dictionary).ast,
+                historical, languages.get('en_US')?.map)) reserve(dictionary, fields);
             // A numbered zh-only edit can otherwise displace the neighboring hired notice.
             for (const [key, source] of salarySites.get(jobs)?.fields || []) {
                 if (historical.has(key) && !languages.get('en_US')?.map.has(key)) reserve(dictionary, [[key, source]]);
@@ -1701,6 +1715,7 @@
                             if (rel !== folder + (site.dictionary || 'i18n.js') && rel !== site.sharedDictionary) return false;
                             const root = pk.root ? pk.root + '/' : '';
                             if (site.salaryPaid && !salarySites.has(root + folder + site.file)) return false;
+                            if (site.cashOverflow && !overflowSites.get(root + folder + site.file)?.sites.includes(site)) return false;
                             if (site.menuAmount && !menuAmountSites.get(root + folder)?.has(site)) return false;
                             if (site.joined && !importsTeamText(root + folder + site.file)) return false;
                             return scriptInfos.has(root + folder + site.file) &&
@@ -2706,6 +2721,7 @@
                 const file = siteFolder + site.file;
                 if (site.joined && !importsTeamText(file)) continue;
                 if (site.salaryPaid && !salarySites.has(file)) continue;
+                if (site.cashOverflow && !overflowSites.get(file)?.sites.includes(site)) continue;
                 if (site.receipt && (!shopCatalogs.has(file) || !shopNameTables.has(folder + 'i18n.js') ||
                     !scriptInfos.has(folder + 'core.js') || !NS.btaReceiptCaller(scriptInfos.get(file)?.ast,
                         await fs.readText(folder + 'core.js'), site))) continue;
@@ -2720,7 +2736,7 @@
                     NS.btaMenuBalanceCalls(pending.get(file) ?? await fs.readText(file), site.file);
                 if (site.menuAmount ? !menuAmountSites.get(siteFolder)?.has(site) :
                     site.menuBalance ? !balanceScript :
-                    !NS.btaSingleSlotSite(pending.get(file) ?? (site.salaryPaid ? salarySites.get(file)?.code : undefined),
+                    !NS.btaSingleSlotSite(noticeScript(file, site),
                         pending.get(dictionary), scriptInfos.get(dictionary)?.ast,
                     site, pending.get(hud), pending.get(missions))) continue;
                 if ((site.balanceBody || site.slotBalance || site.coinBalance) && !NS.btaBalanceLine(pending.get(siteFolder + 'ui.js'))) continue;
@@ -2730,7 +2746,9 @@
                 const slotTemplate = value => NS.numberedValue(value, style);
                 const slots = site.coinFace ? [] : site.receipt ? ['%1$s', '%2$s', '%3$s'] :
                     site.numbered ? ['%1$s', '%2$s'] : ['%1$s'];
-                const sources = site.receipt ? NS.btaSingleSlotSites.filter(s => s.receipt).flatMap(s => s.keys) : site.keys;
+                // A translation-only import can contain the other notice's original text from an older export.
+                const sources = site.receipt || site.cashOverflow ? NS.btaSingleSlotSites
+                    .filter(s => site.receipt ? s.receipt : s.cashOverflow).flatMap(s => s.keys) : site.keys;
                 const originals = new Set(sources.flatMap(key => key.slice(2).map(slotTemplate)));
                 const templates = [];
                 for (const variant of site.keys) {
@@ -2755,7 +2773,7 @@
                     } else if ((site.receipt || site.chatName || site.chatValue || site.narrator || site.casinoButton || site.menuAmount || site.balanceBody || site.statsRow || ui) &&
                         !NS.btaSingleSlotDictionary(pending.get(dictionary), scriptInfos.get(dictionary)?.ast,
                             { ...site, keys: [variant] })) continue;
-                    if (site.receipt || site.salaryPaid) {
+                    if (site.receipt || site.salaryPaid || site.cashOverflow) {
                         const en = input.get('en_US')?.map.get(key);
                         if (en != null && slotTemplate(en) !== slotTemplate(source)) continue;
                     }
@@ -2769,7 +2787,7 @@
                         if (site.joined && (/[{}\r\n]|\\n|~LINEBREAK~/.test(normalized) ||
                             entry.raw.match(/^\s*script\.i18n\.str_148\s*=/gm)?.length !== 1)) continue;
                         if ((site.slotBalance || site.coinBalance) && (!normalized.endsWith('§r') || /[\r\n]|\\n|~LINEBREAK~/.test(normalized))) continue;
-                        if ((site.receipt || site.salaryPaid) && (entry.raw.split('\n').filter(line => line.trimStart().startsWith(key + '=')).length !== 1 ||
+                        if ((site.receipt || site.salaryPaid || site.cashOverflow) && (entry.raw.split('\n').filter(line => line.trimStart().startsWith(key + '=')).length !== 1 ||
                             /[{}\r\n]|\\n|~LINEBREAK~/.test(normalized))) continue;
                         if ((site.slotWin || luckyResult || site.coinResult || site.menuAmount) && /[\r\n]|\\n|~LINEBREAK~/.test(normalized)) continue;
                         if (!originals.has(normalized) && slots.every(slot => normalized.split(slot).length === 2) &&
@@ -3385,7 +3403,7 @@
                     if (!statsForms.has(file)) statsForms.set(file, []);
                     statsForms.get(file).push([site, routes]);
                 } else if (site.chat) {
-                    pending.set(file, NS.patchBtaChatNotice(pending.get(file) ?? (site.salaryPaid ? salarySites.get(file)?.code : undefined), site, routes));
+                    pending.set(file, NS.patchBtaChatNotice(noticeScript(file, site), site, routes));
                 } else if (site.dropdown) {
                     pending.set(file, NS.patchBtaBankAmount(pending.get(file), site, routes));
                 } else pending.set(file, NS.patchBtaAmountSubtitle(pending.get(file), site, routes));

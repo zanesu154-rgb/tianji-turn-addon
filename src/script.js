@@ -9875,8 +9875,64 @@ function __lfmcBtaCombatLine(text) {
         return btaSalaryPaid.keys.flatMap(row =>
             btaSingleSlotNodes(dictionary, { ...btaSalaryPaid, keys: [row] }).length === 1 ? [row.slice(1)] : []);
     };
+    // #403: a cash award and returned change use the same deposit logic, but
+    // each notice must format its own remainder after the bank write.
+    const btaOverflowNotices = [
+        {
+            file: 'economy.js', cashOverflow: 'takeCash', field: 'eco.change_bank',
+            entry: 'export function takeCash(p, amount) {',
+            chat: 'if (lost > 0) { setBank(p, bank(p) + lost); send(p, t(p, "eco.change_bank", fmt(lost))); }',
+            langImport: '__lfmcChangeLang', chatValue: 'fmt(lost)',
+            keys: [
+                ['en', 'script.i18n.str_327', '§eYour change ({0}) did not fit: deposited in your bank.'],
+                ['es', 'script.i18n.str_1252', '§eTu cambio ({0}) no cabía: se depositó en tu banco.'],
+            ],
+        },
+        {
+            file: 'economy.js', cashOverflow: 'giveCash', field: 'eco.reward_bank',
+            entry: 'export function giveCash(p, amount, { bankOverflow = true } = {}) {',
+            chat: 'if (rest > 0 && bankOverflow) { setBank(p, bank(p) + rest); send(p, t(p, "eco.reward_bank", fmt(rest))); }',
+            langImport: '__lfmcCashLang', chatValue: 'fmt(rest)',
+            keys: [
+                ['en', 'script.i18n.str_328', '§eInventory full: {0} deposited in your bank.'],
+                ['es', 'script.i18n.str_1253', '§eInventario lleno: {0} depositados en tu banco.'],
+            ],
+        },
+    ];
+    NS.btaOverflowSites = (ast, code, dictionary, core) => {
+        if (!ast || !dictionary?.body.some(n => n.type === 'ExportNamedDeclaration' &&
+            n.declaration?.type === 'FunctionDeclaration' && n.declaration.id.name === 'getLang') ||
+            !core?.includes('export const PREFIX = ') ||
+            !core.includes('export function send(p, text) { try { if (valid(p)) p.sendMessage(PREFIX + text); } catch { } }')) return [];
+        const imports = (from, ...names) => names.every(name => ast.body.some(n => n.type === 'ImportDeclaration' &&
+            n.source.value === from && n.specifiers.some(s => s.imported?.name === name && s.local.name === name)));
+        if (!imports('./core.js', 'send', 'fmt', 'valid') || !imports('./i18n.js', 't')) return [];
+        return btaOverflowNotices.filter(site => {
+            const fn = ast.body.find(n => n.type === 'ExportNamedDeclaration' &&
+                n.declaration?.type === 'FunctionDeclaration' && n.declaration.id.name === site.cashOverflow &&
+                code.startsWith(site.entry, n.start))?.declaration;
+            if (!fn || code.includes(site.langImport) || code.includes(site.langImport.replace(/Lang$/, 'Prefix')) ||
+                code.indexOf(site.chat) !== code.lastIndexOf(site.chat)) return false;
+            // Require an actual branch in this function, not a comment or nested handler.
+            const statements = fn.body.body;
+            const block = site.cashOverflow === 'giveCash' ? fn.body : statements.find(n =>
+                n.type === 'IfStatement' && code.startsWith('if (change > 0) {', n.start))?.consequent;
+            if (!block?.body?.some(n => n.type === 'IfStatement' && code.slice(n.start, n.end) === site.chat)) return false;
+            const refs = [];
+            walk(fn.body, n => { if (n.type === 'Identifier') refs.push(n.name); });
+            return ['send','fmt','valid','t'].every(name => refs.filter(id => id === name).length === 1) &&
+                btaSingleSlotNodes(dictionary, site).length > 0;
+        });
+    };
+    NS.btaOverflowHistory = (sites, ast, history, en) => ['en', 'es'].map(lang => sites.flatMap(site => {
+        const row = site.keys.find(k => k[0] === lang);
+        return btaSingleSlotNodes(ast, { ...site, keys: [row] }).length === 1 ? [row.slice(1)] : [];
+    })).filter(rows => rows.length === 2 && rows.some(([key, source]) =>
+        history.has(key) && NS.numberedValue(history.get(key), true) !== NS.numberedValue(source, true)) &&
+        rows.every(([key]) => !en?.has(key)));
     const btaSingleSlotSites = [
         btaSalaryPaid,
+        ...btaOverflowNotices,
         {
             file: 'shops.js', entry: 'async function doBuy(p, id, qty, price, method, kind) {', field: 'shop.bought',
             receipt: true, count: 'qty', amount: 'fmt(price * qty)', numbered: 'bta-receipt',
