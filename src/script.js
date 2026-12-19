@@ -3042,6 +3042,46 @@ function ${tag}Bar(lines, entries, sep) {
         return names;
     }
 
+    // #399: sendTo emits two prompts in each language. Hospital shares a
+    // single literal across both branches. Keep those roles when a line is lost.
+    NS.btaCityHistory = (ast, history, en) => {
+        const fn = ast?.body.find(n => n.type === 'ExportNamedDeclaration' &&
+            n.declaration?.type === 'FunctionDeclaration' && n.declaration.id.name === 'sendTo')?.declaration;
+        if (!fn || fn.params.map(p => p.name).join(',') !== 'p,type,after') return [];
+        const fromCore = name => ast.body.some(n => n.type === 'ImportDeclaration' && n.source.value === './core.js' &&
+            n.specifiers.some(s => s.imported?.name === name && s.local.name === name));
+        if (!fromCore('worldLang') || !fromCore('send')) return [];
+        const plus = n => n?.type === 'BinaryExpression' && n.operator === '+';
+        const branch = (n, prefix, station, suffix) => {
+            const site = n?.left?.right, test = site?.test;
+            return plus(n) && plus(n.left) && n.left.left.value === prefix && n.right.value === suffix &&
+                site.type === 'ConditionalExpression' && test.operator === '===' && test.left.name === 'type' &&
+                test.right.value === 'police' && site.consequent.value === station && site.alternate.value === 'Hospital';
+        };
+        const calls = [];
+        walk(fn.body, n => {
+            if (n.type !== 'CallExpression' || n.callee.name !== 'send' || n.arguments.length !== 2 ||
+                n.arguments[0].name !== 'p') return;
+            const text = n.arguments[1], choice = text.right, test = choice?.test;
+            if (plus(text) && text.left.value === '§e' && choice.type === 'ConditionalExpression' &&
+                test.operator === '===' && test.left.type === 'CallExpression' && test.left.callee.name === 'worldLang' &&
+                !test.left.arguments.length &&
+                test.right.value === 'es' && branch(choice.consequent, 'Coloca un bloque place de ', 'Policía', ' en tu ciudad.') &&
+                branch(choice.alternate, 'Place a ', 'Police', ' place block in your city.')) calls.push(choice);
+        });
+        if (calls.length !== 1) return [];
+        const labels = n => {
+            const site = n.left.right, names = [site.consequent.value, site.alternate.value];
+            return [...names.map(name => n.left.left.value + name + n.right.value), ...names];
+        };
+        const [site] = calls;
+        const rows = [...labels(site.consequent), ...labels(site.alternate).slice(0, 3)]
+            .map((source, i) => ['script.city2.str' + (i ? '_' + i : ''), source]);
+        if (!rows.some(([k]) => history.has(k)) || !rows.some(([k]) => !history.has(k) && !en?.has(k)) ||
+            rows.some(([k, s]) => en?.has(k) && en.get(k) !== s)) return [];
+        return rows;
+    };
+
     // #397: a gap in translation-only NAMES exports can let a drink claim
     // a weapon slot (or the reverse). Bind the original ID and both spellings
     // before alignment. Do not infer ownership from a translated caption.

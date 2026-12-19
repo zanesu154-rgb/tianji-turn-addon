@@ -867,9 +867,11 @@
             }
             if (seriesI.length > 1 || (seriesI.length === 1 && this.keyLangs.size)) {
                 const reserved = this.btaPinnedScriptKeys;
-                const owner = (base === 'script.i18n.str' || base === 'script.lang.str' || base === 'script.index.str') && reserved &&
+                const owner = (base === 'script.i18n.str' || base === 'script.lang.str' ||
+                    base === 'script.index.str' || base === 'script.city2.str') && reserved &&
                     [...reserved].find(([key, binding]) =>
-                        key.startsWith(base + '_') && binding.file === file && binding.source === text);
+                        (key.startsWith(base + '_') || (base === 'script.city2.str' && key === base)) &&
+                        binding.file === file && binding.source === text);
                 const free = (k) => !reserved?.has(k) && !this.claimed.has(k) && !this.entries.has(k) && !this.referenced.has(k);
                 const pos = this._seriesPos.get(base);
                 let hit = owner ? owner[0] : null, hitI = owner ? -1 : Infinity;
