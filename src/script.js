@@ -3042,6 +3042,71 @@ function ${tag}Bar(lines, entries, sep) {
         return names;
     }
 
+    // #408: a bilingual export may have used an entity label in place of
+    // a script slot. Match the original ID, both sides of the source table
+    // and the menu layout before sharing that label again.
+    NS.btaChoiceSlots = (ast, name, languages) => {
+        const init = key => ast.body.map(n => n.declaration || n)
+            .flatMap(n => n.declarations || []).find(d => d.id.name === key)?.init;
+        const field = (obj, id) => obj?.properties?.find(p => propKey(p) === id)?.value;
+        const zh = languages.get('zh_CN')?.map;
+        const labels = new Map(), shared = new Map();
+        const share = (i, id, source, locale) => {
+            const key = 'entity.' + id + '.name';
+            if (!source || !zh?.get(key) || languages.get(locale)?.map.get(key) !== source) return;
+            for (const [lang, { map }] of languages) if (lang.startsWith(locale.slice(0, 3)) &&
+                map.has(key) && map.get(key) !== source) return;
+            shared.set(i, key);
+        };
+        if (name === 'core') {
+            const ball = field(init('BALL_TRAITS'), 'sando:trionda_2026');
+            const caption = field(ball, 'nameEn')?.value;
+            if (!caption || caption !== field(ball, 'name')?.value) return;
+            const kit = ast.body.find(n => n.type === 'ExportNamedDeclaration' &&
+                n.declaration?.id?.name === 'prettyKit')?.declaration;
+            if (kit?.type !== 'FunctionDeclaration') return;
+            const names = kit.body.body.flatMap(n => n.declarations || []).find(d => d.id.name === 'special')?.init;
+            const teams = ['fc_barcelona','ac_milan','inter_milan','real_madrid','atletico_madrid',
+                'manchester_city','manchester_united','borussia_dortmund','bayern_munich',
+                'south_korea','south_africa','ivory_coast','cape_verde','new_zealand','saudi_arabia'];
+            teams.forEach((id, j) => labels.set(j + 7, field(names, id)?.value));
+            labels.set(3, caption);
+            const white = field(init('BALL_TRAITS'), 'sando:champions_league_ball');
+            const black = field(init('BALL_TRAITS'), 'sando:champions_league_black_ball');
+            labels.set(4, field(white, 'name')?.value);
+            labels.set(5, field(black, 'name')?.value);
+            labels.set(6, field(black, 'nameEn')?.value);
+            share(3, 'sando:trionda_2026', caption, 'en_US');
+            return { length:24, labels, shared };
+        }
+        const casino = init('CASINO')?.elements, shops = init('SHOP_KINDS')?.elements, types = init('TYPES');
+        if (!casino || !shops || !types) return;
+        const pair = (i, list, id, link = false) => {
+            const row = list.find(n => n?.elements?.[0]?.value === id)?.elements;
+            for (const [j, locale] of ['en_US','es_ES'].entries()) {
+                const source = row?.[j+1]?.value;
+                labels.set(i+j, source);
+                if (link) share(i+j, id, source, locale);
+            }
+        };
+        pair(16, shops, 'bank');
+        pair(18, shops, 'hospital');
+        pair(20, shops, 'jobs');
+        pair(23, shops, 'dispatcher');
+        pair(25, casino, 'sando:npc_cashier');
+        pair(27, casino, 'sando:npc_gambler', true);
+        pair(29, casino, 'sando:npc_manager');
+        pair(31, casino, 'sando:npc_receptionist', true);
+        pair(33, casino, 'sando:npc_exchange');
+        for (const [i, id] of [[35,'civ'],[37,'merchant'],[51,'casino'],[53,'dancers'],[55,'fans']]) {
+            const row = field(types, id)?.elements;
+            labels.set(i, row?.[0]?.value);
+            if (id !== 'merchant') labels.set(i+1, row?.[1]?.value);
+        }
+        share(53, 'sando:dancers', labels.get(53), 'en_US');
+        return { length:78, labels, shared };
+    };
+
     // #399: sendTo emits two prompts in each language. Hospital shares a
     // single literal across both branches. Keep those roles when a line is lost.
     NS.btaCityHistory = (ast, history, en) => {
@@ -7015,7 +7080,7 @@ function ${tag}Bar(lines, entries, sep) {
                 const slotStyle = numbered || singleSlotNodes.get(sourceNode);
                 const binding = slotStyle ? { ...meta('str'), numbered: slotStyle } : meta('str');
                 const directory = ctx.btaDirectoryNodes?.get(sourceNode);
-                if (directory && !directory.shared) binding.nameAlias = false;
+                if (directory && !directory.shared || ctx.btaChoiceNames?.get(file)?.has(t)) binding.nameAlias = false;
                 if (harvest?.book && loreComparison(sourceNode)) {
                     binding.nameAlias = false;
                     if (ctx.seriesLog) (ctx.enchantmentSeries ||= new Map()).set(keyBase('str'), file);

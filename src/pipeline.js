@@ -1103,6 +1103,33 @@
                 }
             }
             if (!bta) continue;
+            // #408: only consider the original choice arrays of the paired
+            // 2.7.0 pack. A separate edited script label takes precedence over
+            // the default entity name when the source table proves its owner.
+            if (!String(opt.scriptLangFields || '').trim()) {
+                for (const [name, path] of [['core', 'ball/core.js'], ['npcpoints', 'bta/npcpoints.js']]) {
+                    const file = folder + path, base = 'script.' + name + '.str';
+                    const ast = scriptInfos.get(file)?.ast;
+                    if (!ast || !(historical.has(base) || historical.has(base + '_1'))) continue;
+                    const slots = NS.btaChoiceSlots(ast, name, languages);
+                    if (!slots || [...slots.labels.values()].some(s => typeof s !== 'string' || !s)) continue;
+                    const elsewhere = [...packLangs].filter(([root]) => root !== rp.root);
+                    if (elsewhere.some(([, tables]) => [...tables.values()].some(({ map }) =>
+                        [...map.keys()].some(k => k === base || k.startsWith(base + '_')) ||
+                        [...slots.shared.values()].some(k => map.has(k))))) continue;
+                    const en = languages.get('en_US')?.map, own = new Set();
+                    // Count every choice in both passes even if the first
+                    // label is untranslated and happens to match exactly.
+                    const translationOnly = !en?.has(base) && !en?.has(base + '_1');
+                    for (const [i, entity] of slots.shared) {
+                        const key = base + '_' + i, label = slots.labels.get(i), translated = historical.get(key);
+                        if (translationOnly || historical.has(entity) && en?.get(key) === label && translated &&
+                            translated !== label && translated !== historical.get(entity)) own.add(label);
+                    }
+                    if (own.size) (ctx.btaChoiceNames ??= new Map()).set(file, own);
+                    if (ctx.seriesLog) (ctx.btaChoiceMenus ??= new Map()).set(base, { file, history: historical, ...slots });
+                }
+            }
             const city = folder + 'bta/city2.js';
             if (scriptInfos.has(city) && !String(opt.scriptLangFields || '').trim()) {
                 const fields = NS.btaCityHistory(scriptInfos.get(city).ast, historical, languages.get('en_US')?.map);

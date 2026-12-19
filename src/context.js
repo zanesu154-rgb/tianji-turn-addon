@@ -268,6 +268,34 @@
         return new Map(seq.map(({j}) => [j, j ? base + '_' + j : base]));
     }
 
+    // #408: the same menu may have a full set of script rows or may
+    // share some of them with entity names. Keep every other index fixed.
+    function btaChoicePlan(ctx, base, seq) {
+        const menu = ctx.btaChoiceMenus?.get(base);
+        if (!menu || menu.length !== seq.length || seq.some(r => r.file !== menu.file) ||
+            [...menu.labels].some(([i, v]) => !v || seq[i]?.text !== v)) return;
+        const prior = ctx._seriesIdx.get(base);
+        if (!prior?.length) return;
+        const owners = new Map(seq.map(r => [r.text, r.j]));
+        const slots = new Map(), keyOf = j => j ? base + '_' + j : base;
+        for (const [i, key] of prior) {
+            const langs = ctx.keyLangs.get(key);
+            if (!seq[i] || !ctx.prevKeys.has(key) || ctx.authorKeys?.has(key) || ctx.referenced.has(key) ||
+                langs?.size !== 1 || !langs.has('zh_CN') || !menu.history.has(key)) return;
+        }
+        for (const { j } of seq) {
+            const key = keyOf(j), value = menu.history.get(key), other = owners.get(value);
+            // A previous import could fill a vacant entity slot with the
+            // source of a different, still translated choice.
+            const misplaced = other != null && other !== j;
+            const entity = menu.shared.get(j);
+            if (misplaced && !(entity && menu.history.has(entity) && menu.history.get(keyOf(other)) &&
+                menu.history.get(keyOf(other)) !== value)) return;
+            slots.set(j, entity && (misplaced || value == null) ? { entity } : key);
+        }
+        return slots;
+    }
+
     // The two controls must account for the whole series. A translated
     // label carries no information about which hole it belongs in.
     function waypointPlan(ctx, base, seq) {
@@ -410,7 +438,8 @@
         if (!ctx.seriesLog || !ctx._seriesIdx) return plan;
         for (const [file, prefix] of ctx.orePanels || []) planOreControls(ctx, file, prefix, plan);
         for (const [base, seq] of ctx.seriesLog) {
-            const anchored = waypointPlan(ctx,base,seq) || enchantmentPlan(ctx,base,seq) || requestFormPlan(ctx,base,seq);
+            const anchored = btaChoicePlan(ctx,base,seq) ||
+                waypointPlan(ctx,base,seq) || enchantmentPlan(ctx,base,seq) || requestFormPlan(ctx,base,seq);
             if (anchored) { plan.set(base,anchored); continue; }
             if (plan.has(base)) continue;
             const styles = new Set(seq.map(row => row.numbered).filter(Boolean));
@@ -888,9 +917,15 @@
                 const st = this._seriesState.get(base), j = st.ord++;
                 if (this.seriesLog) { if (!this.seriesLog.has(base)) this.seriesLog.set(base, []); this.seriesLog.get(base).push({ j, text, file, numbered, exact: hit || null }); }
                 const planned = this.alignPlan && this.alignPlan.get(base);
+                // A stale fallback in a shared entity slot is not an exact script match.
+                if (hit && planned?.get(pos.get(hit))?.entity) hit = null;
                 if (!hit && planned) {
                     // 预演后整体对齐得到的认领方案（见 alignSeries）
                     const k = planned.get(j);
+                    if (k?.entity) {
+                        if (scope) this.dedupe.set(scope + '\u0000' + text, k.entity);
+                        return k.entity;
+                    }
                     if (k && free(k)) {
                         this.claimed.add(k);
                         this.reusedPrev++;
