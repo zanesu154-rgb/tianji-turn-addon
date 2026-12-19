@@ -9491,6 +9491,53 @@ function __lfmcBtaCombatLine(text) {
         return hud.replace(anchor, () => append) + helper;
     }
 
+    // #412: a bilingual export can use the NPC's name in both languages.
+    // A mission title edited independently must survive that shared entry.
+    NS.btaProtectTitles = (ast, history, languages) => {
+        const entity = 'entity.bta:bodyguard.name';
+        const en = languages.get('en_US')?.map;
+        const rows = [];
+        for (const [lang, index, label] of [['en',679,'Bodyguard'], ['es',1599,'Guardaespaldas']]) {
+            const key = 'script.i18n.str_' + index, alias = 'script.i18n.mis_protect_' + lang;
+            const nodes = btaSingleSlotNodes(ast, { field: 'mis.protect.t', pairedField: 'role.bodyguard',
+                keys: [[lang, key, label]] });
+            if (nodes.length !== 2 || [key, alias].some(k => en?.has(k) && en.get(k) !== label)) continue;
+            if (!history.has(alias) && !history.has(key) &&
+                ![index - 1, index + 1].every(i => history.has('script.i18n.str_' + i))) continue;
+            // Old split-line imports may put the other source in this slot.
+            const previous = history.get(alias) || history.get(key);
+            const title = previous && !['Bodyguard', 'Guardaespaldas'].includes(previous) ? previous : null;
+            const name = languages.get('zh_CN')?.map.get(entity)?.trim();
+            const shared = name && !['Bodyguard', 'Guardaespaldas'].includes(name) &&
+                languages.get(lang === 'en' ? 'en_US' : 'es_ES')?.map.get(entity) === label &&
+                [...languages].every(([locale, { map }]) => !locale.startsWith(lang + '_') ||
+                    !map.has(entity) || map.get(entity) === label);
+            if (title || shared) rows.push({ key, label, alias, title, entity, shared, retained: history.has(alias) });
+        }
+        return rows;
+    };
+
+    NS.patchBtaProtectTitle = (missions, rows, resolve) => {
+        if (!rows?.length || missions.includes('__lfmcBtaMissionTitle') ||
+            !missions.includes('export async function missionsMenu(p, cat)')) return;
+        const match = /\b(\w+)\.T\((t\(p, "mis\." \+ id \+ "\.t"\))\)/g;
+        const sites = [...missions.matchAll(match)];
+        if (sites.length !== 1) return;
+        const [, rt, title] = sites[0];
+        const titles = rows.map(row => [row.label, resolve(row)]).filter(([, key]) => key);
+        if (!titles.length) return;
+        const routes = titles.map(([label, key]) =>
+            `        if (text === ${JSON.stringify(label)}) return { translate: ${JSON.stringify(key)} };`).join('\n');
+        return missions.replace(match, () => `__lfmcBtaMissionTitle(id, ${title})`) + `
+function __lfmcBtaMissionTitle(id, text) {
+    if (id === "protect") {
+${routes}
+    }
+    return ${rt}.T(text);
+}
+`;
+    };
+
     function patchBtaLockedLabel(missions, dictionary, alloc) {
         if (typeof missions !== 'string' || typeof dictionary !== 'string' ||
             !dictionary.includes('"mis.locked": "locked"') || !dictionary.includes('"mis.locked": "bloqueada"')) return null;

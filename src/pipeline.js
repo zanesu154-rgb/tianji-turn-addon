@@ -1045,7 +1045,7 @@
             }
             return !/%|\{\d+\}|[\r\n]|\\n|~LINEBREAK~/.test(rest);
         };
-        const salarySites = new Map(), overflowSites = new Map();
+        const salarySites = new Map(), overflowSites = new Map(), protectTitles = new Map();
         const noticeScript = (file, site) => pending.get(file) ?? (site.salaryPaid ? salarySites.get(file)?.code :
             site.cashOverflow ? overflowSites.get(file)?.code : undefined);
         // Pin verified display fields when a partial history cannot establish their order.
@@ -1103,6 +1103,14 @@
                 }
             }
             if (!bta) continue;
+            const missions = folder + 'bta/missions.js';
+            if (scriptInfos.get(dictionary)?.ast && scriptInfos.has(missions) && !String(opt.scriptLangFields || '').trim()) {
+                const rows = NS.btaProtectTitles(scriptInfos.get(dictionary).ast, historical, languages)
+                    .filter(({ key, alias, entity }) => !authorKeys.has(key) && !authorKeys.has(alias) &&
+                        ![...packLangs].some(([root, tables]) => root !== rp.root &&
+                            [...tables.values()].some(({ map }) => map.has(key) || map.has(alias) || map.has(entity))));
+                if (rows.length) protectTitles.set(missions, rows);
+            }
             // #408: only consider the original choice arrays of the paired
             // 2.7.0 pack. A separate edited script label takes precedence over
             // the default entity name when the source table proves its owner.
@@ -2032,7 +2040,27 @@
             const { dictionary, missions } = files;
             const withLockedLabel = NS.patchBtaLockedLabel(pending.get(missions), pending.get(dictionary), (locale, name) =>
                 ctx.alloc(`script.i18n.mis_locked_${locale}`, name, { file: dictionary, kind: 'str' }));
-            if (withLockedLabel) pending.set(missions, withLockedLabel);
+            if (withLockedLabel) {
+                // #412: resolve after allocation. Adding a word to the numbered
+                // series here would displace unrelated captions in split mode.
+                const titles = NS.patchBtaProtectTitle(withLockedLabel, protectTitles.get(missions), row => {
+                    const { label, key, alias, title, entity, retained } = row;
+                    const owner = ctx.dedupe.get('script\u0000' + label);
+                    if (!owner || !pending.get(dictionary).includes(JSON.stringify([label, owner]))) return;
+                    // A previous import may have filled the empty slot with
+                    // an unrelated source that is still registered there.
+                    const occupied = title && !retained && ctx.dedupe.get('script\u0000' + title) === key;
+                    if (!title || occupied) return row.shared && owner !== entity ? entity : null;
+                    if (!retained && owner === key) return;
+                    if (ctx.entries.has(alias) || ctx.referenced.has(alias) || ctx.keyFiles.has(alias)) return;
+                    ctx.used.add(alias);
+                    ctx.entries.set(alias, { value: label, file: dictionary, kind: 'str' });
+                    ctx.keyFiles.set(alias, new Set([dictionary]));
+                    ctx.addTranslation(alias, 'zh_CN', title);
+                    return alias;
+                });
+                pending.set(missions, titles || withLockedLabel);
+            }
         }
 
         // ---------------- 5. 缺失的默认名称 ----------------
