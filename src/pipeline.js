@@ -2966,7 +2966,7 @@
             });
             const itemIds = new Set(info.defs.items.map(item => item.id));
             const generated = new Set(), prepared = new Map();
-            const nameAlias = (key, label, item) => {
+            const nameAlias = (key, labels, item) => {
                 if (!key) return null;
                 if (prepared.has(key)) return prepared.get(key);
                 const alias = key + shopAliasSuffix;
@@ -2974,7 +2974,7 @@
                 generated.add(alias);
                 const source = new Set(item
                     ? locales.filter(({ lang }) => /^(en|es)_/.test(lang)).map(({ input }) => input?.get(key)?.trim()).filter(Boolean)
-                    : [label]);
+                    : labels);
                 const values = locales.map(({ lang, input, notes, final }) => {
                     const incoming = input?.get(key)?.trim(), value = final.get(key);
                     const auto = incoming && usableShopName(value) &&
@@ -3029,14 +3029,33 @@
                         remember(zh.input.get('item.' + name.id));
                     }
                 }
+                // #402: some item names are already used by other dictionary
+                // fields. Only trust the paired item's explicit display key.
+                const declaredName = (id, pair) => {
+                    if (!zh || bp.manifest?.header?.version?.join?.('.') !== '2.7.0' ||
+                        pair.length !== 2 || pair.some(n => n.key || n.snack)) return null;
+                    const defs = info.defs.items.filter(item => item.id === id);
+                    if (defs.length !== 1 || packOf(defs[0].file) !== bp) return null;
+                    const display = defs[0].data['minecraft:item']?.components?.['minecraft:display_name'];
+                    const field = typeof display === 'string' ? display : display?.value;
+                    if (field !== 'item.' + id.replace(':', '.') + '.name') return null;
+                    const labels = pair.map(n => n.label);
+                    const en = locales.find(l => l.lang === 'en_US')?.input;
+                    const es = locales.filter(l => /^es_/.test(l.lang) && l.input?.has(field));
+                    if (en?.get(field) !== labels[0] || !es.length ||
+                        es.some(l => l.input.get(field) !== labels[1])) return null;
+                    // Both originals must pass through the author's chosen language unchanged.
+                    return nameAlias(field, labels, false);
+                };
                 const rows = ids.map(id => {
-                    const variants = new Map();
-                    for (const { label, key } of names.filter(n => n.id === id)) {
-                        if (key || !variants.has(label)) variants.set(label, nameAlias(key, label, false));
+                    const variants = new Map(), pair = names.filter(n => n.id === id);
+                    for (const { label, key } of pair) {
+                        if (key || !variants.has(label)) variants.set(label, nameAlias(key, [label], false));
                     }
                     const native = id.startsWith('minecraft:') && NS.VANILLA?.ids?.[id];
                     const key = itemIds.has(id) && [`item.${id}.name`, `item.${id}`].find(k => locales.some(l => l.final.has(k)));
-                    const itemKey = native || nameAlias(key || blockNames.get(id), null, true);
+                    const defaultKey = key || blockNames.get(id);
+                    const itemKey = native || (defaultKey ? nameAlias(defaultKey, null, true) : declaredName(id, pair));
                     const snack = snackMenu && names.find(name => name.id === id && name.snack);
                     if (snack && key === 'item.' + id && itemKey &&
                         info.defs.items.some(item => item.id === id && packOf(item.file) === bp) &&
