@@ -3042,6 +3042,32 @@ function ${tag}Bar(lines, entries, sep) {
         return names;
     }
 
+    // #397: a gap in translation-only NAMES exports can let a drink claim
+    // a weapon slot (or the reverse). Bind the original ID and both spellings
+    // before alignment. Do not infer ownership from a translated caption.
+    NS.btaProductHistory = (ast, file, shops, history, en) => {
+        if (!ast || !shops) return [];
+        const products = [
+            ['sando:cocktail', [2112, 'Cocktail'], [2113, 'Cóctel']],
+            ['sando:energy_drink', [2114, 'Energy drink'], [2115, 'Bebida energética']],
+            ['sando:combat_knife', [2116, 'Combat knife'], [2117, 'Cuchillo de combate']],
+            ['sando:rifle_m4a1', [2118, 'M4A1 rifle'], [2119, 'Rifle M4A1']],
+        ];
+        const rows = products.flatMap(([, ...pair]) => pair.map(([i, label]) => ['script.i18n.str_' + i, label]));
+        if (!rows.some(([key]) => !history.has(key) && !en?.has(key)) ||
+            !rows.some(([key]) => history.has(key)) ||
+            rows.some(([key, label]) => en?.has(key) && en.get(key) !== label)) return [];
+        const site = btaShopButtonSites(shops, file.replace(/i18n\.js$/, 'shops.js'));
+        if (!site) return [];
+        const names = [...btaShopNameNodes(ast, file).values()];
+        for (const [id, ...pair] of products) {
+            const own = names.filter(n => n.id === id && !n.snack);
+            if (!site.ids.includes(id) || own.length !== 2 || pair.some(([, label], i) =>
+                own[i].label !== label || names.filter(n => n.label === label).length !== 1)) return [];
+        }
+        return rows;
+    };
+
     // #394: the bilingual export used same-ID item/block keys for these
     // literals. Replay only that decision, not a match by translated text.
     NS.btaCatalogAliases = (ast, file, shops, languages, history, marker) => {
@@ -3090,21 +3116,37 @@ function ${tag}Bar(lines, entries, sep) {
         while (form?.type === 'CallExpression' && form.callee.type === 'MemberExpression') form = form.callee.object;
         if (items?.type !== 'MemberExpression' || propName(items) !== 'items' ||
             form?.type !== 'NewExpression' || form.callee.name !== 'ActionFormData') return null;
+        const buy = btaShopListButton(menu, 'items', '  -  ');
+        if (!buy) return null;
+        const ids = new Set();
+        for (const p of catalog.init.properties) {
+            const items = p.value?.properties?.find(x => propKey(x) === 'items')?.value;
+            for (const row of items?.elements || []) {
+                const id = row?.elements?.[0];
+                if (isStr(id)) ids.add(id.value);
+            }
+        }
+        return { ...buy, ids: [...ids] };
+    }
+
+    function btaShopListButton(menu, list, separator) {
         const sites = [];
         for (const loop of menu.body.body) {
-            if (loop.type !== 'ForOfStatement' || loop.right.name !== 'items' || loop.body.type !== 'BlockStatement') continue;
+            if (loop.type !== 'ForOfStatement' || loop.right.name !== list || loop.body.type !== 'BlockStatement') continue;
             const [item] = loop.left.declarations || [];
             const id = item?.id.elements?.[0]?.name;
             if (!id) continue;
             const label = loop.body.body.flatMap(n => n.declarations || []).find(d => {
                 const v = d.init;
                 return d.id.name === 'txt' && v?.type === 'TemplateLiteral' &&
-                    v.quasis.length === 3 && v.quasis.map(q => q.value.cooked).join('|') === '|  -  |';
+                    v.quasis.length === 3 && v.quasis.map(q => q.value.cooked).join('|') === '|' + separator + '|';
             })?.init;
             const [name, price] = label?.expressions || [];
             if (name?.type !== 'CallExpression' || name.callee.name !== 'itemName' ||
                 name.arguments.length !== 2 || name.arguments[1].name !== id ||
                 price.type !== 'CallExpression' || price.callee.name !== 'fmt') continue;
+            if (list === 'sellable' && (name.arguments[0]?.name !== 'p' || item.id.elements[1] ||
+                item.id.elements[2]?.name !== 'back' || price.arguments.length !== 1 || price.arguments[0].name !== 'back')) continue;
             const uses = [];
             let references = 0;
             walk(loop.body, n => {
@@ -3116,16 +3158,25 @@ function ${tag}Bar(lines, entries, sep) {
             });
             if (uses.length === 2 && references === 3) sites.push({ label, id, name, price, uses });
         }
-        if (sites.length !== 1) return null;
-        const ids = new Set();
-        for (const p of catalog.init.properties) {
-            const items = p.value?.properties?.find(x => propKey(x) === 'items')?.value;
-            for (const row of items?.elements || []) {
-                const id = row?.elements?.[0];
-                if (isStr(id)) ids.add(id.value);
-            }
-        }
-        return { ...sites[0], ids: [...ids] };
+        return sites.length === 1 ? sites[0] : null;
+    }
+
+    // #397: apply the existing item route only to the filtered resale menu.
+    // Keep the two icon paths and the payout expression owned by this loop.
+    function btaSellButtonSite(ast) {
+        const fn = ast.body.find(n => n.type === 'FunctionDeclaration' && n.async && n.id?.name === 'sellMenu');
+        if (!fn || fn.params.map(n => n.name).join(',') !== 'p,kind,s') return null;
+        const bindings = fn.body.body.flatMap(n => n.declarations || []);
+        const source = bindings.find(d => d.id.name === 'sellable')?.init;
+        const filter = source?.type === 'CallExpression' && source.callee;
+        const predicate = source?.arguments?.[0];
+        if (predicate?.type !== 'ArrowFunctionExpression' || predicate.params.length !== 1 ||
+            predicate.params[0].elements?.[0]?.name !== 'id' || predicate.params[0].elements?.[2]?.name !== 'back') return null;
+        let form = bindings.find(d => d.id.name === 'f')?.init;
+        while (form?.type === 'CallExpression' && form.callee.type === 'MemberExpression') form = form.callee.object;
+        if (propName(filter) !== 'filter' || propName(filter.object) !== 'items' || filter.object.object.name !== 's' ||
+            form?.type !== 'NewExpression' || form.callee.name !== 'ActionFormData') return null;
+        return btaShopListButton(fn, 'sellable', '  +');
     }
 
     function buildRuntime(rtName, globalKey) {
@@ -8254,6 +8305,12 @@ ${feedbackAdapter}        read(text,rules) {
             overrides.set(shop.label, () =>
                 `${RT}_shopButton(${shop.id}, ${renderOrig(shop.name)}, \`  -  \${${renderOrig(shop.price)}}\`)`);
             for (const arg of shop.uses) overrides.delete(arg);
+            const sell = opts.btaSellButtons && btaSellButtonSite(ast);
+            if (sell && sell.uses.every(arg => overrides.has(arg))) {
+                overrides.set(sell.label, () =>
+                    `${RT}_shopButton(${sell.id}, ${renderOrig(sell.name)}, \`  +\${${renderOrig(sell.price)}}\`)`);
+                for (const arg of sell.uses) overrides.set(arg, () => `typeof txt === "string" ? ${RT}.M(txt) : txt`);
+            }
         }
         const soldierForms = injectRuntime && sandoSoldierFormSites(ast, file);
         if (soldierForms) {

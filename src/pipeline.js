@@ -1089,6 +1089,9 @@
             if (scriptInfos.has(shops) && scriptInfos.has(bankDictionary) &&
                 !String(opt.scriptLangFields || '').trim()) {
                 const ast = scriptInfos.get(bankDictionary).ast;
+                const products = NS.btaProductHistory(ast, bankDictionary, scriptInfos.get(shops).ast,
+                    historical, languages.get('en_US')?.map);
+                if (products.length) reserve(bankDictionary, products);
                 for (const [node, key] of NS.btaCatalogAliases(ast, bankDictionary,
                     scriptInfos.get(shops).ast, languages, historical, MARK)) {
                     if ([...packLangs].some(([root, tables]) => root !== rp.root &&
@@ -1673,6 +1676,7 @@
                     masteryGuide: rel === 'scripts/core/masteryProfiles.js'
                         ? scriptInfos.get(p.replace(/masteryProfiles\.js$/, 'masteryGuide.js'))?.ast : null,
                     btaDailySite: dailySites.get(p), btaDailyDictionary: dailyDictionaries.has(p),
+                    btaSellButtons: rel === 'scripts/bta/shops.js' && pk.manifest?.header?.version?.join?.('.') === '2.7.0',
                     btaSingleSlotSites: pk.manifest?.header?.version?.join?.('.') === '2.7.0'
                         ? NS.btaSingleSlotSites.filter(site => {
                             const folder = 'scripts/' + (site.directory || 'bta') + '/';
