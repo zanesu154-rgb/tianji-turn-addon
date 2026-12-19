@@ -10781,26 +10781,63 @@ ${btaReadLocale}
     : ${runtime}.M(lines.map(([part]) => part.text).join("\\n") || t(p, "hist.empty")))`);
     }
 
-    const btaTaxiNotice = 'if ((pget(p, "set", {}).tips ?? true) !== false) { const tg = ZONE_TAG[z.place ?? z.type]; notify(p, "§e" + z.name + (tg ? " §7· §f" + tg[getLang(p) === "es" ? 0 : 1] : ""), 3, 3); }';
+    const btaZoneNotice = 'if ((pget(p, "set", {}).tips ?? true) !== false) { const tg = ZONE_TAG[z.place ?? z.type]; notify(p, "§e" + z.name + (tg ? " §7· §f" + tg[getLang(p) === "es" ? 0 : 1] : ""), 3, 3); }';
 
-    function btaTaxiEntryLabels(script, hud, ast) {
-        if (!script?.includes(btaTaxiNotice) || script.indexOf(btaTaxiNotice) !== script.lastIndexOf(btaTaxiNotice)) return [];
+    function hasBtaZoneNotice(script) {
+        return script?.includes(btaZoneNotice) && script.indexOf(btaZoneNotice) === script.lastIndexOf(btaZoneNotice);
+    }
+
+    // The two keys in each pair are the historical ES and EN identities for this
+    // property of ZONE_TAG. In particular, "safe" is also read from zone.safe.
+    function btaZoneFields(ast, dictionary) {
+        const zone = ast?.body.filter(node => node.type === 'VariableDeclaration').flatMap(node => node.declarations)
+            .find(node => node.id.name === 'ZONE_TAG')?.init;
+        if (zone?.type !== 'ObjectExpression' || zone.properties.some(prop => !propKey(prop))) return [];
+        const fields = [
+            ['casino', 5, 6, 'Apuesta fuerte y gana en grande', 'Bet big, win big'],
+            ['club', 7, 8, 'Baila y diviértete', 'Dance and have fun'],
+            ['stadium', 9, 10, 'Fútbol en vivo', 'Live football'],
+            ['hospital', 11, 12, 'Aquí te curan', 'They heal you here'],
+            ['police', 13, 14, 'Ley y orden', 'Law and order'],
+            ['shop', 15, 16, 'Entra y compra', 'Come in and shop'],
+            ['restaurant', 17, 18, 'Come algo rico', 'Grab something tasty'],
+            ['bank', 19, 20, 'Guarda tu dinero', 'Keep your money safe'],
+            ['home', 21, 22, 'Tu casa, tu refugio', 'Your home, your hideout'],
+            ['garage', 23, 24, 'Arregla tu carro', 'Fix your car'],
+            ['park', 25, 26, 'Relájate un rato', 'Take it easy'],
+            ['taxi', 27, 28, 'Viaja rápido', 'Travel fast'],
+            ['gang', 29, 30, 'Territorio de pandilla: cuidado', 'Gang turf: careful'],
+            ['military', 31, 32, 'Zona militar: no entres', 'Military zone: keep out'],
+            ['safe', 1666, 751, 'Zona segura', 'Safe zone'],
+            ['airport', 33, 34, 'Vuela lejos', 'Fly away'],
+            ['destination', 35, 36, 'Un lugar de la ciudad', 'A place in the city'],
+            ['city', 37, 38, 'El centro de todo', 'The heart of the city'],
+        ];
+        return fields.flatMap(([kind, esId, enId, es, en]) => {
+            const matches = zone.properties.filter(prop => propKey(prop) === kind);
+            const pair = matches.length === 1 && matches[0].value;
+            if (pair?.type !== 'ArrayExpression' || pair.elements.length !== 2) return [];
+            const prefix = kind === 'safe' ? 'script.i18n.str_' : 'script.index.str_';
+            return [['es', prefix + esId, es], ['en', prefix + enId, en]].flatMap(([lang, key, source], i) => {
+                if (pair.elements[i]?.value !== source) return [];
+                if (kind === 'safe' && (!dictionary ||
+                    !btaSingleSlotNodes(dictionary, { field: 'zone.safe', keys: [[lang, key, source]] }).length)) return [];
+                return [{ kind, lang, key, source }];
+            });
+        });
+    }
+
+    function btaZoneEntryLabels(script, hud, ast, dictionary) {
+        if (!hasBtaZoneNotice(script)) return [];
         // The existing HUD notification slot applies priority and expiration to both text and payload.
         const captured = hud?.match(/const (\w+_wantedLine) = Symbol\.for\("lfmc\.bta\.wanted\.up"\);/)?.[1];
         const payload = hud?.match(/export function notify\(p, text, seconds = 3, prio = 5, (\w+_wantedPayload)\)/)?.[1];
         if (!captured || !payload || !hud.includes(`[${captured}]: ${payload}`) ||
             !hud.includes(`.push([lines.length, n[${captured}]]);`)) return [];
-        const zoneTag = ast?.body.filter(node => node.type === 'VariableDeclaration').flatMap(node => node.declarations)
-            .find(node => node.id.name === 'ZONE_TAG')?.init;
-        const taxi = zoneTag?.type === 'ObjectExpression' && zoneTag.properties.find(prop => propKey(prop) === 'taxi')?.value;
-        const labels = [['es', 'script.index.str_27', 'Viaja rápido'], ['en', 'script.index.str_28', 'Travel fast']];
-        return taxi?.type === 'ArrayExpression' && taxi.elements.length === labels.length
-            ? labels.filter(([, key, source], index) =>
-                taxi.elements[index]?.value === source && script.includes(JSON.stringify([source, key])))
-            : [];
+        return btaZoneFields(ast, dictionary).filter(({ key, source }) => script.includes(JSON.stringify([source, key])));
     }
 
-    function patchBtaTaxiEntry(script, routes) {
+    function patchBtaZoneEntry(script, routes) {
         const runtime = script.match(/\/\/ ---- i18n runtime \(auto-generated\) ----\nconst (\w+) = /)?.[1];
         if (!runtime) return script;
         const notice = `if ((pget(p, "set", {}).tips ?? true) !== false) {
@@ -10808,7 +10845,8 @@ ${btaReadLocale}
           const tg = ZONE_TAG[kind];
           const lang = tg ? getLang(p) : "";
           const text = "§e" + z.name + (tg ? " §7· §f" + tg[lang === "es" ? 0 : 1] : "");
-          const route = kind === "taxi" && (${JSON.stringify(routes)})[lang];
+          const table = ${JSON.stringify(routes)};
+          const route = (lang === "es" || lang === "en") && Object.prototype.hasOwnProperty.call(table, kind) && table[kind][lang];
           let payload;
           if (route && typeof z.name === "string") {
 ${btaReadLocale.replace(/^/gm, '    ')}
@@ -10819,7 +10857,7 @@ ${btaReadLocale.replace(/^/gm, '    ')}
           }
           notify(p, text, 3, 3, payload);
         }`;
-        return script.replace(btaTaxiNotice, () => notice);
+        return script.replace(btaZoneNotice, () => notice);
     }
 
     NS.btaSingleSlotSites = btaSingleSlotSites;
@@ -10924,8 +10962,13 @@ ${btaReadLocale.replace(/^/gm, '    ')}
     NS.patchBtaBankAmount = patchBtaBankAmount;
     NS.btaBankHistoryLabels = btaBankHistoryLabels;
     NS.patchBtaBankHistory = patchBtaBankHistory;
-    NS.btaTaxiEntryLabels = btaTaxiEntryLabels;
-    NS.patchBtaTaxiEntry = patchBtaTaxiEntry;
+    NS.btaZoneNotice = hasBtaZoneNotice;
+    NS.btaZoneFields = btaZoneFields;
+    NS.btaZoneEntryLabels = btaZoneEntryLabels;
+    NS.patchBtaZoneEntry = patchBtaZoneEntry;
+    NS.btaTaxiEntryLabels = (...args) => btaZoneEntryLabels(...args)
+        .filter(row => row.kind === 'taxi').map(({ lang, key, source }) => [lang, key, source]);
+    NS.patchBtaTaxiEntry = (script, routes) => patchBtaZoneEntry(script, { taxi: routes });
     NS.btaMapWelcomeSources = btaMapWelcomeSources;
     NS.patchBtaMapWelcome = patchBtaMapWelcome;
     NS.patchBtaLockedLabel = patchBtaLockedLabel;

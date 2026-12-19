@@ -4,10 +4,11 @@ Grouped by date; each day shows the last version of that day (the current versio
 
 [简体中文](CHANGELOG.md)
 
-## 2026.12.19-221 (2026-12-19)
+## 2026.12.19-222 (2026-12-19)
 
 ### Fixed
 
+- Show translated BTA6 zone descriptions beside custom place names. Fall back separately for missing English and Spanish rows, preserving notification priority and duration (#387).
 - Localize the BTA6 roulette, wheel, horse racing and bingo countdowns while keeping live seconds, source dictionaries and prior translations intact (#384).
 - Keep both BTA6 Casino War button translations and the extra stake when importing Chinese-only translation history (#205).
 - Localize the connection and timeout hint at six Song Player request failure sites, preserving commands, user input and existing keys (#382).

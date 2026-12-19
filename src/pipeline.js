@@ -1085,6 +1085,25 @@
             }
             if (!bta) continue;
             const bank = folder + 'bta/bank.js', bankDictionary = folder + 'bta/i18n.js';
+            // #387: a missing translation-only row must not let another description
+            // take its place. Older tables have two phone rows where this version
+            // records WASTED and the first description, so require the current marker.
+            const index = folder + 'bta/index.js';
+            const zoneAst = scriptInfos.get(index)?.ast;
+            if (zoneAst && scriptInfos.has(folder + 'bta/hud.js') &&
+                historical.get('script.index.str_4')?.startsWith('§4§l') &&
+                NS.btaZoneNotice(await fs.readText(index))) {
+                const fields = NS.btaZoneFields(zoneAst, scriptInfos.get(bankDictionary)?.ast);
+                const en = languages.get('en_US')?.map;
+                for (const file of [index, bankDictionary]) {
+                    const rows = fields.filter(({ kind }) => (kind === 'safe') === (file === bankDictionary));
+                    if (rows.some(({ key }) => !historical.has(key) && !en?.has(key)) &&
+                        rows.some(({ key }) => historical.has(key)) &&
+                        rows.every(({ key, source }) => !en?.has(key) || en.get(key) === source)) {
+                        reserve(file, rows.map(({ key, source }) => [key, source]));
+                    }
+                }
+            }
             if (!opt.splitNewlines && !String(opt.scriptLangFields || '').trim() && scriptInfos.get(bankDictionary)?.ast) {
                 const en = languages.get('en_US'), start = en?.raw.indexOf(MARK) ?? -1;
                 if (start >= 0) {
@@ -2493,7 +2512,7 @@
                 notes.some(({ map, notes }) => map.has(key) && notes.get(key)?.tail !== welcomeAuto))) continue;
             welcomeByRp.set(resource.root, { file, patched, groups, aliases });
         }
-        const singleSlotSitesByRp = new Map(), bankHistoryByRp = new Map(), taxiEntryByRp = new Map();
+        const singleSlotSitesByRp = new Map(), bankHistoryByRp = new Map(), zoneEntryByRp = new Map();
         const paytableByRp = new Map();
 
         const ballAlias = (kind, key, language) => `${key}.lfmc_${kind}_${language}`;
@@ -2506,11 +2525,22 @@
             const input = packLangs.get(resource.root);
             if (!input) continue;
             const index = folder + 'index.js';
-            const taxi = NS.btaTaxiEntryLabels(pending.get(index), pending.get(folder + 'hud.js'), scriptInfos.get(index)?.ast)
-                .filter(([, key]) => ctx.keyFiles.get(key)?.size === 1 && ctx.keyFiles.get(key).has(index));
-            if (taxi.length) {
-                if (!taxiEntryByRp.has(resource.root)) taxiEntryByRp.set(resource.root, []);
-                taxiEntryByRp.get(resource.root).push({ index, taxi });
+            const zones = NS.btaZoneEntryLabels(pending.get(index), pending.get(folder + 'hud.js'),
+                scriptInfos.get(index)?.ast, scriptInfos.get(dictionary)?.ast).filter(({ kind, lang, key, source }) => {
+                const owners = ctx.keyFiles.get(key);
+                if (authorKeys.has(key) || !owners?.has(index) || [...packLangs].some(([root, tables]) =>
+                    root !== resource.root && [...tables.values()].some(({ map }) => map.has(key)))) return false;
+                // The regular tour shares the casino captions and English bank caption.
+                // The map tour also shares the casino captions. Reject any other consumer.
+                const shared = kind === 'casino' ? [folder + 'intro.js', folder + 'mapintro.js'] :
+                    kind === 'bank' && lang === 'en' ? [folder + 'intro.js'] : kind === 'safe' ? [dictionary] : [];
+                if (kind === 'safe' && !owners.has(dictionary)) return false;
+                return [...owners].every(file => file === index ||
+                    shared.includes(file) && pending.get(file)?.includes(JSON.stringify([source, key])));
+            });
+            if (zones.length) {
+                if (!zoneEntryByRp.has(resource.root)) zoneEntryByRp.set(resource.root, []);
+                zoneEntryByRp.get(resource.root).push({ index, zones });
             }
             const bank = folder + 'bank.js';
             const history = NS.btaBankHistoryLabels(pending.get(bank), pending.get(dictionary), scriptInfos.get(dictionary)?.ast)
@@ -3310,29 +3340,38 @@
                 pending.set(casinoCore, patchedCore);
             }
         };
-        const writeTaxiEntry = (pk, languages) => {
-            const sites = taxiEntryByRp.get(pk.root);
+        const writeZoneEntry = (pk, languages) => {
+            const sites = zoneEntryByRp.get(pk.root);
             if (!sites) return;
             const input = packLangs.get(pk.root);
             const tables = languages.map(locale => {
                 const entry = input.get(locale);
                 const path = entry?.path ?? (pk.root ? pk.root + '/' : '') + `texts/${locale}.lang`;
-                return [locale, parseLang(pending.get(path) ?? entry?.raw ?? '')];
+                const seen = new Set(), duplicates = new Set();
+                for (const match of (entry?.raw || '').matchAll(/^\s*(script\.(?:index|i18n)\.str_\d+)\s*=/gm)) {
+                    if (seen.has(match[1])) duplicates.add(match[1]);
+                    seen.add(match[1]);
+                }
+                return [locale, parseLang(pending.get(path) ?? entry?.raw ?? ''), duplicates];
             });
-            for (const { index, taxi } of sites) {
+            for (const { index, zones } of sites) {
                 const routes = {};
-                for (const [lang, key, source] of taxi) {
-                    const localized = ([locale, table]) => {
-                        const value = input.get(locale)?.map.get(key);
+                for (const { kind, lang, key, source } of zones) {
+                    const localized = ([locale, table, duplicates]) => {
+                        if (duplicates.has(key)) return false;
+                        const map = input.get(locale)?.map;
+                        // Older FULL tables have a coloured death message in the casino slot.
+                        if (kind !== 'safe' && map?.get('script.index.str_6')?.startsWith('§4§l')) return false;
+                        const value = map?.get(key);
                         return value?.trim() && value !== source && !/[\r\n]|\\n|~LINEBREAK~/.test(value) && value === table.get(key);
                     };
                     const locales = tables.filter(localized).map(([locale]) => locale.toLowerCase());
                     if (!locales.length) continue;
                     const legacy = languages.includes('en_US') &&
                         tables.every(entry => localized(entry) || entry[1].get(key) === source);
-                    routes[lang] = { key, locales, legacy };
+                    (routes[kind] ??= {})[lang] = { key, locales, legacy };
                 }
-                if (Object.keys(routes).length) pending.set(index, NS.patchBtaTaxiEntry(pending.get(index), routes));
+                if (Object.keys(routes).length) pending.set(index, NS.patchBtaZoneEntry(pending.get(index), routes));
             }
         };
         const existingUntranslated = new Map();   // 键 → { value, file, langs }
@@ -3593,7 +3632,7 @@
                 writeWelcomeFrames(pk, written);
                 writeSingleSlotSites(pk, written);
                 writeBankHistory(pk, written);
-                writeTaxiEntry(pk, written);
+                writeZoneEntry(pk, written);
                 writePaytable(pk, written);
                 if (opt.fillMissing) await fillSubpackTexts(fs, pending, pk, packOf, sourceLang, opt.targetLangs, ctx);
             }

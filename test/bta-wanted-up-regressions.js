@@ -180,7 +180,7 @@ async function checkBtaWantedUp() {
     assert.equal(render(initial.calls[0], NS.parseLang(fresh.get(zh))), '§cSE BUSCA ★★ §7(robo a mano armada)');
 }
 
-module.exports = { checkBtaWantedUp };
+module.exports = { checkBtaWantedUp, dictionary, wanted, hud };
 if (require.main === module) checkBtaWantedUp().then(() => console.log('BTA wanted up: PASS')).catch(error => {
     console.error(error);
     process.exitCode = 1;
