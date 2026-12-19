@@ -66,6 +66,15 @@ export function t(p,k){return (getLang(p)==="es"?ES:EN)[k];}`;
         assert.ok((await show(out,lang))[0].includes(alias(lang)));
     }
     check('#412 separate edits survive both split and unsplit Chinese-only imports',third.values.get(identity)==='实体名');
+    // Split -> Chinese-only -> bilingual can put the other language in
+    // the former numbered slot while keeping a proven display key.
+    const displaced = input(false).replace('str_679=Bodyguard','str_679=Guardaespaldas') +
+        alias('en')+'=Bodyguard\n'+alias('es')+'=Guardaespaldas\n';
+    const rejoined = await run({zh:manual,en:displaced});
+    assert.ok((await show(rejoined,'en'))[0].includes(alias('en')));
+    assert.equal(rejoined.values.get(alias('en')),'任务甲 75%% $1');
+    check('#412 a dedicated mission title survives bilingual reuse of its previous number',
+        rejoined.values.get(alias('es'))==='任务乙');
     const old=input(true,[679,1599]);
     const recovered=await run({zh:old,en:plain});
     for (const lang of ['en','es']) assert.ok((await show(recovered,lang))[0].includes(identity));

@@ -9501,18 +9501,22 @@ function __lfmcBtaCombatLine(text) {
             const key = 'script.i18n.str_' + index, alias = 'script.i18n.mis_protect_' + lang;
             const nodes = btaSingleSlotNodes(ast, { field: 'mis.protect.t', pairedField: 'role.bodyguard',
                 keys: [[lang, key, label]] });
-            if (nodes.length !== 2 || [key, alias].some(k => en?.has(k) && en.get(k) !== label)) continue;
+            // Once exported, the dedicated key is independent of the old
+            // number. A split import can reuse that number for another field.
+            const retained = history.has(alias);
+            if (nodes.length !== 2 || en?.has(alias) && en.get(alias) !== label ||
+                !retained && en?.has(key) && en.get(key) !== label) continue;
             if (!history.has(alias) && !history.has(key) &&
                 ![index - 1, index + 1].every(i => history.has('script.i18n.str_' + i))) continue;
             // Old split-line imports may put the other source in this slot.
-            const previous = history.get(alias) || history.get(key);
+            const previous = history.get(retained ? alias : key);
             const title = previous && !['Bodyguard', 'Guardaespaldas'].includes(previous) ? previous : null;
             const name = languages.get('zh_CN')?.map.get(entity)?.trim();
             const shared = name && !['Bodyguard', 'Guardaespaldas'].includes(name) &&
                 languages.get(lang === 'en' ? 'en_US' : 'es_ES')?.map.get(entity) === label &&
                 [...languages].every(([locale, { map }]) => !locale.startsWith(lang + '_') ||
                     !map.has(entity) || map.get(entity) === label);
-            if (title || shared) rows.push({ key, label, alias, title, entity, shared, retained: history.has(alias) });
+            if (title || shared) rows.push({ key, label, alias, title, entity, shared, retained });
         }
         return rows;
     };
