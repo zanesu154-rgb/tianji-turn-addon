@@ -4,10 +4,11 @@ Grouped by date; each day shows the last version of that day (the current versio
 
 [简体中文](CHANGELOG.md)
 
-## 2026.12.20-238 (2026-12-20)
+## 2026.12.20-239 (2026-12-20)
 
 ### Fixed
 
+- Use the existing translations for the BTA6 action bar prompt and ball name when switching balls with the bag. Keep other HUD messages intact (#422).
 - Keep world templates without database files in World mode, preserve the .mctemplate extension and explain that only pack content is processed (#419).
 - Keep empty translation columns on pack name and description rows in multilingual CSV exports for add-ons and worlds (#418).
 - Preserve BTA6 mission titles with edited colors or added numbers on Chinese-only imports (#414).
