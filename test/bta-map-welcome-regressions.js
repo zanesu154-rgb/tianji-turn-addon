@@ -96,6 +96,13 @@ export function playMapIntro(p) {
             assert.deepEqual([...NS.parseLang(previous.get(zh))], [...NS.parseLang(translated.get(zh))]);
         }
     }
+    // A translator can add a comment below the generated frames after each export.
+    const banner = '\n## ==== addon-i18n ==== BTA welcome animation\n';
+    const split = translated.get(zh).indexOf(banner);
+    assert.ok(split > 0);
+    const note = '# intro\n\n\n# end\n';
+    const annotated = await convert([[zh, translated.get(zh) + note]]);
+    assert.equal(annotated.get(zh), translated.get(zh).slice(0, split) + note + translated.get(zh).slice(split));
     const collision = await convert([[zh, historical + frameKey(english) + '=独立用语\n']]);
     assert.ok(!collision.get(scripts + 'mapintro.js').includes('__lfmcWelcome'));
     assert.equal(NS.parseLang(collision.get(zh)).get(frameKey(english)), '独立用语');

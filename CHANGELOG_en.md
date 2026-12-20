@@ -4,6 +4,12 @@ Grouped by date; each day shows the last version of that day (the current versio
 
 [简体中文](CHANGELOG.md)
 
+## 2026.12.21-240 (2026-12-21)
+
+### Fixed
+
+- Prevent repeated BTA6 language imports from adding blank lines before generated sections. Preserve spacing and comments added by translators (#424).
+
 ## 2026.12.20-239 (2026-12-20)
 
 ### Fixed
