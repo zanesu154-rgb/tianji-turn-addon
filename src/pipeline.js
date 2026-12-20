@@ -1048,6 +1048,11 @@
         const salarySites = new Map(), overflowSites = new Map(), protectTitles = new Map();
         const noticeScript = (file, site) => pending.get(file) ?? (site.salaryPaid ? salarySites.get(file)?.code :
             site.cashOverflow ? overflowSites.get(file)?.code : undefined);
+        const ballSelections = new Set();
+        const uniqueBallLine = (entry, key) => entry.raw.split('\n').filter(line => {
+            const i = line.indexOf('=');
+            return i > 0 && line.slice(0, i).trim() === key;
+        }).length === 1;
         // Pin verified display fields when a partial history cannot establish their order.
         // Keep the regular series ordinals so surrounding fields still use the alignment plan.
         if (opt.injectRuntime) for (const bp of packs.filter(pk => pk.type === 'BP')) {
@@ -1426,6 +1431,22 @@
                 })) reserve(casinoDictionary, fields);
             }
             const match = folder + 'ball/match.js', narrator = folder + 'ball/i18n.js';
+            // #422: the English and Spanish fields share one historical key.
+            // A moved slot or an edited color can break Chinese-only alignment.
+            const ballCore = folder + 'ball/core.js', items = folder + 'ball/items.js', player = folder + 'ball/player.js';
+            const selection = NS.btaSingleSlotSites.find(s => s.selection);
+            if (!String(opt.scriptLangFields || '').trim() && importsTeamText(ballCore) && scriptInfos.has(items) &&
+                scriptInfos.has(player) && scriptInfos.has(folder + 'bta/hud.js') &&
+                NS.btaBallSelectionSource(await fs.readText(ballCore), await fs.readText(items),
+                    await fs.readText(player), scriptInfos.get(narrator)?.ast, selection)) {
+                ballSelections.add(ballCore);
+                const [, key, source] = selection.keys[0];
+                const prior = historical.get(key), english = languages.get('en_US')?.map;
+                if (prior && hasCJK(prior) && !english?.has(key) && uniqueBallLine(zh, key) &&
+                    ![...(english?.values() || [])].some(s => NS.numberedValue(s, selection.slotStyle) ===
+                        NS.numberedValue(source, selection.slotStyle)) && !/\\n|~LINEBREAK~/.test(prior) &&
+                    /^(?:[^{}%\r\n]|%%)*(?:\{b\}|%1\$s)(?:[^{}%\r\n]|%%)*$/.test(prior)) reserve(narrator, [[key, source]]);
+            }
             // #205: a colour reset after the argument changes the signature.
             // Allow only these verified dictionary fields and historical shapes.
             if (!opt.splitNewlines && !String(opt.scriptLangFields || '').trim()) {
@@ -1773,6 +1794,7 @@
                             if (site.cashOverflow && !overflowSites.get(root + folder + site.file)?.sites.includes(site)) return false;
                             if (site.menuAmount && !menuAmountSites.get(root + folder)?.has(site)) return false;
                             if (site.joined && !importsTeamText(root + folder + site.file)) return false;
+                            if (site.selection && !ballSelections.has(root + folder + site.file)) return false;
                             return scriptInfos.has(root + folder + site.file) &&
                                 (!site.sharedDictionary || NS.btaSharedSlotDictionaries(
                                     scriptInfos.get(root + 'scripts/bta/i18n.js')?.ast,
@@ -2859,6 +2881,14 @@
                     !scriptInfos.has(folder + 'core.js') || !NS.btaReceiptCaller(scriptInfos.get(file)?.ast,
                         await fs.readText(folder + 'core.js'), site))) continue;
                 const dictionary = siteFolder + (site.dictionary || 'i18n.js');
+                let selection;
+                if (site.selection) {
+                    const display = folder + 'hud.js';
+                    if (!ballSelections.has(file)) continue;
+                    selection = NS.btaBallSelection(pending.get(file), pending.get(display));
+                    if (!selection) continue;
+                    selection.hud = display;
+                }
                 const luckyResult = site.luckyWin || site.luckyMult || site.luckyDaily;
                 const ui = site.currentBet || site.slotBalance || site.slotWin || luckyResult || site.coinResult ? siteFolder + 'ui.js' : null;
                 if (ui && !NS.btaSlotBetUi(pending.get(ui))) continue;
@@ -2906,9 +2936,10 @@
                     } else if ((site.receipt || site.chatName || site.chatValue || site.narrator || site.casinoButton || site.menuAmount || site.balanceBody || site.statsRow || ui) &&
                         !NS.btaSingleSlotDictionary(pending.get(dictionary), scriptInfos.get(dictionary)?.ast,
                             { ...site, keys: [variant] })) continue;
-                    if (site.receipt || site.salaryPaid || site.cashOverflow) {
+                    if (site.receipt || site.salaryPaid || site.cashOverflow || site.selection) {
                         const en = input.get('en_US')?.map.get(key);
                         if (en != null && slotTemplate(en) !== slotTemplate(source)) continue;
+                        if (site.selection && en != null && !uniqueBallLine(input.get('en_US'), key)) continue;
                     }
                     const owners = ctx.keyFiles.get(key);
                     if (owners?.size !== (shared ? 2 : 1) || !owners.has(dictionary) || (shared && !owners.has(shared))) continue;
@@ -2920,11 +2951,13 @@
                         if (site.joined && (/[{}\r\n]|\\n|~LINEBREAK~/.test(normalized) ||
                             entry.raw.match(/^\s*script\.i18n\.str_148\s*=/gm)?.length !== 1)) continue;
                         if ((site.slotBalance || site.coinBalance) && (!normalized.endsWith('§r') || /[\r\n]|\\n|~LINEBREAK~/.test(normalized))) continue;
+                        if (site.selection && (!uniqueBallLine(entry, key) || /[{}\r\n]|\\n|~LINEBREAK~/.test(normalized))) continue;
                         if ((site.receipt || site.salaryPaid || site.cashOverflow) && (entry.raw.split('\n').filter(line => line.trimStart().startsWith(key + '=')).length !== 1 ||
                             /[{}\r\n]|\\n|~LINEBREAK~/.test(normalized))) continue;
                         if ((site.slotWin || luckyResult || site.coinResult || site.menuAmount) && /[\r\n]|\\n|~LINEBREAK~/.test(normalized)) continue;
-                        if (!originals.has(normalized) && slots.every(slot => normalized.split(slot).length === 2) &&
-                            !/%|\{\d+\}/.test(slots.reduce((rest, slot) => rest.replace(slot, ''), normalized))) {
+                        const valueToCheck = site.selection ? normalized.replaceAll('%%', '') : normalized;
+                        if (!originals.has(normalized) && slots.every(slot => valueToCheck.split(slot).length === 2) &&
+                            !/%|\{\d+\}/.test(slots.reduce((rest, slot) => rest.replace(slot, ''), valueToCheck))) {
                             translations.set(locale, normalized);
                         }
                     }
@@ -2932,13 +2965,13 @@
                     templates.push({ lang, key, sources: [source, alternate].filter(Boolean).map(slotTemplate), translations });
                     if (!site.coinFace) ctx.numberedScriptKeys.set(key, style);
                 }
-                if (!templates.length && !site.narrator && !site.joined) continue;
+                if (!templates.length && !site.narrator && !site.joined && !site.selection) continue;
                 if (!singleSlotSitesByRp.has(resource.root)) singleSlotSitesByRp.set(resource.root, []);
-                singleSlotSitesByRp.get(resource.root).push({ file, site, templates, hud, missions, ui, balanceScript });
-                if (site.narrator || site.joined) {
+                singleSlotSitesByRp.get(resource.root).push({ file, site, templates, hud, missions, ui, balanceScript, selection });
+                if (site.narrator || site.joined || site.selection) {
                     if (!ballAliasesByRp.has(resource.root)) ballAliasesByRp.set(resource.root, new Set());
                     const aliases = ballAliasesByRp.get(resource.root);
-                    const kind = site.joined ? 'joined' : 'narrator';
+                    const kind = site.joined ? 'joined' : site.selection ? 'selection' : 'narrator';
                     for (const [, key] of site.keys) for (const language of ['en', 'es']) aliases.add(ballAlias(kind, key, language));
                 }
             }
@@ -3425,8 +3458,8 @@
             }
             if (translated) pending.set(file, patched);
         };
-        const writeBallFallbacks = (file, site, aliases, templates, output) => {
-            const kind = site.joined ? 'joined' : 'narrator';
+        const writeBallFallbacks = (file, site, aliases, templates, output, input, selection) => {
+            const kind = site.joined ? 'joined' : site.selection ? 'selection' : 'narrator';
             const heading = `${MARK} BTA ${kind} fallback`;
             const automatic = '\t# LFMC ' + kind + ' fallback';
             const files = output.map(({ locale, path, raw, table }) => {
@@ -3471,7 +3504,25 @@
                 pending.set(path, rows.length
                     ? preserved.replace(/\s*$/, '\n') + `\n${heading}\n${rows.join('\n')}\n` : preserved);
             }
-            if (Object.keys(routes).length) pending.set(file, site.joined
+            if (selection && routes.f_ball_sel) {
+                const labels = selection.labels.map(([id, name, key]) => {
+                    // Use the same registration as the menu, including #408's
+                    // entity alias. An unverified name stays literal.
+                    const owners = ctx.keyFiles.get(key);
+                    const owns = /^script\.core\.str(?:_\d+)?$/.test(key) && owners?.size === 1 && owners.has(file) ||
+                        key === 'entity.' + id + '.name' && input.get('en_US')?.map.get(key) === name;
+                    const valid = owns && files.every(({ locale, table }) => {
+                        const value = table.get(key), entry = input.get(locale);
+                        return value === name || value && value === entry?.map.get(key) && locale !== 'en_US' &&
+                            !/[{}%\r\n]|\\n|~LINEBREAK~/.test(value) && uniqueBallLine(entry, key);
+                    });
+                    return [id, name, valid ? key : null];
+                });
+                const [core, hud] = NS.patchBtaBallSelection(pending.get(file), pending.get(selection.hud),
+                    site, routes.f_ball_sel, { ...selection, labels });
+                pending.set(file, core);
+                pending.set(selection.hud, hud);
+            } else if (Object.keys(routes).length) pending.set(file, site.joined
                 ? NS.patchBtaJoined(pending.get(file), site, routes.c_joined)
                 : NS.patchBtaNarrator(pending.get(file), routes));
         };
@@ -3490,9 +3541,9 @@
             const slotMenus = new Map();
             const luckyResults = new Map();
             const coinResults = new Map(), menuBalances = new Map(), amountButtons = new Map();
-            for (const { file, site, templates, hud, missions, ui, balanceScript } of sites) {
-                if (site.narrator || site.joined) {
-                    writeBallFallbacks(file, site, ballAliasesByRp.get(pk.root), templates, output);
+            for (const { file, site, templates, hud, missions, ui, balanceScript, selection } of sites) {
+                if (site.narrator || site.joined || site.selection) {
+                    writeBallFallbacks(file, site, ballAliasesByRp.get(pk.root), templates, output, input, selection);
                     continue;
                 }
                 const routes = {};
@@ -3774,6 +3825,9 @@
                         if (indexedOnly.has(k) || ctx.commandHistory?.has(k)) continue;   // 词库行和待核对的旧稿不复制到其他语言
                         if (shopCatalogsByRp.has(pk) && k.endsWith(shopAliasSuffix) && !authorKeys.has(k)) continue;
                         if (walletAliases?.has(k)) continue;
+                        // #422: regenerate these display-only keys after language
+                        // output. A hand-written row remains a normal translation.
+                        if (ballAliasesByRp.get(pk.root)?.has(k) && noteOf(k)?.tail === '\t# LFMC selection fallback') continue;
                         if (combatByRp.has(pk.root) && combatAliases.has(k) && !authorKeys.has(k)) continue;
                         if (skillHuds.has(pk.root) && k.startsWith('script.player_lifecycle.lfmc_roll_') && !authorKeys.has(k)) continue;
                         if (welcomeByRp.get(pk.root)?.aliases.has(k)) continue;

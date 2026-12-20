@@ -6902,7 +6902,7 @@ function ${tag}Bar(lines, entries, sep) {
             const numbered = dynamic?.style || (authorEntry && [...g.values()].some(nd =>
                 NS.numberedValue(nd.value, 'sando') !== nd.value) ? 'sando' : false);
             const slot = singleSlotNodes.get(firstNode);
-            const ballSlot = slot === 'bta-narrator' || slot === 'bta-joined';
+            const ballSlot = slot === 'bta-narrator' || slot === 'bta-joined' || slot === 'bta-selection';
             const key = ctx.alloc(keyBase('str'), firstNode.value, g.entryId
                 ? { file, kind: 'script', scope: 'dict:' + file + '\0' + g.entryId, hint: 'str', numbered: numbered || (ballSlot && slot) }
                 : meta('str'));
@@ -10183,6 +10183,10 @@ function __lfmcBtaCurrentMission(p, id) {
             directory: 'ball', file: 'core.js', slotStyle: 'bta-joined', joined: true,
             keys: [['c_joined', 'script.i18n.str_148', '§a[Blockball] You now play for {t}', '§a[Blockball] Ahora juegas en {t}']],
         },
+        {
+            directory: 'ball', file: 'core.js', slotStyle: 'bta-selection', selection: true,
+            keys: [['f_ball_sel', 'script.i18n.str_105', '§fSelected ball: §e{b}', '§fBalón seleccionado: §e{b}']],
+        },
         ...btaMenuAmounts,
         ...Object.keys(btaBalanceConsumers).map(file => ({ ...btaSlotBalance, file, menuBalance: true })),
         btaPaytableBonusSite, btaPaytableWildSite, btaPaytableJackpotSite,
@@ -10351,7 +10355,7 @@ function __lfmcBtaCurrentMission(p, id) {
     ];
 
     function btaSingleSlotNodes(ast, site, shared = false) {
-        if (site.joined) {
+        if (site.joined || site.selection) {
             const table = ast.body.flatMap(n => n.declaration?.declarations || [])
                 .find(d => d.id.name === 'L')?.init;
             const property = (obj, name) => {
@@ -10438,7 +10442,7 @@ function __lfmcBtaCurrentMission(p, id) {
     };
 
     function btaSingleSlotDictionary(dict, ast, site, shared = false) {
-        if (site.narrator || site.joined) return !!dict && !!ast && btaSingleSlotNodes(ast, site).length === 2 * site.keys.length &&
+        if (site.narrator || site.joined || site.selection) return !!dict && !!ast && btaSingleSlotNodes(ast, site).length === 2 * site.keys.length &&
             site.keys.every(([, key, en, es]) => [en, es].every(source => dict.includes(JSON.stringify([source, key]))));
         return !!dict && !!ast && btaSingleSlotNodes(ast, site, shared).length === site.keys.length * (site.pairedField ? 2 : 1) &&
             site.keys.every(([, key, source]) => dict.includes(JSON.stringify([source, key])));
@@ -10488,6 +10492,7 @@ function __lfmcBtaCurrentMission(p, id) {
     };
 
     function btaSingleSlotSite(script, dictionary, ast, site, hud, missions) {
+        if (site.selection) return btaSingleSlotDictionary(dictionary, ast, site);
         if (site.joined) return !!script?.includes(btaJoinedCall) &&
             script.indexOf(btaJoinedCall) === script.lastIndexOf(btaJoinedCall) &&
             script.includes('import { t } from "./i18n.js";') &&
@@ -10925,6 +10930,129 @@ ${btaReadLocale}
         }
         return { ...body, rawtext };
       })()`);
+    };
+
+    // #422: the bag resolves {b} before the HUD sees it. Keep the original
+    // string for game state and only pass its identity to the display adapter.
+    const ballFlash = 'export function flashT(player, key, params, ticks = 30) { flash(player, t(player, key, params), ticks); }';
+    const ballBar = 'export function actionbar(p, t) { try { (globalThis.__btaBar ?? ((q, s) => q.onScreenDisplay.setActionBar(__i18n.M(s))))(p, t); } catch {} }';
+    const ballExternal = 'globalThis.__btaBar = (p, text) => {';
+    const ballStore = 'external.set(p.id, { text, until: now() + 40 });';
+    const ballLine = 'if (ex && ex.until > now() && ex.text.trim())';
+    const ballSymbol = 'Symbol.for("lfmc.bta.f_ball_sel")';
+
+    NS.btaBallSelectionSource = (core, items, player, dictionary, site) => {
+        if (!dictionary || btaSingleSlotNodes(dictionary, site).length !== 2) return false;
+        let game, bag, view;
+        try { game = parse(core); bag = parse(items); view = parse(player); } catch { return false; }
+        const imports = (ast, name) => ast.body.some(n => n.type === 'ImportDeclaration' && n.source.value === './core.js' &&
+            n.specifiers.some(s => s.imported?.name === name && s.local.name === name));
+        if (!['flashT', 'BALL_TYPES', 'BALL_TRAITS', 'IDS'].every(name => imports(bag, name)) || !imports(view, 'actionbar')) return false;
+        const exported = (ast, name) => ast.body.find(n => n.type === 'ExportNamedDeclaration' &&
+            n.declaration?.type === 'FunctionDeclaration' && n.declaration.id?.name === name);
+        const state = exported(game, 'PS'), flash = exported(game, 'flash');
+        const use = exported(bag, 'onItemUse')?.declaration;
+        const update = view.body.find(n => n.type === 'FunctionDeclaration' && n.id.name === 'updateHud');
+        const caller = 'flashT(player, "f_ball_sel", { b: ballName(BALL_TYPES[ps.bagIdx], lang) }, 40)';
+        const branch = n => n.type === 'SwitchCase' && n.test?.object?.name === 'IDS' && propName(n.test) === 'BAG';
+        const cases = use?.body?.body?.filter(n => n.type === 'SwitchStatement').flatMap(n => n.cases.filter(branch));
+        const contains = (node, source, type, expected) => {
+            let count = 0;
+            if (node) walk(node, n => { if (n.type === type && source.slice(n.start, n.end) === expected) count++; });
+            return count === 1;
+        };
+        if (!contains(state, core, 'CallExpression', 'S.players.get(player.id)') ||
+            !contains(flash, core, 'AssignmentExpression', 's.msg = text') ||
+            !contains(flash, core, 'AssignmentExpression', 's.msgUntil = S.tick + ticks') ||
+            !contains(exported(game, 'flashT'), core, 'ExportNamedDeclaration', ballFlash) ||
+            !contains(exported(game, 'actionbar'), core, 'ExportNamedDeclaration', ballBar.replace('__i18n.M(s)', 's')) ||
+            cases?.length !== 1 || !contains(cases[0], items, 'CallExpression', caller) ||
+            !contains(update, player, 'CallExpression', 'actionbar(player, text)') ||
+            !contains(update, player, 'BinaryExpression', 'ps.msgUntil > S.tick') ||
+            !contains(update, player, 'AssignmentExpression', 'l2 = ps.msg') ||
+            !contains(bag, items, 'VariableDeclarator',
+                'ballName = (type, lang) => (lang === "en" ? BALL_TRAITS[type].nameEn : BALL_TRAITS[type].name)')) return false;
+        return true;
+    };
+
+    NS.btaBallSelection = (core, hud) => {
+        if (!core || !hud || core.includes('__lfmcBall') || hud.includes('__lfmcBall')) return;
+        const single = (s, part) => s.indexOf(part) >= 0 && s.indexOf(part) === s.lastIndexOf(part);
+        const capture = /function barText\(p, (\w+_barCapture)\) \{/.exec(hud)?.[1];
+        const direct = 'p.onScreenDisplay.setActionBar(' + capture?.slice(0, -'_barCapture'.length) + '.M(text));';
+        if (!capture || ![ballFlash, ballBar, 's.msg = text;', 's.msgUntil = S.tick + ticks;'].every(s => single(core, s)) ||
+            ![ballExternal, ballStore, ballLine, direct].every(s => single(hud, s)) ||
+            (!hud.includes(ballLine + ' lines.push(ex.text);') && !hud.includes(ballLine + ' {\n    if (' + capture + ') {'))) return;
+        let game;
+        try { game = parse(core); } catch { return; }
+        const traits = game.body.flatMap(n => n.declaration?.declarations || []).find(d => d.id.name === 'BALL_TRAITS')?.init;
+        if (traits?.type !== 'ObjectExpression') return;
+        const regs = game.body.map(n => n.expression).filter(n => n?.type === 'CallExpression' &&
+            n.callee.object?.name === '__i18n' && propName(n.callee) === 'reg');
+        if (regs.length !== 1 || regs[0].arguments[0]?.type !== 'ArrayExpression') return;
+        const labels = [], ids = new Set();
+        for (const entry of traits.properties) {
+            const id = propKey(entry);
+            if (!id || ids.has(id) || entry.value.type !== 'ObjectExpression') return;
+            ids.add(id);
+            for (const field of ['nameEn', 'name']) {
+                const values = entry.value.properties.filter(p => propKey(p) === field);
+                const name = values.length === 1 && values[0].value.value;
+                if (typeof name !== 'string' || !name) return;
+                const rows = regs[0].arguments[0].elements.filter(r => r?.elements?.[0]?.value === name);
+                const key = rows.length === 1 && rows[0].elements[1]?.value;
+                if (!labels.some(r => r[0] === id && r[1] === name)) labels.push([id, name, key]);
+            }
+        }
+        if (labels.length) return { labels, capture, direct };
+    };
+
+    NS.patchBtaBallSelection = (core, hud, site, route, { labels, capture, direct }) => {
+        const prefixes = site.keys[0].slice(2).map(s => s.slice(0, -3));
+        const flash = `export function flashT(player, key, params, ticks = 30) {
+  flash(player, t(player, key, params), ticks);
+  if (key === "f_ball_sel") {
+    const state = S.players.get(player.id);
+    const row = __lfmcBallRows.find(([id, name]) => id === BALL_TYPES[state?.bagIdx] && name === params?.b);
+    if (state && row) __lfmcBallSelection.set(state, row);
+  }
+}`;
+        const bar = `const __lfmcBallRows = ${JSON.stringify(labels)};
+const __lfmcBallSelection = new WeakMap();
+function __lfmcBallDisplay(p, text) {
+  const state = S.players.get(p.id);
+  const row = __lfmcBallSelection.get(state);
+  if (!row || state.msgUntil <= S.tick || state.msg !== text) return;
+  const [, name, nameKey] = row;
+  const i = ${JSON.stringify(prefixes)}.findIndex(prefix => text === prefix + name);
+  if (i < 0) return;
+  const route = ${JSON.stringify(route)};
+${btaReadLocale}
+  const key = locale ? (route.locales.includes(locale) ? route.key : null) : route.fallbackKeys[i === 0 ? "en" : "es"];
+  if (key) return { rawtext: [{ translate: key, with: { rawtext: [nameKey ? { translate: nameKey } : { text: name }] } }] };
+}
+export function actionbar(p, t) {
+  try {
+    const display = __lfmcBallDisplay(p, t);
+    const bar = globalThis.__btaBar;
+    if (display && bar == null) { p.onScreenDisplay.setActionBar(display); return; }
+    const show = display && bar[${ballSymbol}];
+    if (show) { show(p, t, display); return; }
+    (bar ?? ((q, s) => q.onScreenDisplay.setActionBar(__i18n.M(s))))(p, t);
+  } catch {}
+}`;
+        const patched = core.replace(ballFlash, () => flash).replace(ballBar, () => bar)
+            .replace('s.msg = text;', 's.msg = text;\n  __lfmcBallSelection.delete(s);');
+        const start = `globalThis.__btaBar = (p, text) => __lfmcBallBar(p, text);
+globalThis.__btaBar[${ballSymbol}] = __lfmcBallBar;
+function __lfmcBallBar(p, text, selection) {`;
+        const add = `if (${capture} && ex.selection) ${capture}.push([lines.length, ex.selection.rawtext]);`;
+        const display = hud.replace(ballExternal, () => start)
+            .replace(direct, () => direct.replace('setActionBar(', 'setActionBar(selection ?? '))
+            .replace(ballStore, 'external.set(p.id, { text, until: now() + 40, ...(selection && { selection }) });')
+            .replace(ballLine + ' lines.push(ex.text);', () => ballLine + ' {\n    ' + add + '\n    lines.push(ex.text);\n  }')
+            .replace(ballLine + ' {\n    if (' + capture + ') {', () => ballLine + ' {\n    ' + add + '\n    else if (' + capture + ') {');
+        return [patched, display];
     };
 
     // t() resolves the argument before the exact-message lookup. Read the
