@@ -1055,23 +1055,23 @@
         }).length === 1;
         // Pin verified display fields when a partial history cannot establish their order.
         // Keep the regular series ordinals so surrounding fields still use the alignment plan.
-        if (opt.injectRuntime) for (const bp of packs.filter(pk => pk.type === 'BP')) {
+        if (opt.injectRuntime || opt._alignDry) for (const bp of packs.filter(pk => pk.type === 'BP')) {
             const folder = (bp.root ? bp.root + '/' : '') + 'scripts/';
             const bta = bp.manifest?.header?.version?.join?.('.') === '2.7.0';
             const menu = folder + 'gh/i18n.js';
-            const picker = !opt.splitNewlines && !String(opt.scriptLangFields || '').trim() &&
+            const picker = opt.injectRuntime && !opt.splitNewlines && !String(opt.scriptLangFields || '').trim() &&
                 scriptInfos.has(folder + 'gh/settings.js') && scriptInfos.get(menu)?.ast;
             if (!bta && !picker) continue;
             const jobs = folder + 'bta/jobs.js', dictionary = folder + 'bta/i18n.js', coreFile = folder + 'bta/core.js';
             const economy = folder + 'bta/economy.js';
-            if (bta && scriptInfos.has(economy) && scriptInfos.has(dictionary) && scriptInfos.has(coreFile) &&
+            if (opt.injectRuntime && bta && scriptInfos.has(economy) && scriptInfos.has(dictionary) && scriptInfos.has(coreFile) &&
                 !String(opt.scriptLangFields || '').trim()) {
                 const code = await fs.readText(economy);
                 const sites = NS.btaOverflowSites(scriptInfos.get(economy).ast, code,
                     scriptInfos.get(dictionary).ast, await fs.readText(coreFile));
                 if (sites.length) overflowSites.set(economy, { code, sites });
             }
-            if (bta && scriptInfos.has(jobs) && scriptInfos.has(dictionary) && scriptInfos.has(coreFile) &&
+            if (opt.injectRuntime && bta && scriptInfos.has(jobs) && scriptInfos.has(dictionary) && scriptInfos.has(coreFile) &&
                 !String(opt.scriptLangFields || '').trim()) {
                 const code = await fs.readText(jobs);
                 const fields = NS.btaSalaryFields(scriptInfos.get(jobs).ast, code,
@@ -1091,12 +1091,40 @@
             const reserve = (file, fields) => {
                 if (fields.some(([key]) => authorKeys.has(key) || [...packLangs].some(([root, tables]) =>
                     root !== rp.root && [...tables.values()].some(({ map }) => map.has(key))))) return;
+                if (!opt.injectRuntime) {
+                    // Only the dry run needs these bindings. No runtime aliases are emitted.
+                    ctx.btaParagraphs ??= new Map();
+                    for (const [key, source] of fields) ctx.btaParagraphs.set(source, { file, key });
+                    return;
+                }
                 ctx.btaPinnedScriptKeys ??= new Map();
                 for (const [key, source] of fields) {
                     ctx.btaPinnedScriptKeys.set(key, { file, source });
                     ctx.used.add(key);
                 }
             };
+            const reserveParagraphs = () => {
+                const ast = scriptInfos.get(dictionary)?.ast;
+                const en = languages.get('en_US'), start = en?.raw.indexOf(MARK) ?? -1;
+                if (!ast || opt.splitNewlines || String(opt.scriptLangFields || '').trim() || start < 0) return;
+                const rows = NS.btaMultilineHistory(ast, parseLang(en.raw.slice(start)), historical, !opt.injectRuntime);
+                if (!rows.length) return;
+                const seen = new Set(), duplicate = new Set();
+                for (const raw of [en.raw,zh.raw]) {
+                    seen.clear();
+                    for (const line of raw.split('\n')) {
+                        const key = /^\s*(script\.i18n\.str_\d+)\s*=/.exec(line)?.[1];
+                        if (!key) continue;
+                        if (seen.has(key)) duplicate.add(key);
+                        seen.add(key);
+                    }
+                }
+                for (const row of rows) if (!duplicate.has(row[0])) reserve(dictionary, [row]);
+            };
+            if (!opt.injectRuntime) {
+                reserveParagraphs();
+                continue;
+            }
             if (picker) {
                 const fields = NS.namedMessageHistory(picker, historical, languages.get('en_US')?.map,
                     NS.trackerIds(menu, scriptInfos));
@@ -1222,26 +1250,7 @@
                     }
                 }
             }
-            if (!opt.splitNewlines && !String(opt.scriptLangFields || '').trim() && scriptInfos.get(bankDictionary)?.ast) {
-                const en = languages.get('en_US'), start = en?.raw.indexOf(MARK) ?? -1;
-                if (start >= 0) {
-                    const rows = NS.btaMultilineHistory(scriptInfos.get(bankDictionary).ast,
-                        parseLang(en.raw.slice(start)), historical);
-                    if (rows.length) {
-                        const seen = new Set(), duplicate = new Set();
-                        for (const raw of [en.raw,zh.raw]) {
-                            seen.clear();
-                            for (const line of raw.split('\n')) {
-                                const key = /^\s*(script\.i18n\.str_\d+)\s*=/.exec(line)?.[1];
-                                if (!key) continue;
-                                if (seen.has(key)) duplicate.add(key);
-                                seen.add(key);
-                            }
-                        }
-                        for (const row of rows) if (!duplicate.has(row[0])) reserve(bankDictionary, [row]);
-                    }
-                }
-            }
+            reserveParagraphs();
             // #203: the same author role is used by the live nameTag and the
             // saved-label refresh. A missing historical role must not be
             // allocated to a different field before the dictionary reaches it.

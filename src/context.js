@@ -388,6 +388,24 @@
         return new Map(seq.map(({j})=>[j,keyOf(j)]));
     }
 
+    // #426: match verified BTA paragraphs after the normal alignment so
+    // their positions still anchor the neighbouring single-line labels.
+    function restoreBtaParagraphs(ctx, base, seq, exactKeys, map) {
+        if (!ctx.btaParagraphs || base !== 'script.i18n.str') return;
+        const slots = new Map(), taken = new Set();
+        for (const row of seq) {
+            const match = ctx.btaParagraphs.get(row.text);
+            if (!match || row.exact || row.file !== match.file || exactKeys.has(match.key) ||
+                ctx.referenced.has(match.key)) continue;
+            slots.set(row.j, match.key);
+            taken.add(match.key);
+        }
+        if (!slots.size) return;
+        // A page must not be assigned to its counterpart in another language.
+        for (const [j, key] of map) if (taken.has(key) && !slots.has(j)) map.delete(j);
+        for (const [j, key] of slots) map.set(j, map.has(j) ? key : { paragraph: key });
+    }
+
     // #198. A translator may omit the in-game colours on a chest label.
     // Keep its slot only in an otherwise stable zh-only export.
     // Other rows still go through normal alignment.
@@ -567,6 +585,7 @@
             }
             const map = pinned || new Map();
             for (const [n, m] of pairs) map.set(news[n].j, olds[m].k);
+            restoreBtaParagraphs(ctx, base, seq, exactKeys, map);
             // #178. Older exports appended a progress line after the other
             // formats. Only recover a single missing pair in a complete series.
             const progress = ctx.bookProgress?.get(base);
@@ -616,6 +635,13 @@
         return plan;
     }
     NS.alignSeries = alignSeries;
+
+    function reserveFreeSlot(used, base) {
+        let key = base, i = 1;
+        while (used.has(key)) key = `${base}_${i++}`;
+        used.add(key);
+        return key;
+    }
 
     class ExtractContext {
         constructor(options = {}) {
@@ -922,12 +948,15 @@
                 if (hit && planned?.get(pos.get(hit))?.entity) hit = null;
                 if (!hit && planned) {
                     // 预演后整体对齐得到的认领方案（见 alignSeries）
-                    const k = planned.get(j);
+                    const slot = planned.get(j), k = slot?.paragraph ?? slot;
                     if (k?.entity) {
                         if (scope) this.dedupe.set(scope + '\u0000' + text, k.entity);
                         return k.entity;
                     }
                     if (k && free(k)) {
+                        // Restoring an unpaired paragraph must not renumber
+                        // later fields that still need a new script key.
+                        if (slot?.paragraph) reserveFreeSlot(this.used, base);
                         this.claimed.add(k);
                         this.reusedPrev++;
                         this.entries.set(k, { value: text, file, kind });
@@ -999,10 +1028,7 @@
                 key = base;
                 this.entries.set(key, { value: text, file, kind });
             } else {
-                key = base;
-                let i = 1;
-                while (this.used.has(key)) key = `${base}_${i++}`;
-                this.used.add(key);
+                key = reserveFreeSlot(this.used, base);
                 this.entries.set(key, { value: text, file, kind });
             }
             if (scope) this.dedupe.set(scope + '\u0000' + text, key);

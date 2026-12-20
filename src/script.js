@@ -11628,7 +11628,7 @@ ${btaReadLocale.replace(/^/gm, '    ')}
     // #205: a literal newline and an escaped lang newline compare differently.
     // Only recover verified rows of this dictionary, including the exact page
     // fragments registered by registerExact. No translation-only inference.
-    NS.btaMultilineHistory = (ast, english, chinese) => {
+    NS.btaMultilineHistory = (ast, english, chinese, includeMissing = false) => {
         const expected = [
             ['prop.confirm', [461], [1383]], ['prop.manage_body', [466], [1388]], ['bank.body_bta', [490], [1412]], ['wallet.body', [503], [1425]],
             ['tut.1', [827], [1720]], ['tut.2', [831,832], [1724,1725]], ['tut.3', [838,839], [1731,1732]], ['tut.4', [844,845], [1737,1738]],
@@ -11668,9 +11668,12 @@ ${btaReadLocale.replace(/^/gm, '    ')}
             if (texts.length !== ids.length) continue;
             texts.forEach((text,i) => {
                 const key = 'script.i18n.str_' + ids[i], value = NS.toLangValue(text), zh = chinese.get(key);
-                if (counts.get(text) === 1 && values.get(value) === key && zh && NS.hasCJK(zh) &&
-                    value.split('\\n').length === zh.split('\\n').length && slots(value) === slots(zh))
-                    matched.push([key,text]);
+                if (counts.get(text) !== 1 || values.get(value) !== key) return;
+                // An untranslated peer still owns its source slot in the non-injected export.
+                const untranslated = includeMissing && (!zh || zh === value);
+                const translated = zh && NS.hasCJK(zh) &&
+                    value.split('\\n').length === zh.split('\\n').length && slots(value) === slots(zh);
+                if (translated || untranslated) matched.push([key,text]);
             });
         }
         return matched;
