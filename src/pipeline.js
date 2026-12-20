@@ -3968,7 +3968,7 @@
             const tr = ctx.translations.get(k);
             rows.push([k, numberedLangValue(k, e.value), e.file, e.kind, ...trLangs.map(l => numberedLangValue(k, (tr && tr.get(l)) || ''))]);
         }
-        for (const [rootDir, m] of ctx.packEntries) for (const [k, v] of m) rows.push([k, v, rootDir + '/manifest.json', 'manifest']);
+        for (const [rootDir, m] of ctx.packEntries) for (const [k, v] of m) rows.push([k, v, rootDir + '/manifest.json', 'manifest', ...trLangs.map(() => '')]);
         for (const [k, x] of existingUntranslated) if (!ctx.entries.has(k)) rows.push([k, NS.fromLangValue ? NS.fromLangValue(x.value) : x.value, x.file, 'existing', ...trLangs.map(() => '')]);
         if (existingUntranslated.size) log(`[lang] 包里原有的 ${existingUntranslated.size} 个键在目标语言里还没有译文（缺少的已先填入原文，和原文一字不差的移到待翻译段），一并列入翻译表`, 'warn');
         const stringsCsv = '﻿' + rows.map(r => r.map(csvCell).join(',')).join('\r\n');
