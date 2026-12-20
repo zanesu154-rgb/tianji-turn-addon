@@ -344,6 +344,19 @@ function checkVersion() {
     return true;
 }
 
+// 部分模板只带 level.dat 和包内容。已有数据库文件时不能把缺失的 CURRENT 当作无数据库模板。
+async function isPackOnlyTemplate(fs, paths) {
+    const levels = paths.filter(p => /(^|\/)level\.dat$/.test(p));
+    if (levels.length !== 1) return false;
+    const root = levels[0].slice(0, -'level.dat'.length);
+    const manifest = root + 'manifest.json';
+    if (!paths.includes(manifest) || paths.some(p => p.startsWith(root) && /^db\//i.test(p.slice(root.length)))) return false;
+    try {
+        const m = NS.parseJsonLenient(await fs.readText(manifest));
+        return !!m?.header && Array.isArray(m.modules) && m.modules.some(mod => mod?.type === 'world_template');
+    } catch { return false; }
+}
+
 async function processFile(file) {
     const ext = (file.name.match(/\.(mcaddon|mcpack|zip|mcworld|mctemplate|mcstructure)$/i) || [, 'mcaddon'])[1].toLowerCase();
     state.originalName = file.name.replace(/\.(mcaddon|mcpack|zip|mcworld|mctemplate|mcstructure)$/i, '');
@@ -377,9 +390,14 @@ async function processFile(file) {
             onProgress: (r, p) => setProgress(5 + Math.floor(r * 75), 'processing', p.split('/').pop()),
         };
         // 压缩包里有 level.dat + db/ → 世界存档
-        const isWorld = fs.list().some(p => /(^|\/)level\.dat$/.test(p)) && fs.list().some(p => /(^|\/)db\/CURRENT$/.test(p));
-        if (isWorld && mode !== 'world') { setMode('world'); log('检测到世界存档，已切换到“世界存档”模式'); }
-        if (!isWorld && mode === 'world') { setMode('addon'); log('这不是世界存档，已切换到“附加包”模式'); }
+        const paths = fs.list();
+        const isWorld = paths.some(p => /(^|\/)level\.dat$/.test(p)) && paths.some(p => /(^|\/)db\/CURRENT$/.test(p));
+        const packTemplate = !isWorld && ext === 'mctemplate' && await isPackOnlyTemplate(fs, paths);
+        if (packTemplate) {
+            setMode('world');
+            log('世界模板没有数据库文件，仅处理包内容，保留 .mctemplate 格式');
+        } else if (isWorld && mode !== 'world') { setMode('world'); log('检测到世界存档，已切换到“世界存档”模式'); }
+        else if (!isWorld && mode === 'world') { setMode('addon'); log('这不是世界存档，已切换到“附加包”模式'); }
         state.session = null;
         state.addonSession = null; state.addonFs = null; state.editorArgs = null; state.lastSummaryRes = null;
         state.fs = fs;
@@ -424,14 +442,15 @@ async function processFile(file) {
                 downloadCsv: (text, name) => downloadBlob(new Blob([text], { type: 'text/csv;charset=utf-8' }), `${state.originalName}_${name || 'untranslatable'}.csv`),
             });
             $('nbt-editor').hidden = false;
-            log(`有 ${res.ctx.untranslatable.length} 处需人工翻译：可在下方编辑器修改，或导出待翻译表，在 translation 列填好后导入；下载时写回附加包`);
+            if (packTemplate) log(`模板内有 ${res.ctx.untranslatable.length} 处需人工翻译，可在下方编辑或导入翻译表，下载时写回模板`);
+            else log(`有 ${res.ctx.untranslatable.length} 处需人工翻译：可在下方编辑器修改，或导出待翻译表，在 translation 列填好后导入；下载时写回附加包`);
         }
 
         setProgress(85, 'packing');
         const outZip = await fs.toZip();
         state.resultBlob = await outZip.generateAsync({ type: 'blob', compression: 'DEFLATE', compressionOptions: { level: 6 } });
         const multiPack = s.packs.length > 1 || s.restructured;
-        const outExt = ext === 'mcpack' && !multiPack ? 'mcpack' : 'mcaddon';
+        const outExt = packTemplate ? 'mctemplate' : ext === 'mcpack' && !multiPack ? 'mcpack' : 'mcaddon';
         state.resultName = `${state.originalName}_i18n.${outExt}`;
 
         logVersions(s);
