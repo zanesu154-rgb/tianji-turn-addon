@@ -93,6 +93,35 @@ const logger = { sendMessage(value) { return value; } };`;
     check('#205 BF-001 不覆盖已有同名键',NS.parseLang(reserved.zh).get(alias('en'))==='独立键' &&
         reserved.send('en',undefined,'§bBlue')===fields.en.c_joined.replace('{t}','§bBlue'));
     const first = await convert(line(team,'暂无归属'),english);
+    // #424: putting a note after an automatic block used to strand its separator
+    // in front of the note when the block was moved to the end of the file.
+    const heading = '## ==== addon-i18n ==== BTA joined fallback';
+    const offset = first.zh.indexOf('\n' + heading + '\n');
+    assert.ok(offset > 0);
+    const head = first.zh.slice(0, offset), block = first.zh.slice(offset);
+    for (const eol of ['\n', '\r\n']) {
+        const native = text => text.replace(/\n/g, eol);
+        // Extra space before the generated separator belongs to the translator.
+        let before = native(head + '\n\n  \n\n'), cn = before + native(block);
+        const extra = native('# first\n\n\n \t\n# last') + '\n';
+        for (let i = 0; i < 3; i++) {
+            const out = await convert(cn + extra, first.en);
+            before += extra;
+            assert.equal(out.zh, before + block);
+            cn = out.zh;
+        }
+        check('#424 回填只收回自动标题前的一个分隔行，保留手写注释和空白 ' + (eol === '\n' ? 'LF' : 'CRLF'), true);
+    }
+    const handwritten = alias('en') + '=手动翻译\n# end\n';
+    const manualSection = head + '\n\n' + heading + '\n' + handwritten;
+    const manualOut = await convert(manualSection, first.en);
+    check('#424 标题后是手写同名键时不吞前面的空行',
+        manualOut.zh.startsWith(head + '\n\n') && manualOut.zh.includes(handwritten) &&
+        NS.parseLang(manualOut.zh).get(alias('en')) === '手动翻译');
+    const indented = head + ' \t\n' + block.slice(1) + '# tail\n';
+    const moved = await convert(indented, first.en);
+    check('#424 仅含空格或制表符的行不属于自动分隔行',
+        moved.zh === head + ' \t\n# tail\n' + block);
     let manual=first.zh+alias('en')+'=独立译文\n', us=first.en, kept=true;
     for (let i=0;i<3;i++) {
         const next=await convert(manual,us);

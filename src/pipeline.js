@@ -3075,6 +3075,28 @@
         }
         const soldierAlias = (key, language) => `${key}.lfmc_form_${language}`;
         const soldierRoutes = new Map();
+        // These BTA blocks each add one separator. When moving a block past
+        // another section or a translator's note, take that separator along.
+        const writeBtaBlock = (raw, heading, rows, owns, input = raw) => {
+            const blank = line => line === '' || line === '\r';
+            const title = line => line === heading || line === heading + '\r';
+            // Obsolete-key cleanup can already have stripped the rows. Check
+            // ownership in the input, matching repeated headings in file order.
+            const separators = [];
+            if (input.includes(heading)) input.split('\n').forEach((line, i, lines) => {
+                if (!title(line)) return;
+                const first = lines[i + 1];
+                separators.push(blank(lines[i - 1]) && first?.includes('=') && owns(first));
+            });
+            let index = 0;
+            const kept = raw.split('\n').filter((line, i, lines) => {
+                if (blank(line) && title(lines[i + 1]) && separators[index]) return false;
+                if (title(line)) index++;
+                return line.trim() !== heading && !owns(line);
+            }).join('\n');
+            if (!rows.length) return kept;
+            return kept + (kept.endsWith('\n') ? '' : '\n') + `\n${heading}\n${rows.join('\n')}\n`;
+        };
         const writeSoldierFallbacks = (pk, languages) => {
             const sources = new Map([...(soldierFormByRp.get(pk.root) || [])].map(key => [key, ctx.translations.get(key)]));
             const noCommander = noCommanderByRp.get(pk.root);
@@ -3115,14 +3137,13 @@
             }
             soldierRoutes.set(pk.root, routes);
             const heading = `${MARK} BTA soldier form fallback`;
-            for (const { file, raw, final, added } of files) {
+            for (const { file, raw, final, added, existing } of files) {
                 if (!added.size && ![...aliases].some(key => final.has(key))) continue;
-                const kept = raw.split('\n').filter(line => {
-                    const eq = line.indexOf('=');
-                    return line.trim() !== heading && !(eq > 0 && aliases.has(line.slice(0, eq).trim()));
-                }).join('\n');
                 const rows = [...added].map(([key, value]) => `${key}=${value}`);
-                pending.set(file, rows.length ? kept.replace(/\s*$/, '\n') + `\n${heading}\n${rows.join('\n')}\n` : kept);
+                pending.set(file, writeBtaBlock(raw, heading, rows, line => {
+                    const eq = line.indexOf('=');
+                    return eq > 0 && aliases.has(line.slice(0, eq).trim());
+                }, existing?.raw));
             }
         };
         // Shop aliases are view-only keys. The original item/name entries remain the translation source.
@@ -3407,14 +3428,13 @@
                     if (valid) hasTranslation = true;
                     return originals.map((text, index) => `${combatAlias(key, index)}=${valid ? candidate : normalize(text)}`);
                 });
-                return { path, raw, rows };
+                return { path, raw, rows, existing };
             });
             if (!hasTranslation) return;
             const heading = `${MARK} BTA combat HUD`;
-            for (const { path, raw, rows } of entries) {
-                const kept = raw.split('\n').filter(line =>
-                    line.trim() !== heading && !combatAliases.has(line.split('=')[0].trim())).join('\n');
-                pending.set(path, kept.replace(/\s*$/, '\n') + `\n${heading}\n${rows.join('\n')}\n`);
+            for (const { path, raw, rows, existing } of entries) {
+                pending.set(path, writeBtaBlock(raw, heading, rows,
+                    line => combatAliases.has(line.split('=')[0].trim()), existing?.raw));
             }
             const keys = NS.btaCombatLabels.map(([key]) => [combatAlias(key, 0), combatAlias(key, 1)]);
             pending.set(hud, pending.get(hud).replace(NS.btaCombatMarker, () => `const __lfmcBtaCombatKeys = ${JSON.stringify(keys)};`));
@@ -3447,14 +3467,12 @@
                         return `${alias}=${prefix}§7_${welcomeAuto}`;
                     });
                 });
-                return { path, raw, rows };
+                return { path, raw, rows, existing };
             });
-            for (const { path, raw, rows } of files) {
-                const kept = raw.split('\n').filter(line => line.trim() !== heading &&
-                    !aliases.has(line.split('=')[0].trim())).join('\n');
-                if (!translated && kept === raw) continue;
-                const block = translated ? `\n${heading}\n${rows.join('\n')}\n` : '';
-                pending.set(path, kept + (block && !kept.endsWith('\n') ? '\n' : '') + block);
+            for (const { path, raw, rows, existing } of files) {
+                const next = writeBtaBlock(raw, heading, translated ? rows : [],
+                    line => aliases.has(line.split('=')[0].trim()), existing?.raw);
+                if (translated || next !== raw) pending.set(path, next);
             }
             if (translated) pending.set(file, patched);
         };
@@ -3495,14 +3513,10 @@
                 routes[lang] = { key, locales: localized.map(({ locale }) => locale.toLowerCase()), fallbackKeys };
             }
             for (const { path, raw, added } of files) {
-                const lines = raw.split('\n');
-                const kept = lines.filter(line => line.trim() !== heading &&
-                    !(line.trimEnd().endsWith(automatic) && aliases.has(line.split('=')[0].trim())));
-                if (!added.size && kept.length === lines.length) continue;
                 const rows = [...added].map(([key, value]) => `${key}=${value}${automatic}`);
-                const preserved = kept.join('\n');
-                pending.set(path, rows.length
-                    ? preserved.replace(/\s*$/, '\n') + `\n${heading}\n${rows.join('\n')}\n` : preserved);
+                const next = writeBtaBlock(raw, heading, rows,
+                    line => line.trimEnd().endsWith(automatic) && aliases.has(line.split('=')[0].trim()));
+                if (added.size || next !== raw) pending.set(path, next);
             }
             if (selection && routes.f_ball_sel) {
                 const labels = selection.labels.map(([id, name, key]) => {

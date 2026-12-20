@@ -114,6 +114,15 @@ function openOtherAction(player) { return LF(player, new ActionFormData()).title
     const chinese = NS.parseLang(mem.files.get('RP/texts/zh_CN.lang'));
     assert.equal(chinese.get(native.translate), '无');
     assert.equal(chinese.get('sando.ui.none'), '无');
+
+    // Move the generated form block past the user's note without leaving a gap.
+    const zh = 'RP/texts/zh_CN.lang', raw = mem.files.get(zh);
+    const start = raw.indexOf('\n## ==== addon-i18n ==== BTA soldier form fallback\n');
+    assert.ok(start > 0);
+    const note = '# custom\n\n# next\n';
+    const again = new MemFS([...original, [zh, raw + note]]);
+    await NS.runPipeline(again, { targetLangs: ['en_US', 'zh_CN'] });
+    assert.equal(again.files.get(zh), raw.slice(0, start) + note + raw.slice(start));
 }
 
 module.exports = { checkBtaSoldierForm };
