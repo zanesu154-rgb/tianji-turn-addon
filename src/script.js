@@ -12238,6 +12238,158 @@ ${btaReadLocale.replace(/^/gm, '    ')}
     }
     NS.renameNameRefsInScript = renameNameRefsInScript;
     NS.processScript = processScript;
+    // #434：先核对同一包中两张原始语言表、按玩家选表的函数和附魔菜单的导入。
+    // 三者必须成套，不能仅凭 t 或 DISPLAY_NAMES 这个名字替换用户的脚本。
+    function enchantLocaleSites(infos) {
+        const groups = [];
+        const imports = (ast, path, name, alias = name) => ast?.body.some(n =>
+            n.type === 'ImportDeclaration' && n.source.value === path && n.specifiers.some(s =>
+                s.imported?.name === name && s.local.name === alias));
+        const strings = (file, name) => {
+            const rows = new Map();
+            for (const statement of infos.get(file)?.ast?.body || []) {
+                const decl = statement.declaration || statement;
+                if (decl.kind !== 'const') continue;
+                const node = decl.declarations.find(n => n.id.name === name)?.init;
+                if (node?.type !== 'ObjectExpression') continue;
+                for (const p of node.properties) {
+                    const key = propKey(p);
+                    if (!key || p.computed || !isStr(p.value) || rows.has(key)) return new Map();
+                    rows.set(key,p.value.value);
+                }
+            }
+            return rows;
+        };
+        for (const [index, {ast}] of infos) {
+            if (!/(?:^|\/)scripts\/langs\/index\.js$/.test(index) ||
+                !imports(ast, './locales/en_US.js', 'STR', 'EN') || !imports(ast, './locales/vi_VN.js', 'STR', 'VI')) continue;
+            const root = index.slice(0,-'langs/index.js'.length);
+            const menu = root + 'ui/enchant_menu.js', catalog = root + 'data/enchant_catalog.js';
+            const ui = infos.get(menu)?.ast;
+            if (!imports(ui,'../data/enchant_catalog.js','DISPLAY_NAMES') || !imports(ui,'../langs/index.js','t')) continue;
+            const choose = ast.body.find(n => n.id?.name === 'dictionary' && n.type === 'FunctionDeclaration');
+            const select = choose?.body.body.find(n => n.type === 'ReturnStatement')?.argument;
+            const t = ast.body.find(n => n.type === 'ExportNamedDeclaration' && n.declaration?.id?.name === 't')?.declaration;
+            if (select?.type !== 'ConditionalExpression' || select.consequent.name !== 'VI' || select.alternate.name !== 'EN' ||
+                select.test.type !== 'CallExpression' || propName(select.test.callee) !== 'startsWith' || select.test.arguments[0]?.value !== 'vi' ||
+                !choose.body.body.some(n => n.declarations?.some(d => d.id.name === 'locale')) ||
+                t?.params?.[0]?.name !== 'player' || t.params[1]?.name !== 'key') continue;
+            const en = root + 'langs/locales/en_US.js', labels = strings(en,'STR');
+            const names = strings(catalog,'DISPLAY_NAMES');
+            if (!names.size || !['ui.stats','menu.slider','confirm.xp','result.cost'].every(k => labels.has(k)) ||
+                !labels.get('ui.stats').includes('{lapis}') || !labels.get('menu.slider').includes('{name}')) continue;
+            const main = root + 'main.js';
+            groups.push({index, menu, en, catalog, labels, names, select,
+                main: imports(infos.get(main)?.ast,'./langs/index.js','t') ? main : null});
+        }
+        return groups;
+    }
+    NS.enchantLocaleSites = enchantLocaleSites;
+
+    // 等两个源文件都分配到实际键后再选译文，压缩包内的文件顺序不影响结果。
+    function routeEnchantLocale(group, ctx, pending, original, lookup) {
+        const {index,menu,main,en,catalog,select} = group;
+        if (!pending.has(menu) || pending.has(index) ||
+            [original,pending.get(menu),pending.get(main)].some(s => s?.includes('__lfmcTC'))) return;
+        const parameters = s => (s.match(/\{\w+\}/g) || []).sort().join();
+        const collect = (rows, file, scope) => {
+            const out = [];
+            for (const [id,source] of rows) {
+                const k = ctx.dedupe.get(scope(id) + '\u0000' + source);
+                if (!k || !ctx.keyFiles.get(k)?.has(file)) continue;
+                const text = lookup(k);
+                if (typeof text !== 'string' || !text.trim() || text === source ||
+                    parameters(source) !== parameters(text)) continue;
+                // 预览与结算把失败的名称放进同一数组，还用这两个固定值判断整本书是否不可用。
+                if (file === catalog && (text === 'enchantable' || text === 'book')) continue;
+                out.push([id,text]);
+            }
+            return out;
+        };
+        const labels = collect(group.labels, en, id => 'xdict:script.locales:' + id);
+        const names = collect(group.names, catalog, () => 'script');
+        if (!labels.length && !names.length) return;
+        const chinese = 'const __lfmcTCChinese = l => /^zh(?:[-_]cn|[-_]hans(?:[-_]cn)?)?$/i.test(l || "");\n';
+        const dictionary = '// ---- i18n runtime (auto-generated) ----\n' + chinese +
+            'const __lfmcTCWords = Object.fromEntries(' + JSON.stringify(labels) + ');\n// ---- end i18n runtime ----\n' +
+            original.slice(0,select.start) + '__lfmcTCChinese(locale) ? __lfmcTCWords : ' + original.slice(select.start);
+
+        // 替换已核实的读操作，按本次表单的玩家选择展示名。费用、等级和冲突判断继续使用原始 id。
+        for (const file of [menu, main]) {
+            const code = pending.get(file);
+            if (!code) continue;
+            const marker = '// ---- end i18n runtime ----', start = code.indexOf(marker);
+            if (start < 0) continue;
+            const body = code.slice(start + marker.length), changes = [];
+            let ast;
+            try { ast = parse(body); } catch { continue; }
+            const edit = (n,v) => changes.push([n.start,n.end,v]);
+            const append = (n,v) => changes.push([n.end,n.end,v]);
+            const desired = ast.body.find(n => n.type === 'FunctionDeclaration' && n.id?.name === 'buildDesired');
+            const enclosing = node => {
+                let fn = node.parent;
+                while (fn && fn.type !== 'FunctionDeclaration') fn = fn.parent;
+                return fn;
+            };
+            const localizedLines = node => {
+                const fn = enclosing(node);
+                return fn?.params[0]?.name === 'player' && ['reportResult','showConfirm'].includes(fn.id?.name);
+            };
+            const uses = [], calls = [];
+            const isCall = (n,name) => n?.type === 'CallExpression' && n.callee.name === name;
+            const local = v => isCall(v,'t') && v.arguments[0]?.name === 'player' && group.labels.has(v.arguments[1]?.value);
+            let rt;
+            walk(ast, node => {
+                // 已经选过语言的成品不能再拿物品名或插值结果去做第二次字典匹配。
+                if (node.type === 'CallExpression' && /^__i18n_*$/.test(node.callee.object?.name)) {
+                    const method = propName(node.callee), [first, second] = node.arguments;
+                    const translated = method === 'BL' && first?.name === 'player' && local(second);
+                    const message = method === 'M' && first?.type === 'CallExpression' &&
+                        (propName(first.callee) === 'BL' && local(first.arguments[1]) ||
+                         propName(first.callee) === 'join' && first.callee.object?.name === 'lines' &&
+                         first.arguments[0]?.value === '\n' && localizedLines(node));
+                    if (translated || message) {
+                        rt = node.callee.object.name;
+                        edit(node.callee.object, '__lfmcTCOutput(player)');
+                    }
+                }
+                if (file !== menu || !names.length) return;
+                const read = node.type === 'MemberExpression' && node.object.name === 'DISPLAY_NAMES' &&
+                    node.computed && node.property.name === 'id' && node.parent.operator === '??' &&
+                    node.parent.left === node && node.parent.right.name === 'id';
+                if (!read && !isCall(node,'buildDesired')) return;
+                const fn = enclosing(node);
+                if (!fn) return;
+                if (read && fn === desired) uses.push(node);
+                else if (fn.params[0]?.name === 'player' &&
+                    ['showConfirm','openEnchantMenu','executeEnchants'].includes(fn.id?.name)) {
+                    if (read) edit(node, '__lfmcTCName(player,id)');
+                    else calls.push(node);
+                }
+            });
+            let prefix = chinese + 'const __lfmcTCActive = p => __lfmcTCChinese(p?.clientSystemInfo?.locale);\n';
+            if (rt) prefix += 'const __lfmcTCPlain = { BL: (p,s) => s, M: s => s };\n' +
+                'const __lfmcTCOutput = p => __lfmcTCActive(p) ? __lfmcTCPlain : ' + rt + ';\n';
+            if (file === menu && names.length) {
+                if (uses.length && desired.params.length === 3 && calls.length === 1 && calls[0].arguments.length === 3) {
+                    append(desired.params[2], ', __lfmcTCPlayer');
+                    append(calls[0].arguments[2], ', player');
+                    for (const n of uses) edit(n, '__lfmcTCName(__lfmcTCPlayer,id)');
+                }
+                prefix += 'const __lfmcTCNames = new Map(' + JSON.stringify(names) + ');\n' +
+                    'const __lfmcTCName = (p,id) => (__lfmcTCActive(p) ? __lfmcTCNames.get(id) : null) ?? DISPLAY_NAMES[id];\n';
+            }
+            if (!changes.length) continue;
+            let updated = body;
+            for (const [from,to,value] of changes.sort((a,b) => b[0]-a[0])) {
+                updated = updated.slice(0,from) + value + updated.slice(to);
+            }
+            pending.set(file,code.slice(0,start + marker.length) + '\n' + prefix + updated);
+        }
+        pending.set(index,dictionary);
+    }
+    NS.routeEnchantLocale = routeEnchantLocale;
+
     /**
      * 包作者自己的“按玩家语言返回纯文字”函数：localizeText(player, text) 这类。
      * 函数体里读 player.clientSystemInfo（或调用了这样的函数）、至少两个参数、有返回值。

@@ -249,6 +249,27 @@
         for (const [base, mapping] of groups) plan.set(base, mapping);
     }
 
+    // #434：命名模板的键由作者的完整路径决定，无需按译文的换行或颜色猜测。
+    // 附魔目录只有序号。核对整张原表后再按位置补空缺，不把后续译名向前移。
+    function planEnchantLocale(ctx, {en, catalog, labels, names}, plan) {
+        const previous = k => ctx.prevKeys.has(k) && !ctx.authorKeys?.has(k) && !ctx.referenced.has(k);
+        for (const [name,text] of labels) {
+            const base = 'script.locales.' + name, rows = ctx.seriesLog.get(base);
+            if (rows?.length !== 1 || rows[0].file !== en || rows[0].text !== text || !previous(base) ||
+                ctx.oreSources?.some(m => m.has(base) && m.get(base) !== NS.toLangValue(text))) continue;
+            plan.set(base,new Map([[rows[0].j,base]]));
+        }
+        const base = 'script.enchant_catalog.str', rows = ctx.seriesLog.get(base);
+        const values = [...names.values()], old = ctx._seriesIdx.get(base);
+        if (!old?.length || rows?.length !== values.length || new Set(values).size !== values.length ||
+            rows.some((row,i) => row.file !== catalog || row.text !== values[i])) return;
+        for (const [i,k] of old) {
+            if (!previous(k) || i >= values.length || ctx.oreSources?.some(m => m.has(k) && m.get(k) !== values[i]) ||
+                existingList(ctx.existingValues.get(k)).some(s => values.includes(s) && s !== values[i])) return;
+        }
+        plan.set(base,new Map(rows.map(({j},i) => [j, i ? base + '_' + i : base])));
+    }
+
     // #347 / #348. Translated enchantment messages and lore have few distinguishing
     // features. Check the neighboring dynamic messages before trusting the
     // original positions, including any empty positions in this export.
@@ -490,6 +511,7 @@
         if (!ctx.seriesLog || !ctx._seriesIdx) return plan;
         for (const [file, prefix] of ctx.orePanels || []) planOreControls(ctx, file, prefix, plan);
         for (const [file, prefix] of ctx.moonForms || []) planMoonForm(ctx, file, prefix, plan);
+        for (const group of ctx.enchantLocales || []) planEnchantLocale(ctx, group, plan);
         for (const [base, seq] of ctx.seriesLog) {
             const anchored = btaChoicePlan(ctx,base,seq) ||
                 waypointPlan(ctx,base,seq) || enchantmentPlan(ctx,base,seq) || requestFormPlan(ctx,base,seq);
