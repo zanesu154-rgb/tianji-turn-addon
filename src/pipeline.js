@@ -4144,7 +4144,9 @@
                     }
                     continue;
                 }
-                let out = e ? (otherChanges ? raw.replace(/\s*$/, '\n') : raw) : '';
+                // #439：词表的尾空格有意义。去掉后，重导时可能把手改的最后一个值认成原版副本。
+                let out = e ? raw : '';
+                if (e && otherChanges) out = raw.replace(stock ? /\n?$/ : /\s*$/, '\n');
                 if (added.length) out += `\n${MARK} 自动提取（源语言 ${sourceLang}${lang === sourceLang ? '' : '，待翻译'}）\n${added.join('\n')}\n`;
                 if (filled.length) out += `\n${FILL_MARK}\n${fmtFilled(filled)}\n`;
                 const path = e ? e.path : `${texts}/${lang}.lang`;

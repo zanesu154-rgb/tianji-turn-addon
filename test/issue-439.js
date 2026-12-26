@@ -66,6 +66,10 @@ module.exports = async function vanillaEnglish(NS, MemFS, check) {
         const manual = await run(input,'',{sourceLang:'ja_JP',removeJunkLang:false},{ja_JP:'menu.play=はじめる'});
         check('#439 手动指定源的独有值沿用，回退的原版英文仍不复制',manual.map.get('menu.play')==='はじめる' &&
             !manual.map.has('item.diamond.name'));
+        const tail = await run(input,fill+'\nmenu.play=Play ');
+        const repeat = await run(tail.en,tail.zh);
+        check('#439 保留文件最后一行的手工尾空格，避免重导时误认原版副本',
+            tail.map.get('menu.play')==='Play ' && repeat.map.get('menu.play')==='Play ');
         const off = await run(input,old,{fillMissing:false});
         check('#439 关闭补全保留输入数据，不另清理旧补全段',off.map.get('menu.play')==='Play' && !off.map.has('entity.creeper.name'));
     } finally {
