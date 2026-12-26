@@ -812,6 +812,10 @@
                 }
                 scriptInfos.set(p, NS.collectScriptInfo(txt));
                 const info = scriptInfos.get(p);
+                if (/(?:^|\/)scripts\/kingdom\.js$/.test(p) && !String(opt.scriptLangFields || '').trim()) {
+                    const groups = NS.kingdomTemplates(info.ast,txt);
+                    if (groups) (ctx.kingdomGroups ||= new Map()).set(p,groups);
+                }
                 if (opt.injectRuntime && prevKeys.size) {
                     const site = NS.playbackSite(info,txt);
                     if (site) {
@@ -1029,8 +1033,8 @@
                 }
             }
         }
-        if (indexedLanguages.size || hudSeries.size || collections.size || equipmentTables.size || nameSites.some(s => s.prefix)) ctx.indexedTables = {
-            files: new Set([...indexedLanguages, ...dialogueScripts]), hudSeries, hudFiles, collections, equipmentTables, next: new Map(), authorKeys,
+        if (indexedLanguages.size || ctx.kingdomGroups || hudSeries.size || collections.size || equipmentTables.size || nameSites.some(s => s.prefix)) ctx.indexedTables = {
+            files: new Set([...indexedLanguages, ...dialogueScripts, ...(ctx.kingdomGroups?.keys() || [])]), hudSeries, hudFiles, collections, equipmentTables, next: new Map(), authorKeys,
             sources: Array.from(packLangs.values(), langs => langs.get('en_US')?.map)
                 .concat(looseRows.get(looseRoot + 'texts/en_US.lang'), inspectionSources).filter(Boolean),
             scripts: new Set([...scriptInfos.keys()].filter(file => indexedPacks.has(packOf(file)))),
@@ -2226,8 +2230,16 @@
 
         // Only suppress dictionary-only allocations. Shared display keys keep their original
         // identity and are attributed to the consuming script in the translation workbook.
-        const indexedOnly = new Set();
-        if (indexedLanguages.size) {
+        const indexedOnly = new Set(ctx.kingdomInactive);
+        for (const [key,file] of ctx.kingdomDuplicates || []) {
+            const owners = ctx.keyFiles.get(key);
+            if (owners?.size !== 1 || !owners.has(file) || authorKeys.has(key) || ctx.referenced.has(key)) continue;
+            indexedOnly.add(key);
+            ctx.entries.delete(key);
+            ctx.claimed.delete(key);
+            ctx.keyFiles.delete(key);
+        }
+        if (indexedLanguages.size || indexedOnly.size) {
             for (const [key, owners] of ctx.keyFiles) {
                 const row = ctx.entries.get(key);
                 const callers = [...owners].filter(f => !indexedLanguages.has(f));
@@ -3938,6 +3950,13 @@
                 if (e && ctx.sourceOverride.size) raw = raw.replace(/^([ \t]*[^#\s=][^=\r\n]*)=([^\r\n]*)$/gm, (line, k, v) => {
                     const o = ctx.sourceOverride.get(k.trim());
                     if (!o || !entries.has(k.trim())) return line;
+                    if (o.kingdom) {
+                        // 旧版把英文原文复制给所有语言。只替换标记区内仍为该原文的行。
+                        const text = o.kingdom.get(lang);
+                        if (!text || authorKeys.has(k.trim()) || v !== toLangValue(o.value) || text === o.value) return line;
+                        overN++;
+                        return k + '=' + toLangValue(text);
+                    }
                     if (o.commandValues) {
                         const at = v.search(/##|\t#/);
                         const text = at < 0 ? v : v.slice(0, at);
@@ -4079,6 +4098,14 @@
         for (const [p, c] of pending) fs.writeText(p, c);
 
         // ---------------- 10. 翻译工作包 ----------------
+        // #436：旧稿按原表的整套编号回填。只给译者列出新增或仍缺目标列的行。
+        if (ctx.kingdomGroups) {
+            const targets = opt.targetLangs.filter(lang => lang !== sourceLang);
+            for (const [key,row] of ctx.entries) {
+                if (ctx.kingdomGroups.has(row.file) && ctx.claimed.has(key) && targets.length &&
+                    targets.every(lang => keyLangs.get(key)?.has(lang))) ctx.entries.delete(key);
+            }
+        }
         if (ctx.manualNames) ctx.untranslatable.push(...ctx.manualNames);
         const trLangs = [...new Set([...ctx.translations.values()].flatMap(m => [...m.keys()]))];
         const rows = [['key', 'source_text', 'file', 'type', ...trLangs.map(l => `existing_${l}`)]];
