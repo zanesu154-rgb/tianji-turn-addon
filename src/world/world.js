@@ -1099,7 +1099,20 @@
         const sourceLang = detectLang(session);
         let packDir = null;
         const ex = session.existingPack;
-        if (ctx.entries.size && ex) {
+        // #429：上次生成的键若原文完全相同，会被直接复用，不在新键清单里。
+        // 只用这次实际分配的原文补缺，不从旧译文猜原文，也不改变分配和导出顺序。
+        const sources = new Map(ctx.entries);
+        if (ex && opt.fillMissing !== false) {
+            for (const [id, key] of ctx.dedupe) {
+                if (sources.has(key) || !ctx.prevKeys.has(key)) continue;
+                const sep = id.indexOf('\0');
+                const scope = id.slice(0, sep);
+                if (scope !== 'command' && scope !== 'world') continue;
+                const value = id.slice(sep + 1);
+                if (ctx.existingValues.get(key)?.has(value)) sources.set(key, { value });
+            }
+        }
+        if (sources.size && ex) {
             // 追加到之前生成的资源包：已有内容（含译文）原样保留
             packDir = ex.dir;
             const langs = [...new Set([...ex.langs.keys(), ...opt.targetLangs, sourceLang, 'en_US'])];
@@ -1107,7 +1120,7 @@
             for (const l of langs) {
                 const e = ex.langs.get(l);
                 // 这个语言文件里已有的键（含译文）不再追加，避免后写的原文覆盖译文
-                const rows = [...ctx.entries].filter(([k]) => !(e && e.map.has(k))).map(([k, en]) => `${k}=${NS.toLangValue(en.value)}`);
+                const rows = [...sources].filter(([k]) => !(e && e.map.has(k))).map(([k, en]) => `${k}=${NS.toLangValue(en.value)}`);
                 added = Math.max(added, rows.length);
                 const head = e ? e.raw.replace(/\s*$/, '\n') : `pack.name=${levelName} - Texts\npack.description=Translations for ${levelName}\n`;
                 if (e && !rows.length) continue;
