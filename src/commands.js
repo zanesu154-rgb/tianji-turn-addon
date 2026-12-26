@@ -57,13 +57,42 @@
         return [s.substring(st, i), i];
     }
 
-    /** 找到真正执行的那条命令的起点（跳过开头的 / 和 execute ... run） */
-    function findCommandStart(cmd) {
-        let i = skipWs(cmd, 0);
+    // #429：旧版 execute 没有 run。先读完整目标和三个坐标，避免把台词里的 run 当成分隔符。
+    const POSITION = /^(?:[~^]|[~^]?[+-]?(?:\d+(?:\.\d*)?|\.\d+))$/;
+    function legacyStart(cmd, i) {
+        const target = skipWs(cmd, i);
+        const end = readTarget(cmd, target, false, true);
+        if (end <= target || !/\s/.test(cmd[end] || '')) return -1;
+        const name = cmd.slice(target, end);
+        if (name[0] === '@') {
+            if (!/^@(?:[aeprsvnc]|initiator)(?:\s*\[|$)/i.test(name)) return -1;
+        } else if (name[0] !== '"') {
+            if (!/^\w+$/.test(name) || /^(as|at|in|align|anchored|positioned|rotated|facing|if|unless|run)$/i.test(name)) return -1;
+        }
+        i = end;
+        let local = 0;
+        for (let n = 0; n < 3; n++) {
+            const [coord, next] = readWord(cmd, skipWs(cmd, i));
+            if (!POSITION.test(coord)) return -1;
+            if (coord[0] === '^') local++;
+            i = next;
+        }
+        return local === 0 || local === 3 ? skipWs(cmd, i) : -1;
+    }
+
+    function commandLocation(cmd) {
+        let i = skipWs(cmd, 0), legacy = false;
         if (cmd[i] === '/') i++;
         for (let guard = 0; guard < 20; guard++) {
-            const [w] = readWord(cmd, i);
-            if (w.toLowerCase() !== 'execute') return i;
+            const [w, end] = readWord(cmd, i);
+            if (w.toLowerCase() !== 'execute') return { start: i, legacy };
+            const old = legacyStart(cmd, end);
+            if (old >= 0) {
+                legacy = true;
+                i = old;
+                if (cmd[i] === '/') i++;
+                continue;
+            }
             // 在 execute 里找 run（跳过选择器方括号和引号）
             let depth = 0, inStr = false, found = -1;
             for (let j = i + 7; j < cmd.length; j++) {
@@ -77,11 +106,15 @@
                     break;
                 }
             }
-            if (found < 0) return -1;
+            if (found < 0) return null;
             i = skipWs(cmd, found);
             if (cmd[i] === '/') i++;
         }
-        return -1;
+        return null;
+    }
+
+    function findCommandStart(cmd) {
+        return commandLocation(cmd)?.start ?? -1;
     }
 
     // #229: "as" changes the sender only as an execute clause. Skip the
@@ -317,12 +350,14 @@
      */
     function translateCommand(cmd, ctx, baseKey, file, opts = {}) {
         if (typeof cmd !== 'string' || !cmd.trim()) return { cmd, changed: false };
-        const start = findCommandStart(cmd);
-        if (start < 0) return { cmd, changed: false };
+        const location = commandLocation(cmd);
+        if (!location) return { cmd, changed: false };
+        const { start, legacy } = location;
 
         const prefix = cmd.substring(0, start);
         const [kwRaw, afterKw] = readWord(cmd, start);
         const kw = kwRaw.toLowerCase();
+        if (legacy && kw !== 'say') return { cmd, changed: false };
         const meta = { file, kind: 'command', scope: 'command', punct: true };   // 命令里的文字都是显示给玩家的，"???"、"Spawnpoint_Save" 这类也翻译
 
         if (kw === 'title') {
@@ -408,7 +443,7 @@
             const target = isTell ? cmd.substring(tStart, tEnd) : '@a';
             const text = cmd.substring(skipWs(cmd, tEnd)).replace(/\s+$/, '');
             const mode = ctx.sayMode || 'keep';
-            const sender = kw === 'say' && mode === 'tellraw' && opts.sender && executesAsEntity(prefix)
+            const sender = legacy || (kw === 'say' && mode === 'tellraw' && opts.sender && executesAsEntity(prefix))
                 ? undefined : opts.sender;
             const conv = mode !== 'keep' ? convertSay(text, target, mode, ctx, baseKey, meta, sender, kw === 'me') : null;
             if (conv) return { ...conv, cmd: prefix + conv.cmd, changed: true };
