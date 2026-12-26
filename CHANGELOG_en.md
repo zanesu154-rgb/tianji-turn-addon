@@ -4,10 +4,11 @@ Grouped by date; each day shows the last version of that day (the current versio
 
 [简体中文](CHANGELOG.md)
 
-## 2026.12.27-251 (2026-12-27)
+## 2026.12.27-252 (2026-12-27)
 
 ### Fixed
 
+- Clarify the fallback order for missing resource pack entries and add tests for source selection and reimported translations. Conversion behavior is unchanged (#438).
 - Fill missing names for boss equipment, colorblind aids, administrator-issued barrels and placement hints in Diversity. Other hidden entries keep their existing filters (#437).
 - Group the built-in kingdom menu templates in Sieged by English source key. Keep per-language arguments, unique branches, and previously edited translations (#436).
 - Restore translated text in The Acknowledgment before recoloring and composing pages and recipe lists. Reconvert the original pack with translated language files. Missing rows keep the selected book language (#435).
