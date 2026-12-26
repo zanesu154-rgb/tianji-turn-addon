@@ -547,6 +547,61 @@ const ${rt}_equipmentTag = (name, c) => {
             !(id.startsWith('itemGive[') && to.includes('|'));
     };
 
+    // #430：这两个自定义命令字段在 server 2.1 和 2.5 中只接受字符串。
+    // 注册发生在启动阶段，没有可供查询语言的玩家。只消费明确启用的固定译文。
+    function bakeCommandStrings(ast, exact, patterns, bakeOf, overrides, render) {
+        const field = (obj, key) => obj?.properties?.find(p => propKey(p) === key && p.kind === 'init')?.value;
+        const callbacks = new Set();
+        const bake = n => {
+            if (!n || overrides.has(n)) return;
+            if (n.type === 'ConditionalExpression') { bake(n.consequent); bake(n.alternate); return; }
+            const template = n.type === 'TemplateLiteral';
+            if (!isStr(n) && !template) return;
+            const parts = template ? n.quasis.map(q => q.value.cooked) : [n.value];
+            const keys = new Set(parts.length === 1
+                ? exact.filter(([s]) => s === parts[0]).map(([,k]) => k)
+                : patterns.filter(([,lits,order]) => !order && lits.length === parts.length &&
+                    lits.every((s,i) => s === parts[i])).map(([k]) => k));
+            if (keys.size !== 1) return;
+            const text = bakeOf([...keys][0]);
+            if (typeof text !== 'string' || !text.trim() || text === parts[0] && parts.length === 1) return;
+
+            // 只接受原有的参数且各出现一次。先按原顺序求值和转字符串，再按译文顺序拼接。
+            const used = new Set(), output = [];
+            for (const s of text.split(/(%%|%\d+\$[sd]|%[sd])/)) {
+                const slot = /^%(?:(\d+)\$)?[sd]$/.exec(s);
+                if (!slot) { output.push(JSON.stringify(s === '%%' && template ? '%' : s)); continue; }
+                const i = Number(slot[1]) - 1;
+                if (!Number.isInteger(i) || i < 0 || i >= parts.length - 1 || used.has(i)) return;
+                used.add(i);
+                output.push('v[' + i + ']');
+            }
+            if (used.size !== parts.length - 1) return;
+            if (!used.size) overrides.set(n, () => JSON.stringify(text));
+            else overrides.set(n, () => {
+                const args = n.expressions.map(e => '`${' + render(e) + '}`');
+                return '((...v) => ' + output.join(' + ') + ')(' + args.join(', ') + ')';
+            });
+        };
+        walk(ast, n => {
+            if (n.type === 'CallExpression' && propName(n.callee) === 'registerCommand') {
+                const registry = n.callee.object;
+                if (registry.name !== 'customCommandRegistry' && propName(registry) !== 'customCommandRegistry') return;
+                const [command, fn] = n.arguments;
+                const name = field(command, 'name');
+                if (!isStr(name) || !name.value.includes(':') || !field(command, 'permissionLevel')) return;
+                bake(field(command, 'description'));
+                if (fn?.type === 'ArrowFunctionExpression' || fn?.type === 'FunctionExpression') callbacks.add(fn);
+            }
+            if (n.type !== 'ObjectExpression' || !callbacks.size) return;
+            let fn = n.parent;
+            if (fn.type === 'ReturnStatement') {
+                while (fn && !/Function/.test(fn.type)) fn = fn.parent;
+            }
+            if (callbacks.has(fn) && field(n, 'status')) bake(field(n, 'message'));
+        });
+    }
+
     // #171: the receiver tutorial reuses TextPrimitive objects. Keep the
     // original text in its event queue and cache, baking only the two displays.
     function bakeReceiverLabels(ast, exact, bakeOf, overrides) {
@@ -8548,6 +8603,9 @@ ${feedbackAdapter}        read(text,rules) {
         }
         if (injectRuntime && opts.bakeOf && /(?:^|\/)scripts\/rc_bv\/main\.js$/.test(file)) {
             bakeReceiverLabels(ast, exact, opts.bakeOf, overrides);
+        }
+        if (injectRuntime && opts.bakeOf && src.includes('registerCommand')) {
+            bakeCommandStrings(ast, exact, patterns, opts.bakeOf, overrides, render);
         }
         if (!usesGL) srcPats.length = 0;
         const hasRegistrations = exact.length > 0 || patterns.length > 0 || srcPats.length > 0 || deferredTopics.length > 0;

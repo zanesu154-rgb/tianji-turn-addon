@@ -4,10 +4,11 @@ Grouped by date; each day shows the last version of that day (the current versio
 
 [简体中文](CHANGELOG.md)
 
-## 2026.12.26-243 (2026-12-26)
+## 2026.12.26-244 (2026-12-26)
 
 ### Fixed
 
+- Use fixed Chinese text for custom command descriptions and result messages when runtime injection and Chinese text baking are enabled. Keep the source on missing translations or mismatched arguments (#430).
 - Localize say after a legacy execute target and coordinates, keep the original executor and restore missing world language rows from the active source when filling gaps (#429).
 - Keep shorthand subtitle and form tooltip properties valid when injecting runtime translation (#428).
 
