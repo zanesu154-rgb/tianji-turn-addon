@@ -966,7 +966,10 @@
                 const free = k => !this.entries.has(k) && !this.referenced.has(k) && !this.claimed.has(k) &&
                     (!this.used.has(k) || (this.prevKeys.has(k) && !indexed.authorKeys.has(k) &&
                         indexed.sources.every(m => !m.has(k) || originals.includes(m.get(k)))));
+                const slot = this.kingdomSlots?.get(base)?.get(value);
+                if (slot && free(slot)) key = slot;
                 for (const original of originals) {
+                    if (key) break;
                     key = this._valIdx.get(original)?.find(k => this._seriesPos.get(base)?.has(k) && free(k) &&
                         indexed.sources.some(m => m.get(k) === original));
                     if (key) break;

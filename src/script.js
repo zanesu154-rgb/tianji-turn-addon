@@ -9008,6 +9008,8 @@ ${feedbackAdapter}        read(text,rules) {
         if (injectRuntime && opts.bakeOf && src.includes('registerCommand')) {
             bakeCommandStrings(ast, exact, patterns, opts.bakeOf, overrides, render);
         }
+        const kg = ctx.kingdomGroups?.get(file);
+        if (kg) groupKingdomTemplates(ctx,file,kg,exact,patterns,expandChoices);
         if (!usesGL) srcPats.length = 0;
         const hasRegistrations = exact.length > 0 || patterns.length > 0 || srcPats.length > 0 || deferredTopics.length > 0;
         if (overrides.size === 0 && !hasRegistrations) return { content: source, changed: false };
@@ -12254,7 +12256,183 @@ ${btaReadLocale.replace(/^/gm, '    ')}
         return { text: out, n };
     }
     NS.renameNameRefsInScript = renameNameRefsInScript;
-    NS.processScript = processScript;
+    // #436：整段和拆行会占用不同的编号，切换注入也会让部分提示移入其他系列。
+    // 在隔离上下文中重放布局，按同键同原文的数量选择。词典已译完时仍可用表外提示核实。
+    function kingdomHistory(source, file, ctx, opts) {
+        const series = /^script\.kingdom\.(?:fmt|str|rawtext|lore|body)(?:_\d+)?$/;
+        if (![...ctx.prevKeys].some(k => series.test(k))) return;
+        const layout = (splitNewlines,injectRuntime) => {
+            const probe = new NS.ExtractContext({splitNewlines});
+            probe.dedupe = new Map(ctx.dedupe);
+            processScript(source,file,probe,{...opts,injectRuntime});
+            const slots = new Map();
+            let hits = 0;
+            for (const [key,{value}] of probe.entries) if (series.test(key)) {
+                const text = NS.toLangValue(value);
+                if (ctx.prevKeys.has(key) && ctx.existingValues.get(key)?.has(text)) hits++;
+                slots.set(key,text);
+            }
+            return {slots,hits};
+        };
+        let best = -1, current, other;
+        for (const split of [ctx.splitNewlines,!ctx.splitNewlines]) {
+            const a = layout(split,opts.injectRuntime), b = layout(split,!opts.injectRuntime);
+            if (Math.max(a.hits,b.hits) <= best) continue;
+            best = Math.max(a.hits,b.hits);
+            ctx.splitNewlines = split;
+            current = a.slots;
+            other = b.hits > a.hits ? b.slots : null;
+        }
+        if (!other) return;
+        const active = new Set(current.values());
+        const plan = new Map();
+        for (const base of ['script.kingdom.fmt','script.kingdom.rawtext','script.kingdom.lore']) {
+            const byValue = new Map(), previous = new Map();
+            for (const [key,value] of other) if (key === base || key.startsWith(base + '_')) {
+                previous.set(key,value);
+                byValue.set(value,byValue.has(value) ? null : key);
+            }
+            let i = previous.size;
+            for (const [key,value] of current) if (key === base || key.startsWith(base + '_')) {
+                if (!byValue.has(value)) {
+                    byValue.set(value,i ? base + '_' + i : base);
+                    i++;
+                }
+            }
+            // 暂时不用的格式以后切回还会用到。已有人工译文留在原文件。
+            for (const [key,value] of previous) if (!active.has(value) && ctx.prevKeys.has(key) &&
+                [...(ctx.existingValues.get(key) || [])].some(v => v !== value)) {
+                ctx.claimed.add(key);
+                (ctx.kingdomInactive ||= new Set()).add(key);
+            }
+            plan.set(base,byValue);
+        }
+        return plan;
+    }
+
+    NS.processScript = function (source, file, ctx, opts) {
+        if (!ctx.kingdomGroups?.has(file)) return processScript(source,file,ctx,opts);
+        const before = ctx.splitNewlines;
+        try {
+            ctx.kingdomSlots = kingdomHistory(source,file,ctx,opts);
+            return processScript(source,file,ctx,opts);
+        } finally {
+            ctx.kingdomSlots = undefined;
+            ctx.splitNewlines = before;
+        }
+    };
+    // #436：_KG 的字符串已经由通用多语表处理。这里只补处理 kgT 实际选择的模板。
+    // 只接受各分支使用相同参数、表达式和换行位置的条目。缺失的分支仍按原方式提取。
+    function kingdomTemplates(ast, source) {
+        const body = ast?.body || [];
+        const fn = body.find(n => n.type === 'FunctionDeclaration' && n.id?.name === 'kgT');
+        const dict = body.flatMap(n => n.declarations || []).find(d => d.id.name === '_KG')?.init;
+        if (!fn || dict?.type !== 'ObjectExpression') return;
+        const vars = fn.body.body.flatMap(n => n.declarations || []);
+        const get = name => vars.find(d => d.id.name === name)?.init;
+        const select = get('dict'), value = get('val');
+        const lookup = (n,id) => n?.type === 'MemberExpression' && n.computed && n.property.name === id;
+        const fallback = n => propName(n) === 'en_US' && n.object.name === '_KG';
+        const result = fn.body.body.find(n => n.type === 'ReturnStatement')?.argument?.consequent;
+        if (select?.operator !== '??' || !lookup(select.left,'locale') || select.left.object.name !== '_KG' ||
+            !fallback(select.right) || value?.operator !== '??' || !lookup(value.left,'key') ||
+            value.left.object.name !== 'dict' || !lookup(value.right,'key') || !fallback(value.right.object) ||
+            result?.callee?.name !== 'val' || result.arguments[0]?.type !== 'SpreadElement' ||
+            result.arguments[0].argument.name !== 'args') return;
+        const fields = new Map();
+        for (const prop of dict.properties) {
+            const locale = propKey(prop);
+            if (!/^[a-z]{2}_[A-Z]{2}$/.test(locale) || prop.value.type !== 'ObjectExpression' || fields.has(locale)) return;
+            const values = new Map();
+            for (const p of prop.value.properties) {
+                const k = propKey(p);
+                if (k == null || values.has(k)) return;
+                values.set(k,p.value);
+            }
+            fields.set(locale,values);
+        }
+        if (!fields.has('en_US') || fields.size < 2) return;
+        const groups = [];
+        for (const key of fields.get('en_US').keys()) {
+            const group = new Map();
+            let signature;
+            for (const [locale,values] of fields) {
+                const value = values.get(key), arrow = value?.type === 'ArrowFunctionExpression';
+                const node = arrow ? value.body : value;
+                if (node?.type !== 'TemplateLiteral' || (!arrow && node.expressions.length)) break;
+                const shape = JSON.stringify([arrow && value.params.map(n => source.slice(n.start,n.end)),
+                    node.expressions.map(n => source.slice(n.start,n.end)),
+                    node.quasis.map(q => q.value.cooked.split('\n').length)]);
+                if (signature && signature !== shape) break;
+                signature = shape;
+                group.set(locale,node);
+            }
+            if (group.size === fields.size) groups.push(group);
+        }
+        return groups.length ? groups : undefined;
+    }
+    NS.kingdomTemplates = kingdomTemplates;
+
+    // 先照常分配整句、分行、条件颜色对应的旧键，再把同一位置的匹配规则指向英文源键。
+    // 不按字符集过滤。相同的成品对应多个原文或已有独立译稿时，保留独立规则。
+    function groupKingdomTemplates(ctx, file, groups, exact, patterns, expand) {
+        const registered = new Set([...exact.map(x => x[1]), ...patterns.map(x => x[0])]);
+        const variants = node => {
+            const parts = flattenConcat(node), result = [];
+            for (const row of expand(parts) || [parts]) {
+                result.push(partsToValue(row));
+                for (const line of splitLines(row)) {
+                    const text = partsToValue(line);
+                    result.push(line.some(p => p.expr) ? text : text.trim());
+                }
+            }
+            return result;
+        };
+        const find = value => {
+            if (!value) return;
+            const key = ctx.dedupe.get('script\0' + NS.dedentCode(value));
+            if (registered.has(key) && /^script\.kingdom\.(?:str|fmt)(?:_\d+)?$/.test(key) &&
+                ctx.keyFiles.get(key)?.has(file) && !ctx.indexedTables.authorKeys.has(key)) return key;
+        };
+        const aliases = new Map(), sources = new Set(), translations = new Map();
+        for (const group of groups) {
+            const english = variants(group.get('en_US'));
+            for (const [lang,node] of group) {
+                const rows = variants(node);
+                if (rows.length !== english.length) continue;
+                for (let i = 0; i < rows.length; i++) {
+                    const dest = find(english[i]), text = rows[i];
+                    if (!dest || !text.trim()) continue;
+                    sources.add(dest);
+                    if (!translations.has(dest)) translations.set(dest,new Map());
+                    const labels = translations.get(dest);
+                    labels.set(lang,labels.has(lang) && labels.get(lang) !== text ? null : text);
+                    const key = find(text);
+                    if (!key || key === dest) continue;
+                    aliases.set(key,aliases.has(key) && aliases.get(key) !== dest ? null : dest);
+                }
+            }
+        }
+        for (const [key,labels] of translations) {
+            for (const [lang,value] of labels) if (value != null) ctx.addTranslation(key,lang,value);
+            if (ctx.prevKeys.has(key) && labels.has('en_US') && !ctx.sourceOverride.has(key)) {
+                ctx.sourceOverride.set(key,{value:labels.get('en_US'), kingdom:labels});
+            }
+        }
+        for (const [key,dest] of aliases) {
+            const row = ctx.entries.get(key);
+            const old = ctx.existingValues.get(key);
+            if (!dest || !row || sources.has(key) || ctx.referenced.has(key) ||
+                old && [...old].some(v => v !== NS.toLangValue(row.value))) {
+                aliases.delete(key);
+                continue;
+            }
+            (ctx.kingdomDuplicates ||= new Map()).set(key,file);
+        }
+        for (const row of exact) if (aliases.has(row[1])) row[1] = aliases.get(row[1]);
+        for (const row of patterns) if (aliases.has(row[0])) row[0] = aliases.get(row[0]);
+    }
+
     // #435：这两张数据表只给同目录中带书页协议的表单使用。
     // 识别选择器和导入，普通的 GUIDE 对象或同名脚本不参与。
     NS.ackBooks = function (infos) {
