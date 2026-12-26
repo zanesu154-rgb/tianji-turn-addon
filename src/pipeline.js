@@ -369,6 +369,61 @@
         return {panels,orders,player,fallback:fallback[0],base:'script.' + fileBaseOf(owner) + '.str'};
     }
 
+    // #437：超维的装备、辅助方块和放置限制在创造栏外显示。只采用同包函数
+    // 实际发放的物品及其提示，不能把 clear、setblock 或盔甲架上的物品当作玩家名称。
+    async function diversityNames(bp, defs, source, fs, allFiles, packOf) {
+        const local = v => typeof v.id === 'string' && v.id.startsWith('div:') && packOf(v.file) === bp;
+        const blocks = new Map(defs.blocks.filter(local).map(b => [b.id,b]));
+        const gear = new Map(defs.items.filter(v => v.hidden && local(v)).map(v => [v.id,v]));
+        if (!blocks.size && !gear.size) return;
+        const names = new Set();
+        const add = (key,field) => {
+            if (field === key && source.get(key)?.trim()) names.add(key);
+        };
+        const block = id => {
+            const def = blocks.get(id);
+            if (def?.hidden) add('tile.' + id + '.name',def.displayKey);
+        };
+        const folder = (bp.root ? bp.root + '/' : '') + 'functions/';
+        for (const name of ['boss/replace_boss_weapons','hub/give_red_items','admin/give_barrels',
+            'adventure/give_king_heads','adventure/load_source_furnaces']) {
+            const path = folder + name + '.mcfunction';
+            if (!allFiles.includes(path) || packOf(path) !== bp) continue;
+            for (const raw of (await fs.readText(path)).split(/[\r\n]+/)) {
+                const line = raw.trim();
+                if (!line || line.startsWith('#')) continue;
+                if (name === 'boss/replace_boss_weapons') {
+                    const start = NS.findCommandStart(line);
+                    if (start < 0 || !/^execute\s+as\s+@s(?:\[hasitem=\{[^{}\[\]]+\}\])?\s+run\s+$/.test(line.slice(0,start))) continue;
+                    const swap = /^replaceitem\s+entity\s+@s\s+(slot\.(?:weapon\.mainhand|armor\.\w+))\s+0\s+(div:\w+)$/.exec(line.slice(start));
+                    if (!swap) continue;
+                    const item = gear.get(swap[2])?.data['minecraft:item'].components;
+                    if (swap[1] === 'slot.weapon.mainhand' ? item?.['minecraft:hand_equipped'] !== true :
+                        item?.['minecraft:wearable']?.slot !== swap[1]) continue;
+                    const field = item['minecraft:display_name'];
+                    add('item.' + swap[2] + '.name',typeof field === 'string' ? field : field?.value);
+                } else if (name === 'hub/give_red_items') {
+                    const give = /^give\s+@a\[tag=ClosestPlayer\]\s+(div:\w+)(?:\s+1\s+0(?:\s+(\{.*\}))?)?$/.exec(line);
+                    if (!give) continue;
+                    if (give[2]) try { JSON.parse(give[2]); } catch { continue; }
+                    block(give[1]);
+                } else if (name === 'admin/give_barrels') {
+                    const give = /^give\s+@s\s+(div:\w+)$/.exec(line);
+                    if (give) block(give[1]);
+                } else {
+                    // 可放置的头颅在背包内也会列出支撑方块。
+                    const give = /^(?:give\s+@s|replaceitem\s+block(?:\s+(?:~|~?-?\d+)){3}\s+slot\.container\s+0)\s+(div:\w+)\s+1\s+0\s+(\{.*\})$/.exec(line);
+                    if (!give || !blocks.has(give[1])) continue;
+                    let data;
+                    try { data = JSON.parse(give[2]); } catch { continue; }
+                    const ids = (data['minecraft:can_place_on'] || data.can_place_on)?.blocks;
+                    if (Array.isArray(ids)) for (const id of ids) block(id);
+                }
+            }
+        }
+        return names;
+    }
+
     // #371: 按本次仍共享标题的脚本分组。只有同一行为包内、文件名能唯一定位的
     // 脚本才可沿用原来的共享键。无关脚本、已删除的脚本都不参与。
     function matchSharedTitles(ctx, scripts, packOf, pairOf, packLangs) {
@@ -2334,6 +2389,11 @@
             const source = packLangs.get(rp.root)?.get('en_US')?.map;
             if (!source) continue;
             const bp = packs.find(p => p.root === root);
+            const names = await diversityNames(bp,info.defs,source,fs,allFiles,packOf);
+            if (names?.size) {
+                if (!displayedItems.has(rp)) displayedItems.set(rp,new Set());
+                for (const key of names) displayedItems.get(rp).add(key);
+            }
             const candidates = new Set();
             const sling = 'sg_vtng:slingshot', emptySling = sling+'_empty';
             const tank = /^rc:(?:empty_tank|(?:water|lava)_tank_(?:[1-7]|full))$/;
