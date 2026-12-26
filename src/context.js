@@ -750,7 +750,7 @@
             return splitAs(key);
         }
 
-        _alloc(baseKey, text, { file = '', kind = '', scope = null, numbered = false, itemPrefix = '', playback = null, nameAlias = true } = {}) {
+        _alloc(baseKey, text, { file = '', kind = '', scope = null, numbered = false, itemPrefix = '', playback = null, nameAlias = true, matchLangLines = false } = {}) {
             text = dedentCode(text);
             const base = sanitizeKey(baseKey);
             if (scope) {
@@ -931,8 +931,9 @@
                 const free = (k) => !reserved?.has(k) && !this.claimed.has(k) && !this.entries.has(k) && !this.referenced.has(k);
                 const pos = this._seriesPos.get(base);
                 let hit = owner ? owner[0] : null, hitI = owner ? -1 : Infinity;
+                // #431：地图菜单里的多行原文在语言文件中以 \n 保存，直接匹配后不再参与译文猜测。
                 const exact = this._valIdx.get(text) ||
-                    (indexed?.scripts.has(file) && text.includes('\n') && this._valIdx.get(NS.toLangValue(text))) || [];
+                    ((matchLangLines || indexed?.scripts.has(file)) && text.includes('\n') && this._valIdx.get(NS.toLangValue(text))) || [];
                 const equivalent = numbered ? this._valIdx.get(numberedValue(text, numbered)) || [] : [];
                 for (const k of exact.concat(equivalent)) {
                     if (!free(k)) continue;

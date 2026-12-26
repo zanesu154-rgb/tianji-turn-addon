@@ -547,6 +547,119 @@ const ${rt}_equipmentTag = (name, c) => {
             !(id.startsWith('itemGive[') && to.includes('|'));
     };
 
+    // #431：地图的英文名称还用于查找、选中状态和图标反查。只在显示时转换。
+    function seedMapDisplay(rt) {
+        function button(label) {
+            const distance = / \d+m$/.exec(label);
+            if (!distance) return rt.M(label);
+            const name = rt.M(label.slice(0, distance.index));
+            return typeof name === 'string' ? label : { rawtext: [name, { text: distance[0] }] };
+        }
+        function field(label) {
+            if (typeof label !== 'string' || !label.trim()) return label;
+            const height = / \(Y [~\d.-]+\)$/.exec(label);
+            const value = rt.B(height ? label.slice(0, height.index) : label);
+            if (!value.trim() || /[\r\n]/.test(value)) return label;
+            return height ? value + height[0] : value;
+        }
+        function result(text, done, busy) {
+            // 地名可能含空格。先用计数和距离划分字段，避免把地名末尾当成另一个群系。
+            const m = /^(.+) (\d+)\/(\d+)(\+?), (\d+) blocks$/.exec(text);
+            if (!m) return field(text);
+            const fmt = m[4] ? busy : done;
+            if (!fmt) return text;
+            const args = [m[1], m[2], m[3], m[5]];
+            return fmt.replace(/%%|%([1-4])\$[sd]/g, (_, i) => i ? args[i - 1] : '%');
+        }
+        return { button, field, result };
+    }
+
+    function seedMapLayout(ast, palette) {
+        const functions = new Map(ast.body.filter(n => n.type === 'FunctionDeclaration').map(n => [n.id.name, n]));
+        if (!['biomeLabel','showFindBiome','gridPick','showModeList','hudRenderRaw'].every(k => functions.has(k)) ||
+            !ast.body.some(n => n.type === 'ImportDeclaration' && n.source.value === './palette.js' &&
+                n.specifiers.some(s => s.imported?.name === 'BIOME_NAMES' && s.local.name === 'BIOME_NAMES'))) return false;
+        const table = palette.body.flatMap(n => n.declaration?.declarations || [])
+            .find(d => d.id.name === 'BIOME_NAMES')?.init;
+        if (table?.type !== 'ObjectExpression') return false;
+        return { functions, table };
+    }
+
+    function seedMapLabels(ast, { functions, table }, ctx, exact, patterns, meta, keyBase, overrides, renderOrig, rt, bake) {
+        // 用调色表中的标识生成稳定的键。既有名称（例如村庄类型）沿用原来的译文。
+        const seen = new Set(exact.map(([s]) => s));
+        for (const p of table.properties) {
+            if (!/^\d+$/.test(propKey(p)) || !isStr(p.value) || !/^[a-z][a-z0-9_]*$/.test(p.value.value)) continue;
+            const id = p.value.value;
+            const label = id.split('_').map(s => s.charAt(0).toUpperCase() + s.slice(1)).join(' ');
+            if (seen.has(label)) continue;
+            exact.push([label, ctx.alloc(keyBase('biome.' + id), label, meta('biome'))]);
+            seen.add(label);
+        }
+        const display = rt + '_seedMap';
+        walk(functions.get('gridPick').body, n => {
+            if (n.type !== 'CallExpression' || propName(n.callee) !== 'button') return;
+            const label = n.arguments[0];
+            if (label?.operator === '+' && propName(label.right) === 'label' && overrides.has(label))
+                overrides.set(label, () => display + '.button(' + renderOrig(label) + ')');
+        });
+        walk(functions.get('showModeList').body, n => {
+            if (!n.computed || n.object?.name !== 'LABELS' || propName(n.property) !== 'type') return;
+            const item = n.property.object;
+            if (item.type !== 'Identifier') return;
+            const v = item.name;
+            overrides.set(n, () => '(' + v + '.type === "visited" && BIOME_NAMES[' + v + '.b] !== undefined ? biomeLabel(' +
+                v + '.b) : ' + renderOrig(n) + ')');
+        });
+        // 保护已拼好的地图协议，尤其是动作栏尾部的切换标记。
+        const frames = new Map();
+        walk(ast, n => {
+            if (n.type === 'VariableDeclarator' && n.id.type === 'Identifier' && n.init?.callee?.name === 'hudRender')
+                frames.set(n.parent.parent, n.id.name);
+            if (n.type !== 'CallExpression' || !['setTitle','setActionBar'].includes(propName(n.callee))) return;
+            const [title, opts] = n.arguments;
+            const sub = opts?.properties?.find(p => propKey(p) === 'subtitle')?.value;
+            for (let scope = n.parent; scope && !/Function/.test(scope.type); scope = scope.parent) {
+                if (!frames.has(scope)) continue;
+                const id = frames.get(scope);
+                if (title?.object?.name === id && propName(title) === (propName(n.callee) === 'setTitle' ? 'title' : 'bar')) {
+                    overrides.delete(title);
+                    if (sub?.object?.name === id && propName(sub) === 'sub') overrides.delete(sub);
+                }
+                break;
+            }
+        });
+        const progress = sep => {
+            const parts = ['', ' ', '/', sep, ' blocks'];
+            const entry = patterns.find(([,lits,order]) => !order && lits.length === parts.length &&
+                lits.every((s,i) => s === parts[i]));
+            const fmt = entry && bake(entry[0]);
+            if (typeof fmt !== 'string' || /[\r\n]/.test(fmt)) return null;
+            const slots = [...fmt.matchAll(/%%|%(?:(\d+)\$)?[sd]/g)].filter(m => m[0] !== '%%');
+            return slots.map(m => m[1]).sort().join(',') === '1,2,3,4' ? fmt : null;
+        };
+        // 必须在作者截断、补空格和计算气泡宽度之前写入纯文本。完整的标题是界面协议。
+        if (bake) walk(functions.get('hudRenderRaw').body, n => {
+            if (n.operator === '||' && propName(n.left) === 'label' && n.right?.object?.name === 'LABELS' &&
+                propName(n.right.property) === 'type' && n.right.property.object.name === n.left.object.name) {
+                overrides.set(n, () => display + '.field(' + renderOrig(n) + ')');
+            }
+            if (n.type !== 'CallExpression') return;
+            const arg = n.arguments[0], fn = n.callee.name;
+            if (!arg) return;
+            const dim = propName(arg) === 'name' && arg.object.object?.name === 'DIMS';
+            if ((fn === 'hf' && (dim || arg.name === 'sBio')) ||
+                (fn === 'fld' && arg.name === 'sBio') || fn === 'centerPad') {
+                overrides.set(arg, () => display + '.field(' + renderOrig(arg) + ')');
+            } else if (fn === 'fld' && arg.name === 'sFind') {
+                const args = [progress(', '), progress('+, ')].map(v => JSON.stringify(v));
+                overrides.set(arg, () => display + '.result(' + renderOrig(arg) + ', ' + args.join(', ') + ')');
+            } else if (fn === 'tipLabel' && n.parent.left?.name === 'tipName') {
+                overrides.set(n, () => display + '.field(' + renderOrig(n) + ')');
+            }
+        });
+    }
+
     // #430：这两个自定义命令字段在 server 2.1 和 2.5 中只接受字符串。
     // 注册发生在启动阶段，没有可供查询语言的玩家。只消费明确启用的固定译文。
     function bakeCommandStrings(ast, exact, patterns, bakeOf, overrides, render) {
@@ -6115,7 +6228,8 @@ function ${tag}Bar(lines, entries, sep) {
             });
         };
 
-        const meta = (hint) => ({ file, kind: 'script', scope: 'script', hint });
+        const seedMap = injectRuntime && opts.seedPalette && src.includes('vsmh:') && seedMapLayout(ast, opts.seedPalette);
+        const meta = (hint) => ({ file, kind: 'script', scope: 'script', hint, matchLangLines: !!seedMap && hint === 'str' });
         const keyBase = (hint) => `script.${fb}.${hint}`;
         const native = injectRuntime ? info.nativeDisplays || collectNativeDisplays(ast, source) : null;
         const ore = native?.ore;
@@ -8604,6 +8718,7 @@ ${feedbackAdapter}        read(text,rules) {
         if (injectRuntime && opts.bakeOf && /(?:^|\/)scripts\/rc_bv\/main\.js$/.test(file)) {
             bakeReceiverLabels(ast, exact, opts.bakeOf, overrides);
         }
+        if (seedMap) seedMapLabels(ast, seedMap, ctx, exact, patterns, meta, keyBase, overrides, renderOrig, RT, opts.bakeOf);
         if (injectRuntime && opts.bakeOf && src.includes('registerCommand')) {
             bakeCommandStrings(ast, exact, patterns, opts.bakeOf, overrides, render);
         }
@@ -8679,6 +8794,7 @@ ${feedbackAdapter}        read(text,rules) {
             body = body.slice(nl + 1);
         }
         if (adventure) body = adventure + body;
+        if (seedMap) body = `const ${RT}_seedMap = (${seedMapDisplay})(${RT});\n` + body;
         if (structured && body.includes(RT + '_rows(')) body = `function ${RT}_rows(value, kind) {
     if (typeof value !== "string" || !value.includes("\\n") ||
         (kind === "guide" && !/\\n§7[^\\n]+§r\\n§7[^\\n]+§r/.test(value))) return ${RT}.T(value);
