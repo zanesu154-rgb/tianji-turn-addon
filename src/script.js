@@ -6607,6 +6607,11 @@ function ${tag}Bar(lines, entries, sep) {
                             for (const prop of a.properties) {
                                 if (prop.type === 'Property' && !prop.computed && spec.optKeys.includes(prop.key.name || prop.key.value)) {
                                     transformSinkExpr(prop.value, hint);
+                                    // In a shorthand property the key and value have the same source span.
+                                    if (prop.shorthand && overrides.has(prop.value)) {
+                                        const key = src.slice(prop.key.start, prop.key.end);
+                                        overrides.set(prop, () => `${key}: ${render(prop.value)}`);
+                                    }
                                 }
                             }
                         });
