@@ -1740,7 +1740,22 @@
         for (const {ack, guide} of books) {
             const files = new Set([...scriptInfos.keys()].filter(p => p === ack.path || p === guide.path));
             (ctx.bookTables ||= new Map()).set(ack.path,ack.base).set(guide.path,guide.base);
-            if (books.length === 1) for (const [from,to] of dialogueOrder(files,prevKeys,authorKeys) || []) bookOrder.set(from,to);
+            if (books.length !== 1) continue;
+            // 先读到的语言可能只翻了配方或目录中的一项。以同时覆盖两表、
+            // 已标记键最多的一份稿为准，避免多种语言的并集颠倒共享文字的归属。
+            let best;
+            for (const langs of packLangs.values()) for (const {map} of langs.values()) {
+                const keys = new Set();
+                let a = false, g = false;
+                for (const k of map.keys()) {
+                    if (!prevKeys.has(k) || authorKeys.has(k) || !/^script\.(ack|guide)_data\.str(?:_\d+)?$/.test(k)) continue;
+                    keys.add(k);
+                    if (k.startsWith(ack.base)) a = true;
+                    if (k.startsWith(guide.base)) g = true;
+                }
+                if (a && g && (!best || keys.size > best.size)) best = keys;
+            }
+            for (const [from,to] of dialogueOrder(files,best || prevKeys,authorKeys) || []) bookOrder.set(from,to);
         }
         const scriptOrder = opt._panelOrder || ctx.alignPlan?.get('#nativeOrder') ||
             (bookOrder.size ? bookOrder : null) ||

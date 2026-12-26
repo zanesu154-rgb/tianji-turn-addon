@@ -102,6 +102,17 @@ module.exports = async function bookSpreads(NS, MemFS, check) {
     const guarded=await run([[en,old],[zh,patch(unsafe)]]);
     check('#435 译文不能冒充标题协议或页面标志',guarded.api.A(who('es')).cats[0].title==='A chapter es'&&
         guarded.api.readPages(who(),0).head.endsWith?.('Twin stars en|§5湖畔'));
+    // 两份表都有同文名。先读只有配方标题的法语稿时，仍以完整稿恢复这两个文件的先后。
+    const shared=files.map(([p,s])=>[p,p===ack?s.replace(/"Twin stars [a-z]+"/g,'"Shared compass"'):
+        p===guide?s.replace(/"Paper note [a-z]+"/g,'"Shared compass"'):s]);
+    const basis=await run([],{},shared), fr='RP/texts/fr_FR.lang';
+    const common=[...basis.en].find(([,s])=>s==='Shared compass')?.[0];
+    const prior=await basis.fs.readText(zh);
+    const partial=prior.split(/\r?\n/).filter(s=>!s.startsWith('script.')||s.endsWith('=Bright tools en')).join('\n');
+    const mixed=await run([[fr,partial],[zh,prior.replace(common+'=Shared compass',common+'=共享罗盘')]],
+        {targetLangs:['en_US','zh_CN','fr_FR']},shared);
+    check('#435 部分语言先读不改变完整稿中重复名称的归属',common&&mixed.api.G(who()).names.note==='共享罗盘'&&
+        mixed.api.A(who()).cats[0].entries[1].title==='共享罗盘'&&mixed.en.get(common)==='Shared compass');
     const baked=await run([],{bakeZh:true,bakeLang:Object.fromEntries(words)});
     check('#435 固定写入时也可用上传译稿',baked.api.G(who('pt','en_US')).names['lab:orb']==='月亮石');
     const off=await run(bi,{injectRuntime:false}), fields=await run(bi,{scriptLangFields:'off'});
