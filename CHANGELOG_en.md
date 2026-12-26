@@ -4,10 +4,11 @@ Grouped by date; each day shows the last version of that day (the current versio
 
 [简体中文](CHANGELOG.md)
 
-## 2026.12.27-253 (2026-12-27)
+## 2026.12.27-254 (2026-12-27)
 
 ### Fixed
 
+- Exclude Canopy slash command aliases from the player input sheet. Keep chat rules with identical text and leave command registration and script event handling unchanged (#440).
 - Keep stock English menu and item names out of other locales in legacy resource packs matching the 1.9.0.5 dictionary. Preserve custom names and translations, and remove unchanged vanilla copies from old autofill sections on reimport (#439).
 - Clarify the fallback order for missing resource pack entries and add tests for source selection and reimported translations. Conversion behavior is unchanged (#438).
 - Fill missing names for boss equipment, colorblind aids, administrator-issued barrels and placement hints in Diversity. Other hidden entries keep their existing filters (#437).
