@@ -2584,6 +2584,29 @@ function ${tag}Bar(lines, entries, sep) {
         });
     }
 
+    // #440: Canopy's VanillaCommand registers each alias with the custom
+    // command registry. Limit the exception to that imported API and its
+    // top-level command descriptors, never to an ID spelling or a whole file.
+    function commandAliases(ast, row, aliases) {
+        const site = row.parent;
+        if (propKey(aliases) !== 'aliases' || site?.type !== 'NewExpression' ||
+            site.arguments.length !== 1 || site.arguments[0] !== row ||
+            site.parent.type !== 'ExpressionStatement' || site.parent.parent !== ast) return false;
+        const imported = (local, name, module) => local?.type === 'Identifier' && ast.body.some(n =>
+            n.type === 'ImportDeclaration' && module.test(n.source.value) &&
+            n.specifiers.some(s => s.local.name === local.name && s.imported?.name === name));
+        if (!imported(site.callee, 'VanillaCommand', /^\.\.?\/(?:[^/]+\/)*canopy\/(?:Canopy|commands\/VanillaCommand)(?:\.js)?$/)) return false;
+        const fields = new Map(row.properties.map(p => [propKey(p), p.value]));
+        if (fields.has(null) || fields.size !== row.properties.length ||
+            [...fields.keys()].some(k => /^(keywords?|synonyms)$/i.test(k))) return false;
+        const level = fields.get('permissionLevel'), callback = fields.get('callback');
+        const command = n => isStr(n) && /^[a-z0-9_.-]+:[a-z0-9_.-]+$/.test(n.value);
+        return command(fields.get('name')) && propName(level) &&
+            imported(level.object, 'CommandPermissionLevel', /^@minecraft\/server$/) &&
+            ['Identifier','FunctionExpression','ArrowFunctionExpression'].includes(callback?.type) &&
+            aliases.value.elements?.length && aliases.value.elements.every(command);
+    }
+
     function collectInputTables(ast, file, inputs) {
         const rows = [];
         moonChatInputs(ast, file, rows);
@@ -2606,6 +2629,7 @@ function ${tag}Bar(lines, entries, sep) {
                     /^(answers?|responses?|replies|reply|text|message)$/i.test(propKey(p) || '') && name === 'a');
                 const pp = get('p'), kp = get('k'), ap = get('a');
                 if (!pp && !kp) return;
+                if (!pp && !ap && commandAliases(ast, n, kp)) return;
                 const arr = (prop) => !prop ? [] : prop.value.type === 'ArrayExpression' ? prop.value.elements.filter(Boolean) : [prop.value];
                 const regs = arr(pp).filter(e => e.type === 'Literal' && e.regex);
                 const kws = arr(kp).filter(isStr).map(e => e.value);
