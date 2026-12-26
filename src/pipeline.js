@@ -2331,6 +2331,15 @@
             if (placeholders.length) log(`为 ${placeholders.length} 个没有名称的物品/方块/实体生成了占位名称（按 ID 推测，建议人工确认）`, 'warn');
         }
 
+        // #441: discard the reserved slots unless another display owns them.
+        for (const key of ctx.protocolTags || []) {
+            if (authorKeys.has(key) || ctx.referenced.has(key)) continue;
+            ctx.entries.delete(key);
+            ctx.keyFiles.delete(key);
+            ctx.hiddenKeys.add(key);
+            ctx.claimed.delete(key);
+        }
+
         // #224: discard only allocations still exclusive to request headers.
         // Keep the numbering gap so later UI labels retain their identities.
         for (const [key,value] of ctx.requestHeaders || []) {

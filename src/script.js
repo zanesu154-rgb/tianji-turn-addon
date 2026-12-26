@@ -2607,6 +2607,113 @@ function ${tag}Bar(lines, entries, sep) {
             aliases.value.elements?.length && aliases.value.elements.every(command);
     }
 
+    // #441: mark individual protocol literals, never blacklist a word.
+    // Require a local const table and account for every read before suppressing it.
+    function protocolLists(ast, source) {
+        const skip = new WeakSet(), joined = new Set(), labels = new Map(), constants = new WeakMap();
+        const tags = source.includes('hasTag') && source.includes('join');
+        const faces = source.includes('face') && (source.includes('minecraft:block_face') || source.includes('getBlock'));
+        if (!tags && !faces) return { skip, joined, labels, constants };
+        const byScope = new WeakMap();
+        const uses = (scope, id) => {
+            if (!byScope.has(scope)) {
+                const table = new Map();
+                walk(scope, n => {
+                    if (n.type !== 'Identifier') return;
+                    const p = n.parent;
+                    // In direction.direction only the object reads the loop variable.
+                    if (p.type === 'MemberExpression' && !p.computed && p.property === n) return;
+                    if (!table.has(n.name)) table.set(n.name, []);
+                    table.get(n.name).push(n);
+                });
+                byScope.set(scope, table);
+            }
+            return (byScope.get(scope).get(id.name) || []).filter(n => n !== id);
+        };
+        const method = (n, name) => n?.type === 'CallExpression' && propName(n.callee) === name;
+        const gate = call => {
+            if (!method(call, 'some') || call.arguments.length !== 1) return false;
+            const fn = call.arguments[0], param = fn.params?.[0]?.name;
+            if (!param || fn.params.length !== 1) return false;
+            let test = fn.body;
+            if (test.operator === '===' && test.right.value === true) test = test.left;
+            if (test.type === 'ChainExpression') test = test.expression;
+            return method(test, 'hasTag') && test.arguments.length === 1 && test.arguments[0].name === param;
+        };
+        const directionUse = (loop, kind) => {
+            const id = loop.left.declarations?.[0]?.id;
+            if (id?.type !== 'Identifier') return false;
+            let compared = false, placed = false, location;
+            for (const ref of uses(loop.body, id)) {
+                const member = ref.parent, next = member.parent, key = propName(member);
+                if (member.object !== ref) return false;
+                if (key === 'face' && ['===','!=='].includes(next.operator)) {
+                    compared = true;
+                } else if (kind === 'direction' && key === kind && method(next, 'withState') &&
+                    next.arguments[0]?.value === 'minecraft:block_face' && next.arguments[1] === member) {
+                    placed = true;
+                } else if (kind === 'offset' && key === kind && ['x','y','z'].includes(propName(next)) &&
+                    next.parent.operator === '+' && propKey(next.parent.parent) === propName(next)) {
+                    const dest = next.parent.parent.parent.parent;
+                    if (dest.type !== 'VariableDeclarator' || !dest.id.name || (location && location !== dest.id)) return false;
+                    location = dest.id;
+                } else return false;
+            }
+            if (location) {
+                const refs = uses(loop.body, location);
+                placed = refs.length === 1 && method(refs[0].parent, 'getBlock') && refs[0].parent.arguments[0] === refs[0];
+            }
+            return compared && placed;
+        };
+        walk(ast, decl => {
+            if (decl.type !== 'VariableDeclarator' || decl.parent.kind !== 'const' ||
+                decl.id.type !== 'Identifier' || decl.init?.type !== 'ArrayExpression') return;
+            const scope = decl.parent.parent, rows = decl.init.elements;
+            if (rows.length < 2 || rows.some(r => !r)) return;
+            if (tags && scope === ast && rows.every(n => isStr(n) && /^[A-Za-z0-9_.-]+$/.test(n.value))) {
+                const refs = uses(ast, decl.id);
+                if (refs.length !== 2 || refs.some(r => r.parent.object !== r)) return;
+                const calls = refs.map(r => r.parent.parent);
+                const join = calls.find(n => method(n,'join'));
+                if (!calls.some(gate) || join?.parent.type !== 'TemplateLiteral' ||
+                    join.arguments.length !== 1 || !isStr(join.arguments[0]) || !/^[\s\/,·|&+-]+$/.test(join.arguments[0].value)) return;
+                for (const n of rows) {
+                    skip.add(n);
+                    if (!labels.has(n.value)) labels.set(n.value, []);
+                }
+                // Preserve just the whole tag argument, even when another UI
+                // independently registers each word for translation.
+                const text = rows.map(n => n.value).join(join.arguments[0].value);
+                joined.add(text);
+                // The runtime can also try the following punctuation as part of the argument.
+                const index = join.parent.expressions.indexOf(join);
+                const suffix = join.parent.quasis[index + 1].value.cooked;
+                if (/^[.!?]+$/.test(suffix)) joined.add(text + suffix);
+                return;
+            }
+            if (!faces || scope.type !== 'BlockStatement' ||
+                !rows.every(r => r.type === 'ObjectExpression' && r.properties.length === 2)) return;
+            const field = (row, key) => row.properties.find(p => propKey(p) === key)?.value;
+            const kind = field(rows[0],'direction') ? 'direction' : 'offset';
+            const names = rows.map(r => field(r,'face'));
+            if (!names.every(n => isStr(n) && /^(North|South|East|West|Up|Down)$/.test(n.value))) return;
+            if (!rows.every(r => kind === 'direction' ? isStr(field(r,kind)) : field(r,kind)?.type === 'ObjectExpression')) return;
+            const refs = uses(scope,decl.id), loop = refs[0]?.parent;
+            if (refs.length !== 1 || loop.type !== 'ForOfStatement' || loop.right !== refs[0] || !directionUse(loop,kind)) return;
+            names.forEach(n => skip.add(n));
+        });
+        if (labels.size) walk(ast, decl => {
+            if (decl.type !== 'VariableDeclarator' || decl.parent.kind !== 'const' ||
+                decl.id.type !== 'Identifier' || !isStr(decl.init) || !labels.has(decl.init.value)) return;
+            const block = decl.parent.parent, refs = uses(ast, decl.id);
+            if (!['Program','BlockStatement'].includes(block.type) || !refs.every(r =>
+                r.start >= block.start && r.end <= block.end && r.parent.type === 'CallExpression' &&
+                r.parent.arguments.includes(r))) return;
+            for (const r of refs) constants.set(r, decl.init.value);
+        });
+        return { skip, joined, labels, constants };
+    }
+
     function collectInputTables(ast, file, inputs) {
         const rows = [];
         moonChatInputs(ast, file, rows);
@@ -6812,6 +6919,7 @@ function ${tag}Bar(lines, entries, sep) {
             return true;
         }
 
+        const protocol = protocolLists(ast, src);
         /** 处理一个“显示参数”表达式 */
         function transformSinkExpr(e, hint, achvOK) {
             if (!e || e.type === 'SpreadElement') return;
@@ -6828,7 +6936,7 @@ function ${tag}Bar(lines, entries, sep) {
                     if (els) {
                         markHandled(e);
                         if (els.length) overrides.set(e, () => `{"rawtext":[${els.join(',')}]}`);
-                    }
+                    } else if (isStr(e)) protocol.labels.get(e.value)?.push(e);
                     return;
                 }
             }
@@ -6840,6 +6948,7 @@ function ${tag}Bar(lines, entries, sep) {
             if (e.type === 'ParenthesizedExpression') { transformSinkExpr(e.expression, hint); return; }
             if (e.type === 'ObjectExpression' || e.type === 'Literal' || e.type === 'ArrowFunctionExpression' ||
                 e.type === 'FunctionExpression' || e.type === 'ArrayExpression') return;
+            if (e.type === 'Identifier') protocol.labels.get(protocol.constants.get(e))?.push(e);
             wrapM(e);
         }
 
@@ -7420,6 +7529,7 @@ function ${tag}Bar(lines, entries, sep) {
         });
         for (const v of [...cmdVars]) if (v.length < 4 || declCount.get(v) !== 1) cmdVars.delete(v);
         const isTechPosition = (node) => {
+            if (protocol.skip.has(node)) return true;
             const p = node.parent;
             if (!p) return false;
             if (inputOwned(node)) return true;
@@ -8184,7 +8294,22 @@ function ${tag}Bar(lines, entries, sep) {
                     if (body && body.type === 'CallExpression' && propName(body.callee) === 'includes' && body.callee.object.type === 'ArrayExpression') arr = body.callee.object;
                 }
                 if (!arr || !arr.elements.length || !arr.elements.every(x => isStr(x) && /^[A-Za-z][A-Za-z ]{1,24}$/.test(x.value))) continue;
-                for (const x of arr.elements) if (!ctx.isKey(x.value)) forceText(x.value);
+                for (const x of arr.elements) {
+                    if (ctx.isKey(x.value)) continue;
+                    if (!protocol.skip.has(x)) { forceText(x.value); continue; }
+                    // Keep the original ordinal for shared labels and later words.
+                    // Only a separate display argument gets a runtime mapping.
+                    const targets = protocol.labels.get(x.value);
+                    if (!targets.length) {
+                        ctx.alloc(keyBase('word'), x.value, { ...meta('word'), protocolTag:true });
+                        continue;
+                    }
+                    forceText(x.value);
+                    const key = exact.find(([v]) => v === x.value)[1];
+                    for (const arg of targets) if (isStr(arg)) {
+                        overrides.set(arg, () => JSON.stringify({rawtext:[{translate:key}]}));
+                    }
+                }
             }
         });
         // Waypoint icons and access modes share one word series. Only
@@ -9063,6 +9188,7 @@ ${feedbackAdapter}        read(text,rules) {
             if (previews.length) prelude += `const ${RT}_preview = new Map(${JSON.stringify(previews)});\n`;
             if (soldierEntries.length) prelude += `${RT}.regForm(${JSON.stringify(soldierEntries)});\n`;
             if (numbered.length) prelude += `${RT}.regNumbered(${JSON.stringify(numbered)});\n`;
+            if (protocol.joined.size) prelude += `${RT}.keep(${JSON.stringify([...protocol.joined])}, []);\n`;
             if ((opts.uiCompared && opts.uiCompared.size) || (opts.uiPrefixes && opts.uiPrefixes.size)) prelude += `${RT}.keep(${JSON.stringify([...(opts.uiCompared || [])])}, ${JSON.stringify([...(opts.uiPrefixes || [])])});\n`;
             const own = {};
             if (humanizers) {
