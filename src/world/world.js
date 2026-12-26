@@ -123,6 +123,19 @@
         if (typeof s !== 'string' || !/^\s*\{\s*"rawtext"/.test(s)) return null;
         try { return JSON.parse(s); } catch (e) { return null; }
     }
+    // #443: some written books store a literal line break as the sole
+    // substitution argument. Recover that one form for parsing only.
+    function parseBookPage(text) {
+        const raw = parseRawJson(text);
+        if (raw || !/^\s*\{\s*"rawtext"/.test(text) || !/[\r\n]/.test(text)) return raw;
+        const escaped = text.replace(/("with"\s*:\s*\[\s*)"([\r\n]+)"(?=\s*\])/g,
+            (_, prefix, breaks) => prefix + JSON.stringify(breaks));
+        if (escaped === text) return null;
+        const page = parseRawJson(escaped);
+        return Array.isArray(page?.rawtext) && page.rawtext.some(part =>
+            typeof part?.translate === 'string' && Array.isArray(part.with) &&
+            part.with.length === 1 && typeof part.with[0] === 'string' && /^[\r\n]+$/.test(part.with[0])) ? page : null;
+    }
     function textToRaw(ctx, text, baseKey, meta) {
         const existing = parseRawJson(text);
         if (existing) return ctx.processRawMessage(existing, baseKey, meta) ? JSON.stringify(existing) : null;
@@ -168,7 +181,11 @@
         // 成书正文 → 翻译键（游戏内实测有效）。存储的 JSON 受每页 256 字符限制，超长时退回为单个键
         const bookPage = (path, text, keyBase, where) => {
             if (!text) return;
-            if (parseRawJson(text)) { const ex = parseRawJson(text); if (ctx.processRawMessage(ex, keyBase, meta)) setS(path, JSON.stringify(ex)); return; }
+            const page = parseBookPage(text);
+            if (page) {
+                if (ctx.processRawMessage(page, keyBase, meta)) setS(path, JSON.stringify(page));
+                return;
+            }
             // 先估算按行拆分后的 JSON 长度，超出就直接整页一个键（避免分配用不到的键）
             const nLines = text.split('\n').length;
             const est = 16 + nLines * (keyBase.length + 26) + (nLines - 1) * 14;
