@@ -585,14 +585,122 @@ const ${rt}_equipmentTag = (name, c) => {
         return { functions, table };
     }
 
+    // 两份原包的入口都是英文。通用语言猜测没有足够的词判断短名称。
+    function inputLanguages(phrases) {
+        const [source, ...aliases] = phrases;
+        if (/^[\x20-\x7e]+$/.test(source) && /[a-z]/i.test(source))
+            return [...new Set(['en_US', ...langsOf(aliases)])];
+        return langsOf(phrases);
+    }
+
+    function seedBiomeName(id) {
+        return /^[a-z][a-z0-9_]*$/.test(id) ? id.split('_').map(s => s.charAt(0).toUpperCase() + s.slice(1)).join(' ') : '';
+    }
+
+    // #432：仅从地图实际筛选的候选集列出输入。保留作者的维度、顺序和英文判断。
+    function seedSearchInputs(ast, layout, opts, file, rows, exact, overrides, renderOrig, rt) {
+        const { functions, table } = layout;
+        const value = (tree, key) => tree?.body.flatMap(n => (n.declaration || n).declarations || [])
+            .find(d => d.id.name === key)?.init;
+        const imported = (name, path, tree) => ast.body.some(n => n.type === 'ImportDeclaration' && n.source.value === path &&
+            n.specifiers.some(s => s.imported?.name === name && s.local.name === name)) && value(tree, name);
+        const numbers = list => (list || []).filter(n => n?.type === 'Literal' && Number.isInteger(n.value)).map(n => n.value);
+        const scripts = opts.seedSources;
+        const types = imported('TYPES', './gen/structures.js', scripts.structures);
+        const nether = imported('NETHER_IDS', './gen/nether_end.js', scripts.dimensions);
+        const end = imported('END_IDS', './gen/nether_end.js', scripts.dimensions);
+        const structures = new Set((types?.properties || []).map(propKey).filter(Boolean));
+        const ids = new Set([...numbers(value(ast, 'SURFACE_BIOMES')?.elements), ...numbers(value(ast, 'CAVE_BIOMES')?.elements),
+            ...numbers(nether?.elements), ...numbers(end?.properties?.map(p => p.value))]);
+        const find = functions.get('findTypes');
+        if (find) walk(find.body, n => {
+            if (n.type === 'CallExpression' && propName(n.callee) === 'push' && n.callee.object.name === 'out' &&
+                n.arguments.length === 1 && isStr(n.arguments[0])) structures.add(n.arguments[0].value);
+        });
+        const names = new Map();
+        for (const [s,k] of exact) if (!names.has(s)) names.set(s,k);
+        let code = '';
+        // 该版本定义了输入框却没有调用者。沿用列表和回调，仅在有译名时追加末项。
+        const prompt = functions.get('searchThen'), menu = functions.get('showModeFind');
+        let used = false;
+        if (prompt && menu) walk(ast, n => { if (n.type === 'CallExpression' && n.callee.name === 'searchThen') used = true; });
+        function entry(fn, map, key) {
+            if (!prompt || !menu || used || prompt.params.length !== 4 ||
+                fn.params.map(p => p.name).join(',') !== 'player,m,q,page') return;
+            let opened = false;
+            walk(menu.body, n => {
+                if (n.type === 'CallExpression' && n.callee.name === fn.id.name && n.arguments.length === 2) opened = true;
+            });
+            if (!opened) return;
+            const call = fn.body.body.find(n => n.expression?.callee?.name === 'gridPick')?.expression;
+            if (!call) return;
+            const [, , title, list, , choose] = call.arguments;
+            if (list?.name !== 'entries' || !isStr(title?.alternate) || choose?.type !== 'ArrowFunctionExpression' ||
+                choose.body.type !== 'BlockStatement' || choose.params[1]?.type !== 'Identifier') return;
+            const option = map + '_option';
+            code += 'const ' + option + ' = { label: "Type a name", icon: "textures/ui/vsm/tool_find" };\n';
+            overrides.set(list, () => '(!q && entries.some(row => ' + map + '.has(String(row.' + key +
+                '))) ? entries.concat(' + option + ') : entries)');
+            overrides.set(choose.body, () => '{ if (' + choose.params[1].name + ' === ' + option + ') { m.menu = true; ' +
+                'return searchThen(player, m, ' + JSON.stringify(title.alternate.value) + ', text => ' + fn.id.name +
+                '(player, m, text, 0)); }' + renderOrig(choose.body).slice(1));
+        }
+        function search(fn, biome, entries, stage) {
+            if (!fn || !entries?.properties) return;
+            let site, key;
+            walk(fn.body, n => {
+                if (n.type !== 'CallExpression' || propName(n.callee) !== 'includes' ||
+                    n.arguments.length !== 1 || n.arguments[0].name !== 'q') return;
+                const lower = n.callee.object;
+                if (propName(lower.callee) !== 'toLowerCase' || lower.arguments.length) return;
+                const source = lower.callee.object;
+                const id = biome ? source.callee?.name === 'biomeLabel' && source.arguments[0]
+                    : source.computed && source.object?.name === 'LABELS' && source.property;
+                if (id?.type !== 'Identifier') return;
+                const or = n.parent;
+                if (or.operator !== '||' || or.left.operator !== '!' || or.left.argument.name !== 'q' || or.right !== n) return;
+                const filter = or.parent.operator === '&&' ? or.parent.parent : or.parent;
+                if (filter.type !== 'ArrowFunctionExpression' || filter.params[0]?.name !== id.name ||
+                    propName(filter.parent.callee) !== 'filter') return;
+                const pool = filter.parent.callee.object;
+                if (biome ? pool.name !== 'pool' : !find || pool.callee?.name !== 'findTypes') return;
+                site = n;
+                key = id.name;
+            });
+            if (!site) return;
+            const aliases = [];
+            for (const p of entries.properties) {
+                const id = propKey(p);
+                if (!id || !isStr(p.value) || !(biome ? /^\d+$/.test(id) && ids.has(+id) : structures.has(id))) continue;
+                const name = biome ? seedBiomeName(p.value.value) : p.value.value;
+                if (!name) continue;
+                const phrases = [name];
+                const text = opts.injectRuntime !== false && opts.bakeOf && names.has(name) && opts.bakeOf(names.get(name));
+                if (typeof text === 'string' && text.trim() && !/[\r\n§]|%(?:\d+\$)?[sd]/.test(text) &&
+                    text.trim().toLowerCase() !== name.toLowerCase()) {
+                    phrases.push(text.trim());
+                    aliases.push([id, text.trim().toLowerCase()]);
+                }
+                rows.push({ file, kind: '搜索', stage, target: id, answer: '', phrases, keywords: [], langs: inputLanguages(phrases), regex: '' });
+            }
+            if (!aliases.length) return;
+            const map = rt + '_' + stage;
+            entry(fn, map, biome ? 'b' : 't');
+            code += 'const ' + map + ' = new Map(' + JSON.stringify(aliases) + ');\n';
+            overrides.set(site, () => '(' + renderOrig(site) + ' || (' + map + '.get(String(' + key + ')) || "").includes(q))');
+        }
+        search(functions.get('showFindStructure'), false, value(ast, 'LABELS'), 'structure_search');
+        search(functions.get('showFindBiome'), true, table, 'biome_search');
+        return code;
+    }
+
     function seedMapLabels(ast, { functions, table }, ctx, exact, patterns, meta, keyBase, overrides, renderOrig, rt, bake) {
         // 用调色表中的标识生成稳定的键。既有名称（例如村庄类型）沿用原来的译文。
         const seen = new Set(exact.map(([s]) => s));
         for (const p of table.properties) {
-            if (!/^\d+$/.test(propKey(p)) || !isStr(p.value) || !/^[a-z][a-z0-9_]*$/.test(p.value.value)) continue;
-            const id = p.value.value;
-            const label = id.split('_').map(s => s.charAt(0).toUpperCase() + s.slice(1)).join(' ');
-            if (seen.has(label)) continue;
+            if (!/^\d+$/.test(propKey(p)) || !isStr(p.value)) continue;
+            const id = p.value.value, label = seedBiomeName(id);
+            if (!label || seen.has(label)) continue;
             exact.push([label, ctx.alloc(keyBase('biome.' + id), label, meta('biome'))]);
             seen.add(label);
         }
@@ -2427,8 +2535,58 @@ function ${tag}Bar(lines, entries, sep) {
         return internal;
     }
 
+    // #432：从聊天订阅追到具体角色判断。只导出字面量，不改写消息或合并重复分支。
+    function moonChatInputs(ast, file, rows) {
+        const match = /(?:^|\/)scripts\/no_moon\/chat\/talk_(alone|billy|dark|error_code|nothing_left)\.js$/.exec(file);
+        if (!match) return;
+        const actor = match[1];
+        const name = {alone:'AloneChat', billy:'BillyChat', dark:'DarkChat', error_code:'ErrorChat',
+            nothing_left:'TalkNothingLeft'}[actor] + 'Procedure_execute';
+        const fn = ast.body.map(n => n.declaration).find(n => n?.type === 'FunctionDeclaration' && n.id.name === name);
+        if (!fn || fn.params.at(-1)?.name !== 'text') return;
+        let connected = false;
+        walk(ast, n => {
+            if (n.type !== 'CallExpression' || propName(n.callee) !== 'subscribe') return;
+            const event = n.callee.object, callback = n.arguments[0];
+            if (propName(event) !== 'chatSend' || !['beforeEvents','afterEvents'].includes(propName(event.object)) ||
+                event.object.object.name !== 'world' || !callback?.params?.[0]?.name) return;
+            walk(callback.body, c => {
+                if (c.type !== 'CallExpression' || c.callee.name !== name || c.arguments.length !== fn.params.length) return;
+                const text = c.arguments.at(-1);
+                if (propName(text) === 'message' && text.object.name === callback.params[0].name) connected = true;
+            });
+        });
+        if (!connected) return;
+        const lower = fn.body.body.flatMap(n => n.kind === 'const' ? n.declarations : [])
+            .find(d => propName(d.init?.callee) === 'toLowerCase' && d.init.callee.object.name === 'text')?.id.name;
+        const conditions = new Set();
+        walk(fn.body, n => {
+            if (n.type !== 'IfStatement') return;
+            walk(n.test, child => { if (child.type === 'Identifier') conditions.add(child.name); });
+        });
+        let order = 0;
+        walk(fn.body, n => {
+            const exact = n.operator === '===';
+            if (!exact && !(n.type === 'CallExpression' && propName(n.callee) === 'includes' && n.arguments.length === 1)) return;
+            const input = exact ? n.left : n.callee.object, value = exact ? n.right : n.arguments[0];
+            if (!isStr(value) || !value.value || input.type !== 'Identifier' || !(input.name === 'text' || input.name === lower)) return;
+            let test = n;
+            while (test.parent.type === 'LogicalExpression') test = test.parent;
+            const parent = test.parent;
+            if (!(parent.type === 'IfStatement' && parent.test === test) &&
+                !(parent.type === 'VariableDeclarator' && parent.init === test && conditions.has(parent.id.name))) return;
+            let scope = parent;
+            while (scope && !/Function/.test(scope.type)) scope = scope.parent;
+            if (scope !== fn) return;
+            const stage = (exact ? 'chat_exact' : 'chat_includes') + (input.name === lower ? '_lower' : '');
+            rows.push({ file, kind: '对话', stage, target: actor + ':' + (++order), answer: '',
+                phrases: [value.value], keywords: [], langs: inputLanguages([value.value]), regex: '' });
+        });
+    }
+
     function collectInputTables(ast, file, inputs) {
         const rows = [];
+        moonChatInputs(ast, file, rows);
         const internal = itemInputTables(ast, file, rows);
         walk(ast, (n) => {
             if (internal?.has(n)) return;
@@ -6228,7 +6386,8 @@ function ${tag}Bar(lines, entries, sep) {
             });
         };
 
-        const seedMap = injectRuntime && opts.seedPalette && src.includes('vsmh:') && seedMapLayout(ast, opts.seedPalette);
+        const seedLayout = opts.seedSources?.palette && src.includes('vsmh:') && seedMapLayout(ast, opts.seedSources.palette);
+        const seedMap = injectRuntime && seedLayout;
         const meta = (hint) => ({ file, kind: 'script', scope: 'script', hint, matchLangLines: !!seedMap && hint === 'str' });
         const keyBase = (hint) => `script.${fb}.${hint}`;
         const native = injectRuntime ? info.nativeDisplays || collectNativeDisplays(ast, source) : null;
@@ -8719,6 +8878,8 @@ ${feedbackAdapter}        read(text,rules) {
             bakeReceiverLabels(ast, exact, opts.bakeOf, overrides);
         }
         if (seedMap) seedMapLabels(ast, seedMap, ctx, exact, patterns, meta, keyBase, overrides, renderOrig, RT, opts.bakeOf);
+        const seedSearch = seedLayout && !opts.offlineLanguage
+            ? seedSearchInputs(ast, seedLayout, opts, file, ctx.inputTables, exact, overrides, renderOrig, RT) : '';
         if (injectRuntime && opts.bakeOf && src.includes('registerCommand')) {
             bakeCommandStrings(ast, exact, patterns, opts.bakeOf, overrides, render);
         }
@@ -8794,7 +8955,7 @@ ${feedbackAdapter}        read(text,rules) {
             body = body.slice(nl + 1);
         }
         if (adventure) body = adventure + body;
-        if (seedMap) body = `const ${RT}_seedMap = (${seedMapDisplay})(${RT});\n` + body;
+        if (seedMap) body = `const ${RT}_seedMap = (${seedMapDisplay})(${RT});\n` + seedSearch + body;
         if (structured && body.includes(RT + '_rows(')) body = `function ${RT}_rows(value, kind) {
     if (typeof value !== "string" || !value.includes("\\n") ||
         (kind === "guide" && !/\\n§7[^\\n]+§r\\n§7[^\\n]+§r/.test(value))) return ${RT}.T(value);
