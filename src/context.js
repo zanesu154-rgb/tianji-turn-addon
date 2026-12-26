@@ -216,6 +216,39 @@
         }
     }
 
+    // #433：仅中文的表单稿可能去掉换行和颜色。先核对整个模块的控件组及
+    // 参数位置，避免把删除的一格移到前面，或把短标题换成相邻的长提示。
+    function planMoonForm(ctx, file, prefix, plan) {
+        const slots = s => (s.match(/%[1-9]\d*\$[sd]/g) || []).sort().join(',');
+        const groups = new Map();
+        let complete = 0, parameterized = false;
+        for (const [base, rows] of ctx.seriesLog) {
+            if (!base.startsWith(prefix) || base.startsWith(prefix + 'form.')) continue;
+            const previous = ctx._seriesIdx.get(base);
+            if (!previous?.length || previous.length < rows.length - 1 ||
+                rows.some(row => row.file !== file)) return;
+            const source = rows.map(row => NS.toLangValue(row.text));
+            const indexes = new Map(source.map((v,i) => [v,i]));
+            if (indexes.size !== rows.length) return;
+            const byIndex = new Map();
+            for (const [i,key] of previous) {
+                const row = rows[i];
+                if (!row || !ctx.prevKeys.has(key) || ctx.authorKeys?.has(key) || ctx.referenced.has(key) ||
+                    row.exact && row.exact !== key || ctx.oreSources?.some(m => m.has(key) && m.get(key) !== source[i])) return;
+                const values = existingList(ctx.existingValues.get(key));
+                if (values.some(v => indexes.has(v) && indexes.get(v) !== i)) return;
+                const signature = slots(source[i]);
+                if (!values.some(v => slots(v) === signature)) return;
+                if (signature) parameterized = true;
+                byIndex.set(i,key);
+            }
+            if (previous.length === rows.length) complete++;
+            groups.set(base, new Map(rows.map(({j},i) => [j, byIndex.get(i) || (i ? base + '_' + i : base)])));
+        }
+        if (!parameterized || complete < 2 || !groups.has(prefix + 'str')) return;
+        for (const [base, mapping] of groups) plan.set(base, mapping);
+    }
+
     // #347 / #348. Translated enchantment messages and lore have few distinguishing
     // features. Check the neighboring dynamic messages before trusting the
     // original positions, including any empty positions in this export.
@@ -456,6 +489,7 @@
         const plan = new Map();
         if (!ctx.seriesLog || !ctx._seriesIdx) return plan;
         for (const [file, prefix] of ctx.orePanels || []) planOreControls(ctx, file, prefix, plan);
+        for (const [file, prefix] of ctx.moonForms || []) planMoonForm(ctx, file, prefix, plan);
         for (const [base, seq] of ctx.seriesLog) {
             const anchored = btaChoicePlan(ctx,base,seq) ||
                 waypointPlan(ctx,base,seq) || enchantmentPlan(ctx,base,seq) || requestFormPlan(ctx,base,seq);
@@ -789,7 +823,7 @@
             }
             // A native panel's first row has occupied a slot even if the dry
             // run couldn't claim its key. A later name must not remove a slot.
-            const panel = this.orePanels?.get(file);
+            const panel = this.orePanels?.get(file) || this.moonForms?.get(file);
             const reusedHead = (hudText || indexed?.scripts.has(file)) && this.claimed.has(base) ||
                 panel && base === panel + 'str' && this._seriesState?.get(base)?.ord > 0;
             if (nameAlias && !(menuNames && menuNames.has(text)) && !itemPrefix && (/^(script|item|block|entity|ui)$/.test(kind) || npcName) && !this.entries.has(base) && !reusedHead) {

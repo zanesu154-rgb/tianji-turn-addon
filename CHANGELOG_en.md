@@ -4,10 +4,11 @@ Grouped by date; each day shows the last version of that day (the current versio
 
 [简体中文](CHANGELOG.md)
 
-## 2026.12.26-246 (2026-12-26)
+## 2026.12.26-247 (2026-12-26)
 
 ### Fixed
 
+- Localize the No Moon terminal title, password controls and configuration descriptions. Preserve writable form inputs, literal event names and prior field translations (#433).
 - Search seed maps by their supplied fixed Chinese names. List searchable names and No Moon chat conditions by character, distinguishing substrings, exact matches and case handling (#432).
 - Extract biome names for the seed map and localize nearby and visited labels separately from distances. Apply fixed Chinese text before trimming and padding map fields (#431).
 - Use fixed Chinese text for custom command descriptions and result messages when runtime injection and Chinese text baking are enabled. Keep the source on missing translations or mismatched arguments (#430).

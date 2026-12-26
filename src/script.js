@@ -5358,9 +5358,68 @@ function ${tag}Bar(lines, entries, sep) {
         if (cycles) for (let size = 1; size <= 64; size *= 2) add(prefix + 'stack_size_' + size);
     };
 
+    // #433：只处理原生表单的显示位置。输入控件保留可写对象，事件名按玩家原文回显。
+    function moonFormSlots(ast, file, { imports, resolve, isWrite, isForm, knownForm, directNew, helpers }) {
+        if (!/(?:^|\/)scripts\/no_moon\/(?:block_components|config)\.js$/.test(file)) return;
+        const captions = new Map(), fields = new Set(), descriptions = new Map(), echoed = new Set();
+        const ui = imports.get('CustomForm');
+        // 这个分页函数还对外导出，外部传入的非原生表单不能改用消息对象。
+        const tab = ui && helpers.find(fn => fn.id.name === 'addMobSpawningTab' && fn.params[0]?.type === 'Identifier');
+        let forwarded;
+        if (tab) {
+            const target = resolve(tab.id, tab.parent), param = resolve(tab.params[0], tab);
+            if (target?.declaration === tab && param?.declaration === tab && !param.refs.some(isWrite) &&
+                target.refs.some(ref => ref.parent.type === 'CallExpression' && ref.parent.callee === ref &&
+                    ref.parent.arguments[0] && knownForm(ref.parent.arguments[0]))) forwarded = param;
+        }
+        walk(ast, n => {
+            if (isForm(n) && n.arguments[1]?.value === 'TERMINAL' && n.arguments.length <= 3) {
+                captions.set(n.arguments[1], 'terminal');
+            }
+            if (n.type !== 'CallExpression' || n.callee.type !== 'MemberExpression' || n.callee.computed ||
+                n.arguments.some(a => a.type === 'SpreadElement')) return;
+            const method = propName(n.callee), form = n.callee.object;
+            const extra = forwarded && resolve(form) === forwarded && resolve(ui.local, n)?.declaration === ui;
+            if (!extra && !knownForm(form)) return;
+            const [label, input] = n.arguments;
+            if (method === 'textField' && input) {
+                fields.add(n);
+                if (label.value === 'password') captions.set(label, 'password');
+                const variable = resolve(input)?.declaration;
+                if (input.name === 'className' && directNew(variable?.init, 'ObservableString')) {
+                    const binding = resolve(input);
+                    for (const ref of binding.refs) {
+                        const call = ref.parent.parent;
+                        if (propName(ref.parent) !== 'subscribe' || call.type !== 'CallExpression' ||
+                            !/Function/.test(call.arguments[0]?.type)) continue;
+                        walk(call.arguments[0], node => {
+                            if (node.type !== 'AssignmentExpression' || node.left.name !== 'eventName') return;
+                            const value = resolve(node.left);
+                            if (value?.declaration?.init?.value === '') value.refs.forEach(r => echoed.add(r));
+                        });
+                    }
+                }
+            }
+            if (method === 'button' && label?.value === 'enter') captions.set(label, 'enter');
+            const index = method === 'slider' ? 4 : ['textField','toggle'].includes(method) ? 2 : -1;
+            const options = n.arguments[index];
+            if (options?.type !== 'ObjectExpression') return;
+            for (const p of options.properties) {
+                if (propKey(p) !== 'description' || p.kind !== 'init' || p.shorthand) continue;
+                const v = p.value;
+                const variable = resolve(v)?.declaration;
+                if (isStr(v) || v.type === 'TemplateLiteral' ||
+                    (isStr(variable?.init) && variable.parent.kind === 'const')) {
+                    descriptions.set(v, extra ? form.name + ' instanceof ' + ui.local.name : '');
+                }
+            }
+        });
+        return { captions, fields, descriptions, echoed };
+    }
+
     // Only local, read-only Ore UI flows can change their Observable type. In
     // particular, a method on an object says nothing about its other callers.
-    function collectNativeDisplays(ast, source) {
+    function collectNativeDisplays(ast, source, file = '') {
         const imports = new Map();
         for (const node of ast.body) {
             if (node.type !== 'ImportDeclaration' || node.source.value !== '@minecraft/server-ui') continue;
@@ -5825,7 +5884,8 @@ function ${tag}Bar(lines, entries, sep) {
                     owners.has(resolve(m.object));
             })) notices.push({text,refs:binding.refs,name:d.id.name});
         }
-        return { songs, ore:{titles, initializers, updates, options, views, setters, forwarded, controls, feedback, notices} };
+        const moon = moonFormSlots(ast, file, { imports, resolve, isWrite, isForm, knownForm, directNew, helpers });
+        return { songs, ore:{titles, initializers, updates, options, views, setters, forwarded, controls, feedback, notices, moon} };
     }
 
     // #190. These four native forms put display text in a single translate node.
@@ -6388,10 +6448,16 @@ function ${tag}Bar(lines, entries, sep) {
 
         const seedLayout = opts.seedSources?.palette && src.includes('vsmh:') && seedMapLayout(ast, opts.seedSources.palette);
         const seedMap = injectRuntime && seedLayout;
-        const meta = (hint) => ({ file, kind: 'script', scope: 'script', hint, matchLangLines: !!seedMap && hint === 'str' });
         const keyBase = (hint) => `script.${fb}.${hint}`;
-        const native = injectRuntime ? info.nativeDisplays || collectNativeDisplays(ast, source) : null;
+        const native = injectRuntime ? info.nativeDisplays || collectNativeDisplays(ast, source, file) : null;
         const ore = native?.ore;
+        const moonFile = /(?:^|\/)scripts\/no_moon\/(?:block_components|config|crash)\.js$/.test(file);
+        // 关闭注入时也要保留上轮登记的标题和标签，不向脚本加代码。
+        let moonPanel = moonFile ? ore : null;
+        if (moonFile && !injectRuntime && ctx.prevKeys.size) moonPanel = collectNativeDisplays(ast, source, file)?.ore;
+        if (moonPanel?.titles.size) (ctx.moonForms ||= new Map()).set(file, keyBase(''));
+        const meta = hint => ({ file, kind: 'script', scope: 'script', hint,
+            matchLangLines: (!!seedMap && hint === 'str') || !!ctx.moonForms?.has(file) });
         if (ore?.titles.size && (ore.initializers.size || ore.views.size && ore.options.size)) {
             (ctx.orePanels ||= new Map()).set(file, keyBase(''));
             if (ctx.seriesLog && ore.views.size && ore.options.size) {
@@ -6464,6 +6530,7 @@ function ${tag}Bar(lines, entries, sep) {
             ? `${RT}_rows(${value},"${structured.get(part.expr)}")` : `${RT}.T(${value})`;
         function messageSlot(part) {
             const value = renderPart(part), normal = slotText(part,value);
+            if (ore?.moon?.echoed.has(part.expr)) return '{text:String(' + value + ')}';
             if (blueprint && part.expr === blueprint.facing) {
                 const names = {};
                 for (const id of ['north','east','south','west']) {
@@ -6499,7 +6566,26 @@ function ${tag}Bar(lines, entries, sep) {
             parts = absorbLiteralPercent(parts);
             const playback = hint === 'setactionbar' && info.playback && !ctx.referenced.has(info.playback.key) &&
                 parts.some(p => p.expr === info.playback.ref) ? info.playback : null;
-            const lines = (playback?.split ?? ctx.splitNewlines) ? splitLines(parts) : [parts];
+            let split = playback?.split ?? ctx.splitNewlines;
+            // 两个弹窗复用同一行。沿用旧稿的拆行方式，让参数只出现一次。
+            if (moonPanel?.titles.size && hint === 'label' && file.endsWith('/crash.js')) {
+                const key = keyBase('label'), full = partsToValue(parts);
+                const first = /^([^\n%]+)\n\n%1\$s$/.exec(full)?.[1];
+                if (first && ctx.prevKeys.has(key) && !ctx.authorKeys?.has(key)) {
+                    const values = ctx.existingValues.get(key);
+                    const previous = values instanceof Set ? [...values] : [values];
+                    const langs = ctx.keyLangs.get(key);
+                    if (langs?.has('en_US')) {
+                        if (previous.includes(NS.toLangValue(full)) && !previous.includes(first)) split = false;
+                        if (previous.includes(first) && !previous.includes(NS.toLangValue(full))) split = true;
+                    } else if (langs?.size === 1 && langs.has('zh_CN') && previous.length === 1 && previous[0]) {
+                        const args = previous[0].match(/%\d+\$[sd]/g) || [];
+                        if (!args.length) split = true;
+                        else if (args.join(',') === '%1$s') split = false;
+                    }
+                }
+            }
+            const lines = split ? splitLines(parts) : [parts];
             const els = [];
             let translated = false, hadRef = false, refRuntime = false;
             lines.forEach((line, li) => {
@@ -6919,7 +7005,10 @@ function ${tag}Bar(lines, entries, sep) {
                     if (mapPanel && name === 'button' && mapCoordinate(n)) return;
                     if (questUI && spec.kind === 'form' && questField(n,name)) return;
                     const achvOK = name === 'title' && spec.kind === 'form' && !!(opts.uiMarkers && opts.uiMarkers.has('ACHV')) && definitelyActionRecv(n.callee.object);
-                    (spec.args || []).forEach(i => transformSinkExpr(n.arguments[i], hint, achvOK));
+                    (spec.args || []).forEach(i => {
+                        if (i === 1 && ore?.moon?.fields.has(n)) return;
+                        transformSinkExpr(n.arguments[i], hint, achvOK);
+                    });
                     (spec.arrays || []).forEach(i => {
                         const a = n.arguments[i];
                         if (!a) return;
@@ -8878,6 +8967,25 @@ ${feedbackAdapter}        read(text,rules) {
             bakeReceiverLabels(ast, exact, opts.bakeOf, overrides);
         }
         if (seedMap) seedMapLabels(ast, seedMap, ctx, exact, patterns, meta, keyBase, overrides, renderOrig, RT, opts.bakeOf);
+        if (moonPanel?.moon) {
+            for (const [node, name] of moonPanel.moon.captions) {
+                const base = keyBase('form.' + name);
+                if (overrides.has(node) || (!injectRuntime && !ctx.prevKeys.has(base))) continue;
+                const key = ctx.alloc(base, node.value, meta('form'));
+                if (injectRuntime) overrides.set(node, () => JSON.stringify({translate:key}));
+            }
+        }
+        if (ore?.moon) {
+            for (const [node, guard] of ore.moon.descriptions) {
+                if (overrides.has(node)) continue;
+                usesRuntime = true;
+                overrides.set(node, () => {
+                    const value = renderOrig(node);
+                    const text = RT + '.M(' + value + ')';
+                    return guard ? '(' + guard + ' ? ' + text + ' : ' + value + ')' : text;
+                });
+            }
+        }
         const seedSearch = seedLayout && !opts.offlineLanguage
             ? seedSearchInputs(ast, seedLayout, opts, file, ctx.inputTables, exact, overrides, renderOrig, RT) : '';
         if (injectRuntime && opts.bakeOf && src.includes('registerCommand')) {
