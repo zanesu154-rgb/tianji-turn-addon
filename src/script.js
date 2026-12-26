@@ -2610,10 +2610,10 @@ function ${tag}Bar(lines, entries, sep) {
     // #441: mark individual protocol literals, never blacklist a word.
     // Require a local const table and account for every read before suppressing it.
     function protocolLists(ast, source) {
-        const skip = new WeakSet(), joined = new Set();
+        const skip = new WeakSet(), joined = new Set(), labels = new Map(), constants = new WeakMap();
         const tags = source.includes('hasTag') && source.includes('join');
         const faces = source.includes('face') && (source.includes('minecraft:block_face') || source.includes('getBlock'));
-        if (!tags && !faces) return { skip, joined };
+        if (!tags && !faces) return { skip, joined, labels, constants };
         const byScope = new WeakMap();
         const uses = (scope, id) => {
             if (!byScope.has(scope)) {
@@ -2677,7 +2677,10 @@ function ${tag}Bar(lines, entries, sep) {
                 const join = calls.find(n => method(n,'join'));
                 if (!calls.some(gate) || join?.parent.type !== 'TemplateLiteral' ||
                     join.arguments.length !== 1 || !isStr(join.arguments[0]) || !/^[\s\/,·|&+-]+$/.test(join.arguments[0].value)) return;
-                rows.forEach(n => skip.add(n));
+                for (const n of rows) {
+                    skip.add(n);
+                    if (!labels.has(n.value)) labels.set(n.value, []);
+                }
                 // Preserve just the whole tag argument, even when another UI
                 // independently registers each word for translation.
                 const text = rows.map(n => n.value).join(join.arguments[0].value);
@@ -2699,7 +2702,16 @@ function ${tag}Bar(lines, entries, sep) {
             if (refs.length !== 1 || loop.type !== 'ForOfStatement' || loop.right !== refs[0] || !directionUse(loop,kind)) return;
             names.forEach(n => skip.add(n));
         });
-        return { skip, joined };
+        if (labels.size) walk(ast, decl => {
+            if (decl.type !== 'VariableDeclarator' || decl.parent.kind !== 'const' ||
+                decl.id.type !== 'Identifier' || !isStr(decl.init) || !labels.has(decl.init.value)) return;
+            const block = decl.parent.parent, refs = uses(ast, decl.id);
+            if (!['Program','BlockStatement'].includes(block.type) || !refs.every(r =>
+                r.start >= block.start && r.end <= block.end && r.parent.type === 'CallExpression' &&
+                r.parent.arguments.includes(r))) return;
+            for (const r of refs) constants.set(r, decl.init.value);
+        });
+        return { skip, joined, labels, constants };
     }
 
     function collectInputTables(ast, file, inputs) {
@@ -6907,6 +6919,7 @@ function ${tag}Bar(lines, entries, sep) {
             return true;
         }
 
+        const protocol = protocolLists(ast, src);
         /** 处理一个“显示参数”表达式 */
         function transformSinkExpr(e, hint, achvOK) {
             if (!e || e.type === 'SpreadElement') return;
@@ -6923,7 +6936,7 @@ function ${tag}Bar(lines, entries, sep) {
                     if (els) {
                         markHandled(e);
                         if (els.length) overrides.set(e, () => `{"rawtext":[${els.join(',')}]}`);
-                    }
+                    } else if (isStr(e)) protocol.labels.get(e.value)?.push(e);
                     return;
                 }
             }
@@ -6935,6 +6948,7 @@ function ${tag}Bar(lines, entries, sep) {
             if (e.type === 'ParenthesizedExpression') { transformSinkExpr(e.expression, hint); return; }
             if (e.type === 'ObjectExpression' || e.type === 'Literal' || e.type === 'ArrowFunctionExpression' ||
                 e.type === 'FunctionExpression' || e.type === 'ArrayExpression') return;
+            if (e.type === 'Identifier') protocol.labels.get(protocol.constants.get(e))?.push(e);
             wrapM(e);
         }
 
@@ -7514,7 +7528,6 @@ function ${tag}Bar(lines, entries, sep) {
             if (n.type === 'CallExpression' && n.callee.type === 'MemberExpression' && /^runCommand(Async)?$/.test(propName(n.callee) || '') && n.arguments[0] && n.arguments[0].type === 'Identifier') cmdVars.add(n.arguments[0].name);
         });
         for (const v of [...cmdVars]) if (v.length < 4 || declCount.get(v) !== 1) cmdVars.delete(v);
-        const protocol = protocolLists(ast, src);
         const isTechPosition = (node) => {
             if (protocol.skip.has(node)) return true;
             const p = node.parent;
@@ -8281,7 +8294,22 @@ function ${tag}Bar(lines, entries, sep) {
                     if (body && body.type === 'CallExpression' && propName(body.callee) === 'includes' && body.callee.object.type === 'ArrayExpression') arr = body.callee.object;
                 }
                 if (!arr || !arr.elements.length || !arr.elements.every(x => isStr(x) && /^[A-Za-z][A-Za-z ]{1,24}$/.test(x.value))) continue;
-                for (const x of arr.elements) if (!protocol.skip.has(x) && !ctx.isKey(x.value)) forceText(x.value);
+                for (const x of arr.elements) {
+                    if (ctx.isKey(x.value)) continue;
+                    if (!protocol.skip.has(x)) { forceText(x.value); continue; }
+                    // Keep the original ordinal for shared labels and later words.
+                    // Only a separate display argument gets a runtime mapping.
+                    const targets = protocol.labels.get(x.value);
+                    if (!targets.length) {
+                        ctx.alloc(keyBase('word'), x.value, { ...meta('word'), protocolTag:true });
+                        continue;
+                    }
+                    forceText(x.value);
+                    const key = exact.find(([v]) => v === x.value)[1];
+                    for (const arg of targets) if (isStr(arg)) {
+                        overrides.set(arg, () => JSON.stringify({rawtext:[{translate:key}]}));
+                    }
+                }
             }
         });
         // Waypoint icons and access modes share one word series. Only

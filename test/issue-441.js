@@ -26,7 +26,7 @@ module.exports = async function protocolValues(NS, MemFS, check) {
         const script=await fs.readText(path);
         acorn.parse(script,{sourceType:'module',ecmaVersion:'latest'});
         const values=[...r.ctx.entries.values()].filter(x=>x.file===path).map(x=>x.value);
-        return {script,values,csv:r.workbook['strings.csv']};
+        return {script,values,entries:r.ctx.entries};
     };
     for(const injectRuntime of [true,false]){
         const {script,values}=await run(gate+'\n'+directions,{injectRuntime});
@@ -54,6 +54,29 @@ module.exports = async function protocolValues(NS, MemFS, check) {
         const p=neighbor({location:{x:2,y:4,z:-1},dimension:{getBlock:v=>v}},'Down');
         check('#441 方向与目标方块不变 '+injectRuntime,
             e.permutationToPlace.join(',')==='minecraft:block_face,south' && p.x===2 && p.y===5 && p.z===-1);
+    }
+    // An independent lower-case label previously relied on the joined word
+    // table. It must keep its original slot even in translation-only history.
+    const sharedNames=gate+'\nfunction labels(p){const caption="admin";p.sendMessage(caption);p.sendMessage("builder");p.hasTag("visit")}';
+    const oldKey='script.main.word_1', lastKey='script.main.word_2';
+    for(const injectRuntime of [true,false]){
+        const out=await run(sharedNames,{injectRuntime});
+        check('#441 同文变量和独立小写标签沿用原键，纯标签不登记 '+injectRuntime,
+            out.entries.get(oldKey)?.value==='admin' && out.entries.get(lastKey)?.value==='builder' &&
+            !out.values.includes('visit') && out.script.includes('hasTag("visit")'));
+        if(injectRuntime){
+            const invoke=vm.runInNewContext(out.script+'\n;({labels,openMenu})');
+            const seen=[];
+            const target={sendMessage(v){seen.push(v);},hasTag(){return false;},onScreenDisplay:{setActionBar(v){seen.push(v);}}};
+            invoke.labels(target);
+            invoke.openMenu(target);
+            check('#441 同文标签映射只进显示，权限说明仍为完整原文',
+                JSON.stringify(seen[0]).includes(oldKey) && JSON.stringify(seen[1]).includes(lastKey) &&
+                JSON.stringify(seen[2]).includes('visit / admin / builder') && !JSON.stringify(seen[2]).includes(oldKey));
+        }
+        const only=await run(gate+'\nfunction protocol(p){const caption="admin";return p.hasTag(caption)}',{injectRuntime});
+        check('#441 非显示的同名常量不占用翻译行 '+injectRuntime,
+            !only.values.some(v=>['visit','admin','builder'].includes(v)));
     }
     const sameName=await run(directions.replace('const row of pairs','const direction of pairs')
         .replace('row.face===face','direction.face===face').replace('row.direction','direction.direction'));

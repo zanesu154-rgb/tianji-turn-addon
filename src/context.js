@@ -751,6 +751,11 @@
          */
         alloc(baseKey, text, opts = {}) {
             const key = this._alloc(baseKey, text, opts);
+            if (opts.protocolTag) {
+                if (!this.keyFiles.has(key) && (key === baseKey || key.startsWith(baseKey + '_'))) {
+                    (this.protocolTags ||= new Set()).add(key);
+                }
+            } else this.protocolTags?.delete(key);
             if (opts.requestHeader) {
                 if (!this.keyFiles.has(key) && (key === baseKey || key.startsWith(baseKey + '_'))) {
                     (this.requestHeaders ||= new Map()).set(key, text);
