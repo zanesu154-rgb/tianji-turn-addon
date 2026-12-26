@@ -1598,6 +1598,7 @@
             };
             log(`[脚本] 发现包作者自己的按语言返回文字的函数：${[...localizers].join('、')}。调用处按玩家语言换成已有译文（翻好的 lang 放回后重新转换即可生效）`);
         }
+        ctx.enchantLocales = String(opt.scriptLangFields || '').trim() ? [] : NS.enchantLocaleSites(scriptInfos);
         const crossDicts = NS.collectCrossFileDicts(scriptInfos, ctx);
         const asciiTexts = NS.collectAsciiPacketTexts ? NS.collectAsciiPacketTexts(scriptInfos) : new Map();
         if (asciiTexts.size) log(`[脚本] 发现固定长度 ASCII 的 HUD 数据包：${asciiTexts.size} 条流进它的文字无法本地化，已列入“无法本地化”`, 'warn');
@@ -1895,6 +1896,11 @@
                 processed++;
                 if (rel !== 'manifest.json') log(`[JSON] ${p}`);
             }
+        }
+
+        if (opt.injectRuntime && localeBakeOf) for (const group of ctx.enchantLocales) {
+            const original = await fs.readText(group.index);
+            NS.routeEnchantLocale(group, ctx, pending, original, k => bakeOf?.(k) ?? localeBakeOf(k).zh_CN);
         }
 
         for (const [file,fields] of trackerFields) NS.bindTracker(file,fields,scriptInfos,pending,ctx);
@@ -3862,7 +3868,8 @@
                         const soldierBase = /^(.*)\.lfmc_form_(?:en|es)$/.exec(k)?.[1];
                         if (soldierKeys?.has(soldierBase) && !authorKeys.has(k)) continue;
                         // Reused form keys still have author-localized values for missing locales.
-                        const authored = soldierKeys?.has(k) || ctx.trackerKeys?.has(k)
+                        const authored = soldierKeys?.has(k) || ctx.trackerKeys?.has(k) ||
+                            ctx.enchantLocales.some(g => ctx.keyFiles.get(k)?.has(g.en))
                             ? ctx.translations.get(k)?.get(lang) : undefined;
                         const v = authored == null ? fillFrom(k) : toLangValue(authored);
                         if (v != null) {
