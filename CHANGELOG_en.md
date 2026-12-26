@@ -4,6 +4,12 @@ Grouped by date; each day shows the last version of that day (the current versio
 
 [简体中文](CHANGELOG.md)
 
+## 2026.12.27-249 (2026-12-27)
+
+### Fixed
+
+- Restore translated text in The Acknowledgment before recoloring and composing pages and recipe lists. Reconvert the original pack with translated language files. Missing rows keep the selected book language (#435).
+
 ## 2026.12.26-248 (2026-12-26)
 
 ### Fixed

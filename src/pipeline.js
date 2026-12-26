@@ -1735,7 +1735,15 @@
         let processed = 0;
         const deferredScriptTopics = [];
         const total = allFiles.length;
+        const books = String(opt.scriptLangFields || '').trim() ? [] : NS.ackBooks(scriptInfos);
+        const bookOrder = new Map();
+        for (const {ack, guide} of books) {
+            const files = new Set([...scriptInfos.keys()].filter(p => p === ack.path || p === guide.path));
+            (ctx.bookTables ||= new Map()).set(ack.path,ack.base).set(guide.path,guide.base);
+            if (books.length === 1) for (const [from,to] of dialogueOrder(files,prevKeys,authorKeys) || []) bookOrder.set(from,to);
+        }
         const scriptOrder = opt._panelOrder || ctx.alignPlan?.get('#nativeOrder') ||
+            (bookOrder.size ? bookOrder : null) ||
             (dialogueScripts.size && packs.filter(pk => pk.type === 'BP').length === 1
                 ? dialogueOrder(dialogueScripts, prevKeys, authorKeys) : undefined) ||
             enchantmentOrder(scriptInfos, ctx, authorKeys);
@@ -4033,6 +4041,12 @@
         for (const pk of packs) {
             if (pk.type !== 'BP' && pk.type !== 'world') continue;
             await NS.fillManifestTexts(fs, pending, pk.root, pk.manifest.header, opt, ctx);
+        }
+
+        if (opt.injectRuntime) for (const book of books) {
+            const resource = pairOf.get(packOf(book.file)?.root);
+            const input = resource && packLangs.get(resource.root);
+            if (input) NS.bindAckBook(book, ctx, pending, input, bakeOf);
         }
 
         for (const [file, runtime] of soldierFormScripts) {

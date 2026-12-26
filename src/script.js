@@ -6457,7 +6457,7 @@ function ${tag}Bar(lines, entries, sep) {
         if (moonFile && !injectRuntime && ctx.prevKeys.size) moonPanel = collectNativeDisplays(ast, source, file)?.ore;
         if (moonPanel?.titles.size) (ctx.moonForms ||= new Map()).set(file, keyBase(''));
         const meta = hint => ({ file, kind: 'script', scope: 'script', hint,
-            matchLangLines: (!!seedMap && hint === 'str') || !!ctx.moonForms?.has(file) });
+            matchLangLines: (!!seedMap && hint === 'str') || !!ctx.moonForms?.has(file) || !!ctx.bookTables?.has(file) });
         if (ore?.titles.size && (ore.initializers.size || ore.views.size && ore.options.size)) {
             (ctx.orePanels ||= new Map()).set(file, keyBase(''));
             if (ctx.seriesLog && ore.views.size && ore.options.size) {
@@ -7326,7 +7326,8 @@ function ${tag}Bar(lines, entries, sep) {
             const slot = singleSlotNodes.get(firstNode);
             const ballSlot = slot === 'bta-narrator' || slot === 'bta-joined' || slot === 'bta-selection';
             const key = ctx.alloc(keyBase('str'), firstNode.value, g.entryId
-                ? { file, kind: 'script', scope: 'dict:' + file + '\0' + g.entryId, hint: 'str', numbered: numbered || (ballSlot && slot) }
+                ? { file, kind: 'script', scope: 'dict:' + file + '\0' + g.entryId, hint: 'str',
+                    matchLangLines: !!ctx.bookTables?.has(file), numbered: numbered || (ballSlot && slot) }
                 : meta('str'));
             if (authorEntry) {
                 soldierEntries.push([authorEntry, key, [...g.values()].map(nd => nd.value)]);
@@ -7483,12 +7484,28 @@ function ${tag}Bar(lines, entries, sep) {
             if (/\bis being mocked\b|\bit is a noop\b|\bnot implemented\b|\bis deprecated\b/i.test(t)) return true;
             return false;
         };
+        // #435：两表共用的语言选择提示始终包含三种语言。保留已标记稿的整段或拆行布局。
+        let splitLiterals = ctx.splitNewlines;
+        if (ctx.bookTables?.has(file) && ctx.prevKeys.size) {
+            const field = (o,k) => o?.properties?.find(p => propKey(p) === k)?.value;
+            const data = ast.body.find(n => ['ACK','GUIDE'].includes(n.declaration?.declarations?.[0]?.id.name));
+            const label = field(field(field(data?.declaration.declarations[0].init,'en'),'ui'),'lang_body');
+            if (isStr(label) && label.value.includes('\n')) {
+                const full = NS.toLangValue(label.value), first = label.value.split(/\r?\n/)[0].trim();
+                for (const k of ctx.prevKeys) {
+                    if (!/^script\.(ack|guide)_data\.str(?:_\d+)?$/.test(k)) continue;
+                    const values = ctx.existingValues.get(k);
+                    if (values?.has(full)) { splitLiterals = false; break; }
+                    if (values?.has(first)) splitLiterals = true;
+                }
+            }
+        }
         const registerExact = (text, fromSplit = false, sourceNode) => {
             if (opts.uiCompared && opts.uiCompared.has(String(text).replace(/^(?:\u00a7.|\s)+|(?:\u00a7.|\s)+$/g, ''))) return;
             if (opts.refSyntax && (DICT_REF.lastIndex = 0, DICT_REF.test(text))) { DICT_REF.lastIndex = 0; registerPattern([{ lit: text }]); return; }
             if (isCodeNoise(text)) return;
             if (NS.hasKeyRefs(text)) return;   // 带 %键 引用：游戏按键翻译，写进 lang 会被转义
-            const lines = ctx.splitNewlines && !keepWhole(text) ? text.split(/\r?\n/) : [text];
+            const lines = splitLiterals && !keepWhole(text) ? text.split(/\r?\n/) : [text];
             for (const line of lines) {
                 // "§a [READY]"：动作栏状态。去掉颜色码后是 [READY]，strict 当成没有空格的标识，这里仍是给玩家看的。
                 const hud = /^(?:\u00a7.)+\s*\[[A-Za-z][A-Za-z0-9 ]{1,24}\]$/.test(String(line).trim());
@@ -12238,6 +12255,184 @@ ${btaReadLocale.replace(/^/gm, '    ')}
     }
     NS.renameNameRefsInScript = renameNameRefsInScript;
     NS.processScript = processScript;
+    // #435：这两张数据表只给同目录中带书页协议的表单使用。
+    // 识别选择器和导入，普通的 GUIDE 对象或同名脚本不参与。
+    NS.ackBooks = function (infos) {
+        const books = [];
+        for (const [file, info] of infos) {
+            if (!/(?:^|\/)scripts\/guide\/ack_book\.js$/.test(file) || !info.ast) continue;
+            const body = info.ast.body, folder = file.slice(0,-'ack_book.js'.length);
+            const imported = (path, name) => body.some(n => n.type === 'ImportDeclaration' && n.source.value === path &&
+                n.specifiers.some(s => s.imported?.name === name && s.local.name === name));
+            const table = (id,name,base) => {
+                const path = folder + base + '.js';
+                if (!imported('./' + base + '.js',name)) return;
+                const data = infos.get(path)?.ast?.body.find(n => n.type === 'ExportNamedDeclaration' &&
+                    n.declaration?.declarations?.some(d => d.id.name === name))?.declaration;
+                const obj = data?.declarations.find(d => d.id.name === name)?.init;
+                const fn = body.flatMap(n => n.declarations || []).find(d => d.id.name === id)?.init;
+                const value = fn?.body, lang = value?.property;
+                if (obj?.type !== 'ObjectExpression' || !obj.properties.some(p => propKey(p) === 'en') ||
+                    fn?.type !== 'ArrowFunctionExpression' || fn.params[0]?.name !== 'player' || !value.computed ||
+                    value.object.name !== name || lang.type !== 'CallExpression' || lang.callee.name !== 'getLang' ||
+                    lang.arguments.length !== 1 || lang.arguments[0].name !== 'player') return;
+                return {path,name,obj,base:'script.' + base + '.'};
+            };
+            if (!imported('@minecraft/server-ui','ActionFormData') || !imported('../lore/lang.js','getLang')) continue;
+            const ack = table('A','ACK','ack_data'), guide = table('G','GUIDE','guide_data');
+            if (!ack || !guide) continue;
+            const title = (id, marker) => {
+                const fn = body.find(n => n.type === 'FunctionDeclaration' && n.id?.name === id);
+                let found = false;
+                if (fn?.params[0]?.name === 'player') walk(fn, n => {
+                    if (propName(n.callee) !== 'title' || n.callee.object.callee?.name !== 'ActionFormData') return;
+                    let first = n.arguments[0];
+                    if (first?.operator !== '+' || first.right.name !== 'left') return;
+                    first = first.left;
+                    if (marker === 'enigpQ') {
+                        if (first.operator !== '+' || first.right.name !== 'flags') return;
+                        first = first.left;
+                    }
+                    if (first.value === marker) found = true;
+                });
+                return found;
+            };
+            if (title('readPages','enigpQ') && title('listScreen','enigpK')) books.push({file,ack,guide});
+        }
+        return books;
+    };
+
+
+    // 保留作者已选择的语言和页数。只复制含译文的分支，不回写共享的原表。
+    function bookReader(tables, fixed) {
+        const cache = new WeakMap(), words = new Map(tables);
+        const select = player => {
+            if (fixed) return words.get("zh_cn");
+            let lang;
+            try { lang = String(player?.clientSystemInfo?.locale || "").replace(/-/g,"_").toLowerCase(); }
+            catch { return; }
+            return words.get(/^(zh|zh_hans|zh_hans_cn)$/.test(lang) ? "zh_cn" : lang);
+        };
+        const clone = o => Array.isArray(o) ? o.slice() : {...o};
+        function view(player, data, index) {
+            const rows = select(player)?.[index];
+            if (!rows?.length || !data || typeof data !== "object") return data;
+            if (!cache.has(data)) cache.set(data, new Map());
+            const saved = cache.get(data);
+            if (saved.has(rows)) return saved.get(rows);
+            const copy = clone(data);
+            for (const [keys, text] of rows) {
+                let old = data, out = copy;
+                for (let i = 0; i < keys.length; i++) {
+                    const key = keys[i];
+                    if (!Object.prototype.hasOwnProperty.call(old,key)) break;
+                    const next = old[key];
+                    if (i === keys.length - 1) {
+                        if (typeof next === "string" && next.trim()) out[key] = text;
+                        break;
+                    }
+                    if (!next || typeof next !== "object") break;
+                    if (out[key] === next) out[key] = clone(next);
+                    old = next;
+                    out = out[key];
+                }
+            }
+            saved.set(rows,copy);
+            return copy;
+        }
+        const plain = { M: s => s };
+        return { view, active: select, output: (p,rt) => select(p) ? plain : rt };
+    }
+
+    // 多语表用字段路径区分相同的原文。单语尾页和各语完全相同的名字仍用原文字面量。
+    function bookFields({obj,path,name}, ctx) {
+        const prefix = 'dict:' + path + '\0' + obj.start + ':', grouped = new Map(), rows = new Map();
+        for (const [signature, key] of ctx.dedupe) {
+            if (!signature.startsWith(prefix)) continue;
+            const end = signature.indexOf('\0',prefix.length);
+            grouped.set(signature.slice(prefix.length,end), [key,signature.slice(end+1)]);
+        }
+        function collect(node, id, keys) {
+            if (node?.type === 'ArrayExpression') {
+                node.elements.forEach((v,i) => collect(v,id+'['+i+']',[...keys,i]));
+            } else if (node?.type === 'ObjectExpression') {
+                for (const p of node.properties) {
+                    const k = propKey(p);
+                    if (k && k !== '__proto__') collect(p.value,id ? id+'.'+k : k,[...keys,k]);
+                }
+            } else if (isStr(node) && node.value.trim() && !rows.has(id)) {
+                if (name === 'ACK'
+                    ? !/^(?:ui\.(?:menu_title|menu_body|crafts)|cats\[\d+\]\.(?:title|intro|entries\[\d+\]\.(?:title|pages\[\d+\](?:\.t)?)))$/.test(id)
+                    : !/^(?:ui\.(?:crafts|crafts_body|list_body)|rcats\[\d+\]\.title|names\.[\w:-]+)$/.test(id)) return;
+                const text = NS.dedentCode(node.value);
+                const [key,source] = grouped.get(id) || [ctx.dedupe.get('script\0' + text),text];
+                if (key && ctx.keyFiles.get(key)?.has(path)) rows.set(id,[keys,[[key,source]]]);
+                else if (text.includes('\n')) {
+                    const parts = text.split(/\r?\n/).map(line => {
+                        const k = ctx.dedupe.get('script\0' + line.trim());
+                        return [ctx.keyFiles.get(k)?.has(path) ? k : null,line];
+                    });
+                    if (parts.some(([k]) => k)) rows.set(id,[keys,parts]);
+                }
+            }
+        }
+        for (const p of obj.properties) collect(p.value,'',[]);
+        return rows.values();
+    }
+
+    NS.bindAckBook = function ({file,ack,guide}, ctx, pending, langs, bakeOf) {
+        const code = pending.get(file), marker = '// ---- end i18n runtime ----';
+        if (!code?.includes(marker) || code.includes('__lfmcBook')) return;
+        const tables = new Map();
+        // en/pt/es 是原包自带的选项，不能仅因资源包中的默认译名而覆盖玩家的选择。
+        const targets = bakeOf ? ['zh_CN'] : [...langs.keys()].filter(l => !/^(?:en|pt|es)(?:_|$)/i.test(l));
+        for (const [i,table] of [ack,guide].entries()) for (const [keys,parts] of bookFields(table,ctx)) {
+            for (const locale of targets) {
+                let translated = false;
+                const text = parts.map(([key,source]) => {
+                    if (!key) return source;
+                    const v = bakeOf ? bakeOf(key) : langs.get(locale).map.get(key)?.replace(/\\n/g,'\n');
+                    if (typeof v !== 'string' || !v.trim() || v.trim() === source.trim() || /enigp[QK]|¦[BLR][01]/.test(v)) return source;
+                    translated = true;
+                    return v;
+                }).join('\n');
+                if (!translated) continue;
+                const id = locale.toLowerCase().replace(/-/g,'_');
+                if (!tables.has(id)) tables.set(id,[[],[]]);
+                tables.get(id)[i].push([keys,text]);
+            }
+        }
+        if (!tables.size) return;
+        const end = code.indexOf(marker), body = code.slice(end + marker.length);
+        let ast;
+        try { ast = parse(body); } catch { return; }
+        const changes = [], slice = n => body.slice(n.start,n.end);
+        for (const [i,id] of ['A','G'].entries()) {
+            const value = ast.body.flatMap(n => n.declarations || []).find(d => d.id.name === id)?.init?.body;
+            if (value?.object?.name !== (i ? 'GUIDE' : 'ACK')) return;
+            changes.push([value.start,value.end,'__lfmcBook.view(player,' + slice(value) + ',' + i + ')']);
+        }
+        // flags 和标题前缀由 JSON UI 读取。改色后的正文与按钮也不能再按成品查一次词典。
+        for (const [id,title] of [['listScreen','"enigpK" + left'],['readPages','"enigpQ" + flags + left']]) {
+            const fn = ast.body.find(n => n.type === 'FunctionDeclaration' && n.id?.name === id);
+            if (fn?.params[0]?.name !== 'player') return;
+            walk(fn, node => {
+                if (node.type !== 'CallExpression') return;
+                const target = node.callee.object, arg = node.arguments[0], method = propName(node.callee);
+                if (method === 'title' && target.callee?.name === 'ActionFormData' && arg && arg.type === 'ObjectExpression') {
+                    changes.push([arg.start,arg.end,'__lfmcBook.active(player) ? ' + title + ' : ' + slice(arg)]);
+                } else if (method === 'M' && /^__i18n_*$/.test(target.name)) {
+                    changes.push([target.start,target.end,'__lfmcBook.output(player,' + target.name + ')']);
+                }
+            });
+        }
+        let updated = body;
+        for (const [from,to,value] of changes.sort((a,b) => b[0]-a[0])) {
+            updated = updated.slice(0,from) + value + updated.slice(to);
+        }
+        const init = 'const __lfmcBook = (' + bookReader + ')(' + JSON.stringify([...tables]) + ',' + !!bakeOf + ');\n';
+        pending.set(file,code.slice(0,end) + marker + '\n' + init + updated);
+    };
     // #434：先核对同一包中两张原始语言表、按玩家选表的函数和附魔菜单的导入。
     // 三者必须成套，不能仅凭 t 或 DISPLAY_NAMES 这个名字替换用户的脚本。
     function enchantLocaleSites(infos) {
