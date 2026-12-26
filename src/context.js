@@ -249,6 +249,20 @@
         for (const [base, mapping] of groups) plan.set(base, mapping);
     }
 
+    // #435：书页按路径分配，重复的原文不表示同一页。验证整张已标记的表，
+    // 再保留各页的位置。缺行补回自己的空号，不把下一页挪上来。
+    function planBookTable(ctx, file, prefix, plan) {
+        const base = prefix + 'str', rows = ctx.seriesLog.get(base), old = ctx._seriesIdx.get(base);
+        if (!rows?.length || !old?.length || old.length < rows.length * 0.8 ||
+            rows.some(r => r.file !== file)) return;
+        const source = rows.map(r => NS.toLangValue(r.text));
+        for (const [i,key] of old) {
+            if (i >= rows.length || !ctx.prevKeys.has(key) || ctx.authorKeys.has(key) || ctx.referenced.has(key) ||
+                ctx.oreSources.some(m => m.has(key) && m.get(key) !== source[i])) return;
+        }
+        plan.set(base,new Map(rows.map(({j},i) => [j,i ? base + '_' + i : base])));
+    }
+
     // #434：命名模板的键由作者的完整路径决定，无需按译文的换行或颜色猜测。
     // 附魔目录只有序号。核对整张原表后再按位置补空缺，不把后续译名向前移。
     function planEnchantLocale(ctx, {en, catalog, labels, names}, plan) {
@@ -512,6 +526,7 @@
         for (const [file, prefix] of ctx.orePanels || []) planOreControls(ctx, file, prefix, plan);
         for (const [file, prefix] of ctx.moonForms || []) planMoonForm(ctx, file, prefix, plan);
         for (const group of ctx.enchantLocales || []) planEnchantLocale(ctx, group, plan);
+        for (const [file, prefix] of ctx.bookTables || []) planBookTable(ctx, file, prefix, plan);
         for (const [base, seq] of ctx.seriesLog) {
             const anchored = btaChoicePlan(ctx,base,seq) ||
                 waypointPlan(ctx,base,seq) || enchantmentPlan(ctx,base,seq) || requestFormPlan(ctx,base,seq);
@@ -845,7 +860,7 @@
             }
             // A native panel's first row has occupied a slot even if the dry
             // run couldn't claim its key. A later name must not remove a slot.
-            const panel = this.orePanels?.get(file) || this.moonForms?.get(file);
+            const panel = this.orePanels?.get(file) || this.moonForms?.get(file) || this.bookTables?.get(file);
             const reusedHead = (hudText || indexed?.scripts.has(file)) && this.claimed.has(base) ||
                 panel && base === panel + 'str' && this._seriesState?.get(base)?.ord > 0;
             if (nameAlias && !(menuNames && menuNames.has(text)) && !itemPrefix && (/^(script|item|block|entity|ui)$/.test(kind) || npcName) && !this.entries.has(base) && !reusedHead) {
