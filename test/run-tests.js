@@ -3333,6 +3333,7 @@ export function show(player, item) {
     await require('./issue-438')(NS, MemFS, check);
     await require('./issue-439')(NS, MemFS, check);
     await require('./issue-440')(NS, MemFS, check);
+    await require('./issue-441')(NS, MemFS, check);
     await require('./issue-429')(NS, MemFS, check, readSyntheticWorld);
     await require('./issue-305')(NS, MemFS, check);
     await require('./issue-310')(NS, MemFS, check, readSyntheticWorld);
