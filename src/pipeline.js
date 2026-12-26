@@ -35,6 +35,67 @@
 
     const MARK = '## ==== addon-i18n ====';
 
+    const FILL_MARK = MARK + ' 从其他语言补全（待翻译）';
+
+    // #439：旧地图有时把整张原版英文表当作改名模板。仅在本 RP 中有大量
+    // 完全相同的键值对时启用，不能用键名、文件大小或地图名称判断改写项。
+    async function vanillaEnglish(langs, fill, pending, log) {
+        const ref = NS.vanillaEnglish1905, en = langs.get('en_US');
+        if (!ref || !en) return;
+        const minimum = Math.ceil(ref.rows.length / 16 * 0.95);
+        // 1.9.0.5 词表的版本特征，在对照的 1.9.0.0、1.12.1 词表中均不存在。
+        if (en.map.size < minimum || !['feedbackScreen.suggestionLink', 'feedbackScreen.bugLink',
+            'feedbackScreen.helpLink'].some(k => en.map.has(k))) return;
+        if (!root.crypto?.subtle) {
+            log('[lang] 无法核对原版英文词典，请在 HTTPS 或本地文件中转换', 'warn');
+            return;
+        }
+        const pairs = new Set(ref.rows.match(/.{16}/g)), encoder = new TextEncoder();
+        const matches = async (k, v, previous) => {
+            const bytes = encoder.encode(JSON.stringify([k, v]));
+            const digest = await root.crypto.subtle.digest('SHA-256', bytes);
+            const id = btoa(String.fromCharCode(...new Uint8Array(digest, 0, 12)));
+            return pairs.has(id) || (previous && ref.numbered.includes(id));
+        };
+        const stock = new Map(), entries = [...en.map], old = en.raw.includes(MARK);
+        for (let i = 0; i < entries.length; i += 128) {
+            const batch = entries.slice(i, i + 128);
+            const hits = await Promise.all(batch.map(([k, v]) => matches(k, v, old)));
+            batch.forEach(([k, v], j) => { if (hits[j]) stock.set(k, v); });
+            if (stock.size + entries.length - i - batch.length < minimum) return;
+        }
+        log('[lang] 识别原版英文词典，保留客户端本地化：' + stock.size + ' 条');
+
+        // 旧稿只认 LFMC 补全段中逐字相同的副本，保留自写行、注释及译文。
+        // 旧版可能已对英文或译文的混用占位符自动编号，这种变体也要验证指纹。
+        if (fill) for (const [lang, e] of langs) {
+            if (lang === 'en_US' || !e.raw.includes(FILL_MARK)) continue;
+            const notes = NS.langNotes(en.raw, MARK), kept = [];
+            let generated = false, removed = 0;
+            for (const line of e.raw.split('\n')) {
+                const text = line.replace(/\r$/, '');
+                if (text.trimStart().startsWith(MARK)) generated = text === FILL_MARK;
+                if (generated && !text.startsWith('#') && text.includes('=')) {
+                    const k = text.slice(0, text.indexOf('='));
+                    const v = e.map.get(k);
+                    // 英文也可能已被作者改名。此时校验旧副本，交由正常补全流程写入新名。
+                    if (en.map.has(k) && v != null && text === k + '=' + v + (notes.get(k)?.tail || '') &&
+                        (stock.get(k) === v || await matches(k, v, true))) {
+                        removed++;
+                        continue;
+                    }
+                }
+                kept.push(line);
+            }
+            if (removed) {
+                e.raw = kept.join('\n');
+                e.map = parseLang(e.raw);
+                pending.set(e.path, e.raw);
+            }
+        }
+        return stock;
+    }
+
     function isJunk(path) {
         const parts = path.split('/');
         const name = parts[parts.length - 1];
@@ -2745,6 +2806,11 @@
         if (ctx.commandHistory) for (const key of ctx.commandHistory.keys()) {
             ctx.warn(`保留旧命令译文 ${key}，无法确认参数对应关系，请核对原文。`);
         }
+        const vanillaByRp = new Map();
+        for (const pk of packs) if (pk.type === 'RP') {
+            const stock = await vanillaEnglish(packLangs.get(pk.root), opt.fillMissing, pending, log);
+            if (stock) vanillaByRp.set(pk.root, stock);
+        }
         const junkByPack = new Map();
         if (opt.removeJunkLang && NS.getLangBlacklist) {
             const bl = NS.getLangBlacklist();
@@ -2764,7 +2830,7 @@
                 if (!langs) continue;
                 const junk = new Set();
                 for (const e of langs.values()) for (const [k, v] of e.map) {
-                    if (junk.has(k)) continue;
+                    if (junk.has(k) || vanillaByRp.get(pk.root)?.has(k)) continue;
                     const bv = bl.get(k);
                     if (bv == null || bv !== v.trim()) continue;
                     const m = /^(?:item\.spawn_egg\.)?entity\.(.+)\.name$/.exec(k);
@@ -3863,6 +3929,7 @@
             const walletAliases = walletAliasesByRp.get(pk.root);
             const soldierKeys = soldierFormByRp.get(pk.root);
             const junk = junkByPack.get(pk.root) || new Set();
+            const stock = vanillaByRp.get(pk.root);
             const langs = packLangs.get(pk.root) || new Map();
             const texts = pk.root ? `${pk.root}/texts` : 'texts';
             // 脚本多语言表里的语言：只算写进这个包的键
@@ -3967,6 +4034,7 @@
                             ctx.enchantLocales.some(g => ctx.keyFiles.get(k)?.has(g.en))
                             ? ctx.translations.get(k)?.get(lang) : undefined;
                         const v = authored == null ? fillFrom(k) : toLangValue(authored);
+                        if (authored == null && lang !== 'en_US' && stock?.get(k) === v) continue;
                         if (v != null) {
                             const value = numberedKeys?.has(k) ? numberedLangValue(k, v) : v;
                             filled.push(`${k}=${value}`);
@@ -3984,7 +4052,7 @@
                     const srcE = langs.get(sourceLang) || langs.get('en_US');
                     if (srcE && srcE !== e) for (const [k, v] of e.map) {
                         if (entries.has(k) || ctx.prevKeys.has(k) || ctx.hiddenKeys.has(k) || junk.has(k) || aliasOf(k)) continue;
-                        if (!srcE.map.has(k) || srcE.map.get(k) !== v) continue;
+                        if (stock?.get(k) === v || !srcE.map.has(k) || srcE.map.get(k) !== v) continue;
                         if (!/\p{L}{2,}[^\p{L}]+\p{L}{2,}/u.test(NS.stripFormatting(String(v).replace(/\\n/g, ' ')))) continue;
                         sameMoved.add(k);
                         filled.push(`${k}=${v}`);
@@ -3998,6 +4066,7 @@
                 if (e) raw = raw.replace(/^([^#\s=][^=\r\n]*=)([^\r\n]*)$/gm, (line, k, v) => {
                     // 不修正待核对的原稿。已验证的行在下方按参数身份和注释边界写回。
                     const key = k.slice(0, -1).trim();
+                    if (stock?.has(key) && stock.get(key) === map.get(key)) return line;
                     if (ctx.commandHistory?.has(key) || ctx.sourceOverride.get(key)?.commandValues) return line;
                     const f = fixMixedPlaceholders(v);
                     if (f == null || f === v) return line;
@@ -4075,9 +4144,11 @@
                     }
                     continue;
                 }
-                let out = e ? (otherChanges ? raw.replace(/\s*$/, '\n') : raw) : '';
+                // #439：词表的尾空格有意义。去掉后，重导时可能把手改的最后一个值认成原版副本。
+                let out = e ? raw : '';
+                if (e && otherChanges) out = raw.replace(stock ? /\n?$/ : /\s*$/, '\n');
                 if (added.length) out += `\n${MARK} 自动提取（源语言 ${sourceLang}${lang === sourceLang ? '' : '，待翻译'}）\n${added.join('\n')}\n`;
-                if (filled.length) out += `\n${MARK} 从其他语言补全（待翻译）\n${fmtFilled(filled)}\n`;
+                if (filled.length) out += `\n${FILL_MARK}\n${fmtFilled(filled)}\n`;
                 const path = e ? e.path : `${texts}/${lang}.lang`;
                 pending.set(path, isRP ? trackerNames(out,lang,ctx,map) : out);
                 written.push(lang);
