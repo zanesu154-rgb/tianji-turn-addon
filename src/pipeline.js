@@ -1782,7 +1782,11 @@
                 }
                 const r = NS.processScript(content, p, ctx, {
                     info: scriptInfos.get(p), formSinksEnabled: usesServerUi, collidingMethods, placement,
-                    seedPalette: content.includes('BIOME_NAMES') && scriptInfos.get(p.replace(/[^/]+$/, 'palette.js'))?.ast,
+                    seedSources: content.includes('BIOME_NAMES') && {
+                        palette: scriptInfos.get(p.replace(/[^/]+$/, 'palette.js'))?.ast,
+                        structures: scriptInfos.get(p.replace(/[^/]+$/, 'gen/structures.js'))?.ast,
+                        dimensions: scriptInfos.get(p.replace(/[^/]+$/, 'gen/nether_end.js'))?.ast,
+                    },
                     offlineLanguage: offlineLanguages.has(p), questionInputs,
                     incantationDefinitions: rel === 'scripts/octovon/drag/forms.js'
                         ? scriptInfos.get(p.replace(/forms\.js$/, 'spells_v2/definitions.js'))?.ast : null,

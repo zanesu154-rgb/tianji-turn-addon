@@ -109,7 +109,7 @@ Game limits: written books allow at most 256 characters and 14 lines per page, 5
 | Download translation sheets | `source_<lang>.lang`: all original text, ready to translate<br>`strings.csv`: every key with its text and location, plus existing translations<br>`untranslatable.csv`: text needing manual translation (fill in and import)<br>`input_aliases.csv`: player inputs such as chat phrases and name tags, so authors can add alternatives in other languages |
 | Download log | Detailed processing log; please attach it when reporting a problem |
 
-When LFMC recognizes a chat or name tag input pipeline, it appends an `input_stage` column to `input_aliases.csv`. Translators can suggest phrases in `add_<lang>`. The pack author can then review and implement them in the script. Keep the original `maps_to` targets and regular expressions intact. LFMC does not import this sheet into scripts.
+When LFMC recognizes a chat, search, or name tag input pipeline, it appends an `input_stage` column to `input_aliases.csv`. Translators can suggest phrases in `add_<lang>`. The pack author can then review and implement them in the script. Keep the original `maps_to` targets and regular expressions intact. LFMC does not import this sheet into scripts.
 
 | input_stage | How the script uses the input |
 |---|---|
@@ -120,6 +120,13 @@ When LFMC recognizes a chat or name tag input pipeline, it appends an `input_sta
 | `raw_or_normalized` | Test patterns on either version and score keywords on the processed version. |
 | `math` | Replace arithmetic words with operators. |
 | `name_tag` | Look up a block by a player's name tag. `phrases_now` lists the normalized aliases. Keep the block ID in `maps_to` unchanged. |
+| `structure_search`, `biome_search` | The seed map matches part of a structure or biome name. With runtime injection and fixed Chinese text enabled, supplied Chinese names are searchable too. Keep the original ID in `maps_to`. |
+| `chat_includes`, `chat_exact` | No Moon checks for a substring or an exact match, preserving case. |
+| `chat_includes_lower`, `chat_exact_lower` | The same checks after converting the player's message to lowercase. |
+
+In the seed map Find menu, select structures or biomes. When the pack has an unused search form and the current list has fixed translations, select **Type a name** at the end of the list. Enter part of a translated name or the original English name.
+
+For these chat rows, `maps_to` identifies the character and the order of the checks. A phrase can occur in several branches. Use `file` to review how adjacent checks combine, their order, character state, and surrounding spaces. Preserve special input such as filenames and markers.
 
 A blank stage means the processing step could not be verified. `phrases_now` gives examples. See `regex` for the full pattern.
 
