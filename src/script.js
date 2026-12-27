@@ -11036,6 +11036,77 @@ function __lfmcBtaCurrentMission(p, id) {
     })).filter(rows => rows.length === 2 && rows.some(([key, source]) =>
         history.has(key) && NS.numberedValue(history.get(key), true) !== NS.numberedValue(source, true)) &&
         rows.every(([key]) => !en?.has(key)));
+    // #465. All four games join the finished result and the recent
+    // rounds into one menu body. Keep the original strings in the game.
+    const btaSharedMenu = [
+        ['fw.result', 130, 593, 'The wheel stopped on §6{0}', 'La rueda paró en §6{0}'],
+        ['rl.result', 331, 777, 'Roulette: §e{0} {1}', 'Ruleta: §e{0} {1}'],
+        ['hr.result', 132, 595, 'Winner: §6{0}. {1}', 'Ganador: §6{0}. {1}'],
+        ['bg.end_win', 360, 807, 'Bingo! Winner: §6{0}§r in {1} balls. Your prize: §a{2}', '¡Bingo! Ganador: §6{0}§r en {1} bolas. Tu premio: §a{2}'],
+        ['bg.end_none', 363, 810, 'Bingo ended after {1} balls with no line.', 'El bingo terminó tras {1} bolas sin línea.'],
+        ['bg.card_n', 357, 804, '§6Card {0}', '§6Cartón {0}'],
+        ['rl.history', 323, 769, 'Last numbers: {0}', 'Últimos números: {0}'],
+        ['fw.history', 332, 779, 'Last results: {0}', 'Últimos resultados: {0}'],
+        ['hr.history', 339, 786, 'Last winners: {0}', 'Últimos ganadores: {0}'],
+        ['bg.last', 349, 796, 'Last balls: {0}', 'Últimas bolas: {0}'],
+    ].map(([field,en,es,a,b]) => ({
+        field, keys:[['en','script.lang.str_'+en,a],['es','script.lang.str_'+es,b]]
+    })).concat(btaCoinResultSites.filter(s => s.coinOutcome)).map(({field,keys}) => ({
+        directory:'casino', dictionary:'lang.js', file:'games/shared.js', field, keys,
+        // Both receipt and result templates accept positions {0} through {2}.
+        sharedMenu:true, slotStyle:field.startsWith('you_') ? true : 'bta-receipt',
+        slots:[...keys[0][2].matchAll(/\{(\d)\}/g)].map(m => '%'+(+m[1]+1)+'$s')
+    }));
+    const btaSharedCall = "menu(p, t(p, 'game.' + game), body, btn";
+    const btaSharedGames = [
+        ['fortune_wheel','playFortune','spinFortune','fw.history','fw.result'],
+        ['roulette','playRoulette','spinRoulette','rl.history','rl.result'],
+        ['horse_race','playHorses','race','hr.history','hr.result'],
+        ['bingo','playBingo','runBingo','bg.last','bg.end_win','bg.end_none','bg.card_n']
+    ];
+    NS.btaSharedMenuSites = (script, game, dict) => {
+        if (!game || !dict || script.includes('__lfmcRoundBody') ||
+            script.split(btaSharedCall+')').length !== 2 ||
+            !script.includes("[balanceLine(p), s.phase !== 'open' ? t(p, 'quick.in_progress') : '', historyText(p, s), '', last].join('\\n')") ||
+            !script.includes('const res = await waitResult(s, p.id);') ||
+            !script.includes("last = res ?? t(p, 'quick.hint');")) return;
+        const imports = (name,file) => game.body.some(n => n.type === 'ImportDeclaration' &&
+            n.source.value === '../'+file+'.js' && n.specifiers.some(s => s.local.name === name && s.imported?.name === name));
+        if (!imports('t','core') || !imports('menu','ui')) return;
+        const table = dict.body.flatMap(n => n.declaration?.declarations || []).find(d => d.id.name === 'L')?.init;
+        if (table?.properties?.length !== 2 || !['en','es'].every(lang =>
+            table.properties.some(p => propKey(p) === lang && p.value.name === lang && !p.computed))) return;
+        const functions = new Map(game.body.map(n => n.declaration || n)
+            .filter(n => n.type === 'FunctionDeclaration').map(n => [n.id?.name,n]));
+        const loop = functions.get('sharedLoop');
+        if (!loop || !script.slice(loop.start,loop.end).includes(btaSharedCall)) return;
+        const seen = new Set();
+        const calls = (node,player,fields) => walk(node,n => {
+            if (n.callee?.name !== 't' || n.arguments[0]?.name !== player) return;
+            const arg = n.arguments[1];
+            const keys = arg?.type === 'ConditionalExpression' ? [arg.consequent,arg.alternate] : [arg];
+            for (const k of keys) if (fields.includes(k?.value)) seen.add(k.value);
+        });
+        for (const [id,play,end,history,...results] of btaSharedGames) {
+            if (!functions.has(play) || !functions.has(end)) continue;
+            walk(functions.get(play),n => {
+                if (n.callee?.name === 'sharedLoop' && n.arguments[2]?.value === id &&
+                    n.arguments[4]?.type === 'ArrowFunctionExpression') calls(n.arguments[4],'pp',[history]);
+            });
+            if (!seen.has(history)) continue;
+            walk(functions.get(end),n => {
+                if (propName(n.callee) === 'set' && n.callee.object.name === 'texts' &&
+                    n.arguments[0]?.name === 'pid' && n.arguments[1]) {
+                    calls(n.arguments[1],'p',results.concat('you_win','you_lose'));
+                }
+            });
+        }
+        const counts = new Map();
+        walk(dict,n => { if (isStr(n)) counts.set(n.value,(counts.get(n.value) || 0)+1); });
+        return new Set(btaSharedMenu.filter(site => seen.has(site.field) &&
+            site.keys.every(([,,src]) => counts.get(src) === 1) && btaSingleSlotNodes(dict,site).length === 2));
+    };
+
     const btaSingleSlotSites = [
         btaSalaryPaid,
         ...btaOverflowNotices,
@@ -11409,6 +11480,116 @@ function __lfmcBtaCurrentMission(p, id) {
 
     const btaReadLocale = `        let locale = "";
         try { locale = String(p.clientSystemInfo?.locale || "").toLowerCase().replace(/-/g, "_"); } catch { }`;
+
+    // Colours can also be item or entity names. Require the actual two
+    // dictionary fields. Horse labels come from the game's own list.
+    NS.btaRoundLabels = (dict, game) => {
+        const pairs = [];
+        for (const [id,en,es] of [
+            ['blue','Blue','Azul'], ['green','Green','Verde'], ['purple','Purple','Morado'],
+            ['orange','Orange','Naranja'], ['gold','Gold','Dorado'], ['black','Black','Negro'], ['red','Red','Rojo']
+        ]) {
+            const field = (id === 'red' ? 'color.' : 'col.')+id;
+            const pairedField = id === 'green' || id === 'black' ? 'color.'+id : null;
+            const keys = [['en',null,en],['es',null,es]];
+            if (btaSingleSlotNodes(dict,{dictionary:'lang.js',keys,field,pairedField}).length === (pairedField ? 4 : 2))
+                pairs.push([en,es]);
+        }
+        const names = game.body.flatMap(n => n.declaration?.declarations || [])
+            .find(d => d.id.name === 'HORSE_NAMES')?.init;
+        if (names?.type === 'ArrayExpression' && names.elements.every(isStr)) {
+            for (const n of names.elements) pairs.push([n.value]);
+        }
+        return pairs;
+    };
+
+    NS.patchBtaSharedMenu = (script, sites, labels) => {
+        const mapped = btaSharedCall+', __lfmcMapBalance)';
+        const hasBalance = script.includes(mapped);
+        const original = hasBalance ? mapped : btaSharedCall+')';
+        const runtime = /^(\w+)\.reg\(/m.exec(script)?.[1];
+        if (!runtime || script.split(original).length !== 2) return script;
+        const rules = {};
+        for (const [site,routes] of sites) {
+            rules[site.field] = site.keys.filter(([lang]) => routes[lang]).map(([lang,,source]) => {
+                const parts = source.split(/\{\d\}/).map(v => v.replace(/[.*+?^${()|[\]\\]/g,'\\$&'));
+                return ['^'+parts.join('(.+)')+'$',routes[lang]];
+            });
+        }
+        const render = '__lfmcRoundBody(p, game, body, last, value)';
+        const call = btaSharedCall+', value => '+(hasBalance ? '__lfmcMapBalance('+render+')' : render)+')';
+        // The displayed rows, including a winner's name, are already
+        // formatted by the author. Never rematch a player or a payout as
+        // dictionary text. A previous mapper may have split a single row.
+        return script.replace(original,() => call) + `
+function __lfmcRoundBody(p, game, body, last, mapped) {
+    const layout = ${JSON.stringify(Object.fromEntries(btaSharedGames.map(([id,,,history,head]) => [id,[history,head]])))}[game];
+    const parts = typeof mapped === 'string' ? [{text:mapped}] : mapped?.rawtext;
+    if (!layout || !Array.isArray(parts) || typeof last !== 'string') return mapped;
+    const lines = body.split('\\n'), start = lines.length - last.split('\\n').length;
+    if (start < 4 || lines[start-1] !== '') return mapped;
+    const rules = ${JSON.stringify(rules)}, labels = ${JSON.stringify(labels)};
+${btaReadLocale}
+    const use = r => r && (locale ? r.locales.includes(locale) : r.legacy);
+    const labelFor = s => use(labels[s]) ? {translate:labels[s].key} : {text:s};
+    const edits = new Map();
+    const row = (i,field) => {
+        for (const [pattern,route] of rules[field] || []) {
+            if (!use(route)) continue;
+            const match = new RegExp(pattern).exec(lines[i]);
+            if (!match) continue;
+            const args = match.slice(1).map(text => ({text}));
+            if (field === 'bg.end_none') args.unshift({text:''});
+            if (field === 'fw.result') {
+                const label = /^(x\\d+|★) \\(([^()]+)\\)$/.exec(args[0].text);
+                if (label && use(labels[label[2]])) args[0] = {rawtext:[
+                    {text:label[1]+' ('},labelFor(label[2]),{text:')'}
+                ]};
+            }
+            if (field === 'rl.result') args[1] = labelFor(args[1].text);
+            if (field === 'hr.result' && typeof HORSE_NAMES !== 'undefined' &&
+                HORSE_NAMES[+args[0].text-1] === args[1].text) args[1] = labelFor(args[1].text);
+            if (field === 'hr.history' && typeof HORSE_NAMES !== 'undefined') {
+                const names = args[0].text.split(', ');
+                if (names.every(n => HORSE_NAMES.includes(n))) args[0] = {
+                    rawtext:names.flatMap((n,i) => i ? [{text:', '},labelFor(n)] : [labelFor(n)])
+                };
+            }
+            edits.set(i,{translate:route.key,with:{rawtext:args}});
+            return;
+        }
+    };
+    row(start-2,layout[0]);
+    row(start,layout[1]);
+    if (game === 'bingo') {
+        row(start,'bg.end_none');
+        for (let i=start+2; i<lines.length; i++) if (lines[i-1] === '') row(i,'bg.card_n');
+    } else if (lines.length > start+1) {
+        row(lines.length-1,'you_win');
+        row(lines.length-1,'you_lose');
+    }
+    if (!edits.size) return mapped;
+    // Keep author line boundaries. Whole-body matching can collapse
+    // newlines into spaces. Preserve literal details from that pass;
+    // other static rows use the same runtime as the menu.
+    const plain = parts.map(part => part.text ?? '\\0').join('');
+    const rawtext = [];
+    for (const [i,line] of lines.entries()) {
+        if (i) rawtext.push({text:'\\n'});
+        if (!line) continue;
+        if (edits.has(i)) rawtext.push(edits.get(i));
+        else if (plain.includes(line)) rawtext.push({text:line});
+        else {
+            const value = ${runtime}.M(line);
+            if (typeof value === 'string') rawtext.push({text:value});
+            else if (Array.isArray(value?.rawtext)) rawtext.push(...value.rawtext);
+            else return mapped;
+        }
+    }
+    return {rawtext};
+}
+`;
+    };
 
     NS.btaMenuBalanceCalls = (script, path) => {
         const names = btaBalanceConsumers[path];

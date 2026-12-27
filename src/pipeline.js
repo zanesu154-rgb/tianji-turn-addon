@@ -1050,7 +1050,7 @@
             }
         }
         const gangTags = new Map(), menuAmountSites = new Map(), rouletteOptions = new Map();
-        const warMenus = new Set();
+        const warMenus = new Set(), sharedMenus = new Map();
         const skillHuds = new Map(), hudSeries = new Map(), hudFiles = new Set();
         if (opt.injectRuntime) for (const bp of packs.filter(pk => pk.type === 'BP')) {
             const folder = (bp.root ? bp.root + '/' : '') + 'scripts/';
@@ -1174,6 +1174,17 @@
             const i = line.indexOf('=');
             return i > 0 && line.slice(0, i).trim() === key;
         }).length === 1;
+        const recentBallLine = /球[^%{]*(?:\{0\}|%1\$s)$/;
+        const sharedLine = (site,source,value) => {
+            if (!value) return false;
+            let rest = NS.numberedValue(value,site.slotStyle);
+            if (String(rest.match(/§./g)) !== String(source.match(/§./g))) return false;
+            for (const slot of site.slots) {
+                if (rest.split(slot).length !== 2) return false;
+                rest = rest.replace(slot,'');
+            }
+            return !/[{}%\r\n]|\\n|~LINEBREAK~/.test(rest);
+        };
         // Pin verified display fields when a partial history cannot establish their order.
         // Keep the regular series ordinals so surrounding fields still use the alignment plan.
         if (opt.injectRuntime || opt._alignDry) for (const bp of packs.filter(pk => pk.type === 'BP')) {
@@ -1399,10 +1410,31 @@
                 if (translated.length && translated.length < fields.length) reserve(bankDictionary, fields);
             }
             const stats = folder + 'casino/stats.js', casinoDictionary = folder + 'casino/lang.js';
+            // #465. Detect callers only after confirming the paired, marked
+            // language file. Unmarked text must not affect key allocation.
+            const wheel = folder + 'casino/games/shared.js';
+            if (opt.injectRuntime && !opt.splitNewlines && !String(opt.scriptLangFields || '').trim() &&
+                scriptInfos.has(wheel) && scriptInfos.has(folder+'casino/ui.js')) {
+                const sites = NS.btaSharedMenuSites(await fs.readText(wheel),
+                    scriptInfos.get(wheel)?.ast, scriptInfos.get(casinoDictionary)?.ast);
+                if (sites?.size) {
+                    // Malformed or missing rows must not change how the
+                    // ordinary dictionary chooses a key during alignment.
+                    const english = languages.get('en_US');
+                    const numbered = [...sites].map(site => ({ ...site,
+                        keys:site.keys.filter(([,key,source]) =>
+                            (/%[123]\$s/.test(historical.get(key)) || site.field === 'bg.last' && recentBallLine.test(historical.get(key))) &&
+                            uniqueBallLine(zh,key) &&
+                            !authorKeys.has(key) && sharedLine(site,source,historical.get(key)) &&
+                            (!english?.map.has(key) || uniqueBallLine(english,key) &&
+                             NS.numberedValue(english.map.get(key),site.slotStyle) === NS.numberedValue(source,site.slotStyle)))
+                    }));
+                    sharedMenus.set(casinoDictionary,{sites:[...sites],numbered});
+                }
+            }
             // #463. In a Chinese-only FULL return the old Spanish colour
             // ordinals can belong to other descriptions. Require the same
             // translation in the corresponding English field.
-            const wheel = folder + 'casino/games/shared.js';
             const colours = opt.splitNewlines || String(opt.scriptLangFields || '').trim() ? [] :
                 NS.btaWheelFields(scriptInfos.get(wheel)?.ast,scriptInfos.get(casinoDictionary)?.ast);
             if (colours.length) {
@@ -1977,7 +2009,7 @@
                                 (!site.sharedDictionary || NS.btaSharedSlotDictionaries(
                                     scriptInfos.get(root + 'scripts/bta/i18n.js')?.ast,
                                     scriptInfos.get(root + site.sharedDictionary)?.ast, site));
-                        }) : [],
+                        }).concat(sharedMenus.get(p)?.numbered || []) : [],
                     btaHiredSite: hiredSites.get(p), btaHiredDictionary: hiredDictionaries.has(p),
                     btaDutyProvider: dutyProviders.get(p), btaDutyHud: dutyHudSites.get(p),
                     btaWantedSite: wantedSites.get(p), btaWantedHud: wantedHudSites.get(p),
@@ -3080,7 +3112,7 @@
                 if (!paytableByRp.has(resource.root)) paytableByRp.set(resource.root, []);
                 paytableByRp.get(resource.root).push({ slots, casinoCore, symbols, notes, mega });
             }
-            for (const site of NS.btaSingleSlotSites) {
+            for (const site of NS.btaSingleSlotSites.concat(sharedMenus.get(casinoDict)?.sites || [])) {
                 if (site.paytableNote) continue;
                 const siteFolder = site.directory ? folder.replace(/bta\/$/, site.directory + '/') : folder;
                 const file = siteFolder + site.file;
@@ -3100,14 +3132,15 @@
                     selection.hud = display;
                 }
                 const luckyResult = site.luckyWin || site.luckyMult || site.luckyDaily;
-                const ui = site.currentBet || site.slotBalance || site.slotWin || luckyResult || site.coinResult ? siteFolder + 'ui.js' : null;
+                const ui = site.currentBet || site.slotBalance || site.slotWin || luckyResult || site.coinResult || site.sharedMenu ? siteFolder + 'ui.js' : null;
                 if (ui && !NS.btaSlotBetUi(pending.get(ui))) continue;
                 const hud = site.escort || site.countdown ? folder + 'hud.js' : null;
                 const missions = site.countdown ? folder + 'missions.js' : null;
                 // The caller may have no literals of its own and thus no pending rewrite.
                 const balanceScript = site.menuBalance && scriptInfos.get(file)?.ast &&
                     NS.btaMenuBalanceCalls(pending.get(file) ?? await fs.readText(file), site.file);
-                if (site.menuAmount ? !menuAmountSites.get(siteFolder)?.has(site) :
+                if (site.sharedMenu ? !pending.get(file) :
+                    site.menuAmount ? !menuAmountSites.get(siteFolder)?.has(site) :
                     site.menuBalance ? !balanceScript :
                     !NS.btaSingleSlotSite(noticeScript(file, site),
                         pending.get(dictionary), scriptInfos.get(dictionary)?.ast,
@@ -3117,15 +3150,36 @@
                 if (shared && !NS.btaSingleSlotDictionary(pending.get(shared), scriptInfos.get(shared)?.ast, site, true)) continue;
                 const style = site.slotStyle || site.numbered || true;
                 const slotTemplate = value => NS.numberedValue(value, style);
-                const slots = site.coinFace ? [] : site.receipt ? ['%1$s', '%2$s', '%3$s'] :
+                const slots = site.sharedMenu ? site.slots : site.coinFace ? [] : site.receipt ? ['%1$s', '%2$s', '%3$s'] :
                     site.numbered ? ['%1$s', '%2$s'] : ['%1$s'];
                 // A translation-only import can contain the other notice's original text from an older export.
                 const sources = site.receipt || site.cashOverflow ? NS.btaSingleSlotSites
                     .filter(s => site.receipt ? s.receipt : s.cashOverflow).flatMap(s => s.keys) : site.keys;
                 const originals = new Set(sources.flatMap(key => key.slice(2).map(slotTemplate)));
                 const templates = [];
-                for (const variant of site.keys) {
+                // In an older translation-only return the two recent-ball
+                // captions can have different IDs. Require both actual
+                // dictionary registrations and the same labelled history.
+                let variants = site.keys;
+                if (site.sharedMenu && site.field === 'bg.last') {
+                    const live = site.keys.map(([l,,s]) => [l,ctx.dedupe.get('script\u0000'+s),s]);
+                    const zh = input.get('zh_CN'), en = input.get('en_US')?.map;
+                    const values = live.map(([,k]) => zh?.map.get(k));
+                    if (values[0] && values[0] === values[1] && hasCJK(values[0]) &&
+                        recentBallLine.test(values[0]) &&
+                        live.every(([,k]) => /^script\.lang\.str_\d+$/.test(k) &&
+                            !en?.has(k) && uniqueBallLine(zh,k))) variants = live;
+                }
+                for (const variant of variants) {
                     const [lang, key, source, alternate] = variant;
+                    if (site.sharedMenu) {
+                        const english = input.get('en_US');
+                        if (authorKeys.has(key) || ctx.referenced.has(key) ||
+                            english?.map.has(key) && (!uniqueBallLine(english,key) ||
+                                slotTemplate(english.map.get(key)) !== slotTemplate(source)) ||
+                            [...packLangs].some(([root,tables]) => root !== resource.root &&
+                                [...tables.values()].some(e => e.map.has(key)))) continue;
+                    }
                     // Keep the ordinary literal registration. A numbered menu
                     // button can independently claim its unused historical key.
                     if (site.field === 'war.go' && warMenus.has(dictionary) && !ctx.keyFiles.has(key) &&
@@ -3158,6 +3212,7 @@
                         const value = entry.map.get(key);
                         if (!value) continue;
                         const normalized = slotTemplate(value);
+                        if (site.sharedMenu && (!uniqueBallLine(entry,key) || !sharedLine(site,source,value))) continue;
                         if (site.joined && (/[{}\r\n]|\\n|~LINEBREAK~/.test(normalized) ||
                             entry.raw.match(/^\s*script\.i18n\.str_148\s*=/gm)?.length !== 1)) continue;
                         if ((site.slotBalance || site.coinBalance) && (!normalized.endsWith('§r') || /[\r\n]|\\n|~LINEBREAK~/.test(normalized))) continue;
@@ -3765,6 +3820,7 @@
             const slotMenus = new Map();
             const luckyResults = new Map();
             const coinResults = new Map(), menuBalances = new Map(), amountButtons = new Map();
+            const roundBodies = new Map();
             for (const { file, site, templates, hud, missions, ui, balanceScript, selection } of sites) {
                 if (site.narrator || site.joined || site.selection) {
                     writeBallFallbacks(file, site, ballAliasesByRp.get(pk.root), templates, output, input, selection);
@@ -3788,6 +3844,9 @@
                     const [mission, display] = NS.patchBtaEscort(pending.get(file), pending.get(hud), site, routes);
                     pending.set(file, mission);
                     pending.set(hud, display);
+                } else if (site.sharedMenu) {
+                    if (!roundBodies.has(file)) roundBodies.set(file, {ui,sites:[]});
+                    roundBodies.get(file).sites.push([site,routes]);
                 } else if (site.menuAmount) {
                     if (!amountButtons.has(file)) amountButtons.set(file, []);
                     amountButtons.get(file).push([site, routes]);
@@ -3836,6 +3895,29 @@
                 pending.set(file, NS.patchBtaMenuAmounts(script, buttons));
             }
             for (const [ui, routes] of menuBalances) pending.set(ui, NS.patchBtaMenuBalances(pending.get(ui), routes));
+            for (const [file, {ui,sites}] of roundBodies) {
+                const labels = Object.create(null), dictionary = ui.replace(/ui\.js$/,'lang.js');
+                for (const words of NS.btaRoundLabels(scriptInfos.get(dictionary).ast,scriptInfos.get(file).ast)) {
+                    const owner = words.length === 1 ? file : dictionary;
+                    const keys = words.map(word => ctx.dedupe.get('script\u0000'+word));
+                    if (keys.some((key,i) => !/^script\.(?:shared|lang)\.str(?:_\d+)?$/.test(key) ||
+                        ctx.keyFiles.get(key)?.size !== 1 || !ctx.keyFiles.get(key).has(owner) ||
+                        !pending.get(owner)?.includes(JSON.stringify([words[i],key])))) continue;
+                    // Old translations sometimes contain whole instructions in
+                    // a colour slot. Conflicting labels stay literal.
+                    const safe = ({table}) => {
+                        const values = keys.map(key => table.get(key));
+                        return values.every(v => v && !/[{}%\r\n]|\\n/.test(v)) &&
+                            new Set(values.filter((v,i) => v !== words[i])).size <= 1;
+                    };
+                    if (words.length === 1 && !output.some(x => safe(x) && x.table.get(keys[0]) !== words[0])) continue;
+                    const locales = output.filter(safe).map(x => x.locale.toLowerCase());
+                    const legacy = output.some(x => x.locale === 'en_US') && output.every(safe);
+                    words.forEach((word,i) => { labels[word] = {key:keys[i],locales,legacy}; });
+                }
+                pending.set(file, NS.patchBtaSharedMenu(pending.get(file),sites,labels));
+                pending.set(ui, NS.patchBtaCasinoMenuBody(pending.get(ui)));
+            }
             for (const [file, fields] of statsForms) pending.set(file, NS.patchBtaCasinoStats(pending.get(file), fields));
             for (const [file, { hud, sites }] of countdowns) {
                 const [mission, display] = NS.patchBtaCountdowns(pending.get(file), pending.get(hud), sites);
