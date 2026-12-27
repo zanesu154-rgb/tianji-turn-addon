@@ -11607,7 +11607,7 @@ function __lfmcBtaCurrentMission(p, id) {
             const fn = kind === 'shops' ? ast.body.map(n => n.expression).find(n =>
                 n?.type === 'AssignmentExpression' && n.left?.object?.name === 'HOOKS' && propName(n.left) === id)?.right :
                 ast.body.map(n => n.declaration).find(n => n?.type === 'FunctionDeclaration' && n.id?.name === id);
-            if (!fn || fn.params[0]?.name !== 'p' || (id === 'menu' ? fn.params[3]?.name !== 'buttons' :
+            if (fn?.params?.[0]?.name !== 'p' || (id === 'menu' ? fn.params[3]?.name !== 'buttons' :
                 fn.params.length !== 1)) return script;
             const code = script.slice(fn.start,fn.end);
             if (!code.includes(markers[id]) || !code.includes('new ActionFormData()')) return script;

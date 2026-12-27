@@ -59,7 +59,7 @@ module.exports=async (NS,MemFS,check)=>{
         const files=[
             ['BP/manifest.json',manifest('data',1,opt.version)],['RP/manifest.json',manifest('resources',2)],
             ['BP/scripts/ball/i18n.js','export const pref={language:"§3Idioma / Language",off:"§4OFF"};'],
-            [dir+'bank.js',opt.bank||bank],[dir+'jobs.js',jobs],[dir+'shops.js',shops],
+            [dir+'bank.js',opt.bank||bank],[dir+'jobs.js',jobs],[dir+'shops.js',opt.shops||shops],
             [dir+'i18n.js',opt.dict||dictionary],
             [rp+'zh_CN.lang',opt.raw||lang(map)+(opt.rules===false?'':details)]
         ];
@@ -129,6 +129,25 @@ module.exports=async (NS,MemFS,check)=>{
     check('#475 explicit blanks remain',own(blank,313,'')&&own(blank,1238,'')&&
         !blank.script('bank').includes('__lfmcNavigation'));
     const mixed=new Map(saved).set(313,'Exit').set(1238,'Salir').set(314,'Back').set(1239,'Atrás');
+    // Other shops in this add-on assign the callback by name. A hook
+    // can also be disabled. Leave unsupported bindings untouched.
+    for (const [name,head,tail] of [
+        ['named','HOOKS.waiterMenu = waiterMenu;\nasync function waiterMenu(p) {',''],
+        ['disabled','HOOKS.waiterMenu = null;\nasync function waiterMenu(p) {',''],
+        ['indirect','const waiterAlias = async (p) => {','\nHOOKS.waiterMenu = waiterAlias;']
+    ]) {
+        const changed = shops.replace('HOOKS.waiterMenu = async (p) => {',head) + tail;
+        let out;
+        try { out = await convert(mixed,{shops:changed}); }
+        catch (e) {
+            check('#475 '+name+' hook converts',false,String(e));
+            continue;
+        }
+        const code = out.script('shops');
+        acorn.parse(code,{sourceType:'module',ecmaVersion:'latest'});
+        check('#475 '+name+' hook converts',code.includes(head) && code.includes(tail) &&
+            !code.includes('__lfmcNavigation'));
+    }
     const repaired=await convert(mixed);
     for (const [lang,back,exit] of [['en','Back','Exit'],['es','Atrás','Salir']]) {
         const result=await play(repaired,lang,'zh_CN');
