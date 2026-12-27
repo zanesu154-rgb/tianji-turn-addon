@@ -1049,7 +1049,7 @@
                 for (const file of tables) indexedLanguages.add(file);
             }
         }
-        const gangTags = new Map(), menuAmountSites = new Map(), rouletteOptions = new Map();
+        const gangTags = new Map(), menuAmountSites = new Map(), rouletteOptions = new Map(), returnedWagers = new Map();
         const warMenus = new Set(), sharedMenus = new Map();
         const skillHuds = new Map(), hudSeries = new Map(), hudFiles = new Set();
         if (opt.injectRuntime) for (const bp of packs.filter(pk => pk.type === 'BP')) {
@@ -1423,6 +1423,22 @@
                         }
                     }
                 };
+                const options = rouletteOptions.get(casinoDictionary);
+                const english = languages.get('en_US');
+                if (options?.tickets && english?.raw.includes(MARK) && scriptInfos.has(folder+'casino/ui.js') &&
+                    NS.btaCasinoHasLanguage(scriptInfos.get(folder+'casino/core.js')?.ast) &&
+                    NS.btaWagerMenu(await fs.readText(folder+'casino/ui.js'))) {
+                    const held = NS.btaReturnedWagers(options,historical,english.map,k =>
+                        !authorKeys.has(k) && !ctx.referenced.has(k) && historical.has(k) && english.map.has(k) &&
+                        [...packLangs].every(([root,tables]) => [...tables].every(([locale,e]) =>
+                            !e.map.has(k) || root === rp.root && uniqueBallLine(e,k) &&
+                            (e === zh || ['en_US','es_ES','es_MX'].includes(locale) &&
+                                e.raw.includes(MARK) && e.map.get(k) === english.map.get(k)))));
+                    if (held) {
+                        returnedWagers.set(casinoDictionary,held);
+                        for (const k of held) ctx.referenced.set(k,casinoDictionary);
+                    }
+                }
                 // A previous output may carry both source labels reversed.
                 // Recover only bare LFMC fallbacks in the auto-extracted
                 // section. Keep the translated hand and any manual lines.
@@ -3189,6 +3205,24 @@
                         ctx.claimed.add(red);
                         alias.saved = red;
                     }
+                    const held = returnedWagers.get(casinoDict);
+                    const saved = NS.btaSavedWagers(wagers.rows,received.map,k => {
+                        if (!ctx.prevKeys.has(k) || authorKeys.has(k) || !uniqueBallLine(received,k)) return false;
+                        if (held) return held.has(k) ? ctx.referenced.get(k) === casinoDict : !ctx.referenced.has(k);
+                        return !ctx.referenced.has(k) && ![...packLangs.values()].some(tables =>
+                            [...tables.values()].some(e => e !== received && e.map.has(k)));
+                    },!!held);
+                    // Keep the hand pair as evidence for the next import.
+                    if (saved.length) {
+                        ctx.claimed.add('script.lang.str_312');
+                        ctx.claimed.add('script.lang.str_758');
+                    }
+                    for (const [row,key] of saved) {
+                        if (key) {
+                            row.saved = key;
+                            ctx.claimed.add(key);
+                        } else row.alias = true;
+                    }
                     if (!wagersByRp.has(resource.root)) wagersByRp.set(resource.root,[]);
                     wagersByRp.get(resource.root).push({game,before,ui,menu,...wagers});
                 }
@@ -4086,7 +4120,7 @@
                 const table = output.find(t => t.locale === 'zh_CN')?.table;
                 const routes = NS.btaWagerRoutes(rows,input.get('zh_CN'),table,uniqueBallLine,hands);
                 const script = pending.get(game) || before;
-                const patched = NS.patchBtaRouletteTickets(script,anchor,routes);
+                const patched = NS.patchBtaRouletteTickets(script,anchor,routes,rows);
                 if (patched === script) continue;
                 pending.set(game,patched);
                 pending.set(ui,NS.patchBtaCasinoMenuBody(pending.get(ui) || menu));

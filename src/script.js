@@ -11858,8 +11858,8 @@ ${btaReadLocale}
     };
 
     // The number field follows a poker hand in the same series. On a
-    // current Chinese-only return a missing number can give its key to
-    // another description while taking the translation of the hand.
+    // current Chinese-only return a missing or formatted number can give its
+    // key to another description while taking the translation of the hand.
     NS.btaNumberHistory = (dict, options, history) => {
         if (!options?.tickets || !dict) return;
         const id = n => 'script.lang.str_'+n;
@@ -11886,7 +11886,10 @@ ${btaReadLocale}
                 stale.set(id(number),label);
             }
         }
-        if (!stale.size && [[311,'Number'],[757,'Número']].every(([n,word]) => history.has(id(n)) && history.get(id(n)) !== word)) return;
+        if (!stale.size && [[311,'Number'],[757,'Número']].every(([n,word]) => {
+            const saved = history.get(id(n));
+            return saved != null && saved !== word && !/§[0-9a-u]/i.test(saved);
+        })) return;
         for (const [field,a,b,en,es] of specs) {
             const pair = [['en',a,en],['es',b,es]];
             if (btaSingleSlotNodes(dict,{dictionary:'lang.js',field,keys:pair}).length !== 2) return;
@@ -11954,13 +11957,87 @@ ${btaReadLocale}
         return {rows,hands,anchor:group.anchor};
     };
 
+    const wagerLayout = [
+        ['dozen1',317,763,'(1-12)'],['dozen2',318,764,'(13-24)'],['dozen3',319,765,'(25-36)'],
+        ['straight',313,759],['red',314,760],['even',315,761],['odd',316,762],['col1',320,766],
+        ['black',108]
+    ];
+    const wagerKey = n => 'script.lang.str_'+n;
+    function savedLayout(history, owns) {
+        const hand = history.get(wagerKey(312));
+        if (!hand?.trim() || hand !== history.get(wagerKey(758)) ||
+            !owns(wagerKey(312)) || !owns(wagerKey(758))) return false;
+        return wagerLayout.every(([,a,b,range]) => [a,b].every(n => {
+            if (!n) return true;
+            const k = wagerKey(n), v = history.get(k);
+            return v?.trim() && (!range || v.includes(range)) && owns(k);
+        }));
+    }
+
+    NS.btaWagerMenu = ui => {
+        const site = /export async function menu\(p, titleText, body, buttons\) \{\r?\n  const f = new ActionFormData\(\)\.title\(titleText\)\.body\(body\);/g;
+        return ui?.match(site)?.length === 1;
+    };
+
+    // A Chinese-only export can later return with the generated source
+    // tables. The old black field is now a ball limit and the original
+    // colour is registered separately. Unused names were copied verbatim
+    // into each source table. Reserve only those copies before alignment.
+    NS.btaReturnedWagers = (options, history, english, owns) => {
+        const black = wagerKey(574);
+        if (!options?.tickets || english?.get(black) !== 'Max {1} balls.' ||
+            !owns(black)) return;
+        const colors = [...english].filter(([k,v]) => v === 'Negro' && /^script\.lang\.str_\d+$/.test(k));
+        if (colors.length !== 1 || !owns(colors[0][0])) return;
+        const words = new Set(options.fields.map(r => r.source));
+        for (const s of ['Number','Número','Straight flush','Escalera de color']) words.add(s);
+        const held = new Set();
+        const match = k => {
+            if (!owns(k)) return false;
+            const value = english.get(k);
+            if (words.has(value)) return true;
+            if (!value || value !== history.get(k) || /[{}%\r\n]|\\n/.test(value)) return false;
+            held.add(k);
+            return true;
+        };
+        if (savedLayout(history,match)) return held;
+    };
+
+    // A legacy Chinese-only file can leave an edited ticket name
+    // unused, or give it to another bet. Resolve just the display, never
+    // renumber the dictionary. This layout has a different set of three
+    // dozens on both sides and the same saved hand in both languages.
+    NS.btaSavedWagers = (rows, history, owns, returned = false) => {
+        if (!savedLayout(history,owns)) return [];
+        const fields = new Map();
+        for (const [name,a,b,range] of wagerLayout) {
+            const pair = rows.find(r => r.id === name)?.both;
+            for (const [lang,n] of [['en',a],['es',b]]) {
+                if (!n) continue;
+                const row = pair?.find(r => r.lang === lang);
+                if (!row || row.alias && (!returned || row.source !== 'Red') || row.literal !== row.source ||
+                    range && !row.source.includes(range)) return [];
+                fields.set(wagerKey(n),row);
+            }
+        }
+        const owners = new Set(fields.values());
+        const assignments = [...fields].filter(([k,row]) => row.key !== k).map(([k,row]) => [row,k]);
+        for (const {both} of rows) for (const row of both) {
+            if (fields.has(row.key) && !owners.has(row)) assignments.push([row,null]);
+        }
+        return assignments;
+    };
+
     NS.btaWagerRoutes = (rows, entry, output, unique, hands = []) => {
         if (!entry || !output) return [];
+        // Compare the visible word, but keep the saved formatting via
+        // its language key. A stray sign or a placeholder is not a word.
+        const visible = v => v?.replace(/§[0-9a-u]/gi,'');
         const stored = r => {
             const k = r?.saved || (r && !r.alias && r.key);
             const v = k && entry.map.get(k);
             if (typeof v === 'string' && unique(entry,k) && v === output.get(k) &&
-                (!r.literal || r.source === r.literal || r.literal === v) && !/[§{}%\r\n]|\\n/.test(v)) return v;
+                (!r.literal || r.source === r.literal || r.literal === v) && !/[§{}%\r\n]|\\n/.test(visible(v))) return v;
         };
         // Partial histories do not always shift both tables together.
         // Identify the labels by their own ranges, odds and colour tags,
@@ -11988,12 +12065,12 @@ ${btaReadLocale}
         // When the old bilingual file puts all three dozens under
         // dozen3, col1 and col2, the adjacent hands can appear as
         // number and red. A single edited member must not hide its peer.
-        const evidence = rows.flatMap(({id,both}) => both.filter(r => misplaced(id,stored(r))));
-        const [straight,flush,house,four] = hands.map(stored);
+        const evidence = rows.flatMap(({id,both}) => both.filter(r => misplaced(id,visible(stored(r)))));
+        const [straight,flush,house,four] = hands.map(stored).map(visible);
         const joined = (word,a,b) => a?.length >= 2 && b?.length >= 2 && word.length > a.length &&
             word.startsWith(a) && b.startsWith(word.slice(a.length));
         const moved = evidence.length >= 2 || evidence.length === 1 && rows.some(({id,both}) =>
-            id === 'straight' && both.some(r => joined(stored(r) || '',four,house)));
+            id === 'straight' && both.some(r => joined(visible(stored(r)) || '',four,house)));
         const conflicts = (id,v) => {
             if (id === 'straight' && joined(v,flush,straight)) return true;
             if (!moved) return false;
@@ -12009,7 +12086,9 @@ ${btaReadLocale}
                 const m = /^§c([^§]+)§r \/ §f[^§]+§r\s*[(（]1:1[)）]$/.exec(s);
                 return m && v.startsWith(m[1]) && v.length <= m[1].length+1;
             });
-            return id === 'col3' && /(?:^|[^\d])1[^\d]*$/.test(v);
+            // Only the ordinal identifies a misplaced first column.
+            // The trailing 1 in the displayed (2:1) odds is not an ordinal.
+            return id === 'col3' && /^\D*1\D*$/.test(v.replace(/[(（]2[:：]1[)）]\s*$/,''));
         };
         const routes = [];
         for (const {id,both} of rows) {
@@ -12017,14 +12096,15 @@ ${btaReadLocale}
                 const {lang,source,literal,key,alias} = row, value = stored(row);
                 const baked = source !== literal;
                 if (!alias && (value == null || value === source)) continue;
-                const wrong = !value?.trim() || conflicts(id,value);
+                const word = visible(value);
+                const wrong = !word?.trim() || conflicts(id,word);
                 if (baked && !wrong) continue;
                 routes.push([literal,baked ? lang : '',source,wrong ? null : row.saved || key,id === 'straight',!!row.saved]);
             }
         }
         return routes;
     };
-    NS.patchBtaRouletteTickets = (script, anchor, routes) => {
+    NS.patchBtaRouletteTickets = (script, anchor, routes, rows = []) => {
         if (!script || !routes.length || script.includes('__lfmcRoulette') ||
             script.split(btaSharedCall).length !== 2 || script.split(anchor).length !== 2) return script;
         const body = '__lfmcRoundBody(p, game, body, last, value)';
@@ -12038,14 +12118,17 @@ ${btaReadLocale}
         if (!plain && !mapped) return script;
         script = script.replace(original,() => out);
         if (plain) script = script.replace(anchor,() => anchor+'.map(s => __lfmcRouletteWord(pp,s) || s)');
-        if (mapped && routes.some(r => !r[4] && !r[3])) {
+        const restored = rows.some(({both}) => both.some(row => row.saved && !row.alias));
+        if (mapped && (restored || routes.some(r => !r[4] && !r[3]))) {
             script = script.replace(mapped[0],() => '...'+anchor+'.map(s => __lfmcRouletteWord(pp,s) || '+mapped[1]+'.M(s))');
         }
-        // A prior round mapper may also use a displaced colour in
-        // the result heading. Leave that argument in its source form.
+        // The result heading can also use a displaced colour. Reuse
+        // the verified label or keep the author's colour when unclear.
         const header = "if (field === 'rl.result') args[1] = labelFor(args[1].text);";
         const blocked = routes.filter(r => !r[1] && !r[3] && ['Red','Rojo','Black','Negro'].includes(r[0])).map(r => r[0]);
-        if (blocked.length && script.includes('function __lfmcRoundBody(') && script.split(header).length === 2)
+        if (restored && script.includes('function __lfmcRoundBody(p, game, body, last, mapped) {') && script.split(header).length === 2)
+            script = script.replace(header,() => "if (field === 'rl.result') args[1] = __lfmcRouletteWord(p,args[1].text) || labelFor(args[1].text);");
+        else if (blocked.length && script.includes('function __lfmcRoundBody(') && script.split(header).length === 2)
             script = script.replace(header,() => "if (field === 'rl.result' && !"+JSON.stringify(blocked)+
                 ".includes(args[1].text)) args[1] = labelFor(args[1].text);");
         const color = "t(p, 'color.' + numColor(n))";

@@ -93,7 +93,8 @@ async function convert(NS,MemFS,opts={}) {
     const script = files.files.get(shared);
     for (const n of [shared,dict,ui]) acorn.parse(files.files.get(n),{sourceType:'module',ecmaVersion:'latest'});
     const text = lang => files.files.get(rp+lang+'.lang');
-    return {script,ui:files.files.get(ui),dict:files.files.get(dict),en:text('en_US'),zh:text('zh_CN'),
+    const extra=['es_ES','es_MX'].flatMap(s=>text(s)?[[rp+s+'.lang',text(s)]]:[]);
+    return {script,extra,ui:files.files.get(ui),dict:files.files.get(dict),en:text('en_US'),zh:text('zh_CN'),
         table:NS.parseLang(text('zh_CN')),has:script.includes('function __lfmcRouletteLines')};
 }
 // Load the generated registrations, selector, formatter and menu together.
@@ -195,6 +196,43 @@ module.exports = async function rouletteTickets(NS,MemFS,check) {
     fallback[0][1]=old[1];
     await run(bad,'legacy',fallback,NS,check);
 
+    const odds = translated(true), wantOdds = fallback.map(a=>[...a]);
+    for (const [i,j,v] of [[0,11,'第三列 (2:1)'],[1,11,'第 3 列（2:1）']])
+        odds[i][j]=wantOdds[i][j]=v;
+    await run(await convert(NS,MemFS,{pair:odds}),'column odds',wantOdds,NS,check);
+
+    const tinted = translated(true);
+    for (const [i,j,v] of [[0,1,'§8黑方§r'],[0,12,'§e选号§r'],[1,0,'§c红方§r'],[1,11,'§a第 3 列（2:1）§r']])
+        tinted[i][j]=v;
+    const colored=await convert(NS,MemFS,{pair:tinted});
+    const colorApi=harness(colored);
+    for (const [i,lang] of ['en','es'].entries()) for (const locale of ['zh_CN',null,'en_US']) {
+        const p={lang,clientSystemInfo:{locale}};
+        const table=locale==='en_US'?NS.parseLang(colored.en):colored.table;
+        const f=colorApi.playRoulette(p,[]);
+        const opts=f.rows.flatMap(([row])=>row.slice(1).map(item=>view(item,table)));
+        for (const j of i?[0,11]:[1,12]) {
+            const expected=locale==='en_US'?words[i][j]:tinted[i][j];
+            const results=new Map();
+            colorApi.spinRoulette(p,{lines:[{type:codes[j],num:'00',amount:9,win:true}]},3,results,'u');
+            const out=await colorApi.sharedLoop(p,results.get('u'),'roulette',null,()=>'info',[]);
+            check('#477 saved formatting '+lang+' '+locale+' '+j,
+                (j===12 || opts[j]===expected) && colored.table.get(key(ids[i][j]))===tinted[i][j] &&
+                view(out.value,table)==='info\n\nRESULT 3\n§a» §r'+expected+(j===12?' 00':'')+' §e$9\n\nend');
+        }
+    }
+    if (NS.btaRouletteTickets) {
+        const {rows,hands}=NS.btaRouletteTickets(null,game,bad.dict,()=>true);
+        for (const [value,expected] of [
+            ['§a§r',null],['§c列 1 (2:1)§r',null],['§e乙 (13-24)§r',null],['§a列 3§r',key(320)],
+            ['§zname'],['bad§'],['§c%1§r'],['§e{}'],['§eone\\ntwo']
+        ]) {
+            const table=new Map(bad.table).set(key(320),value);
+            const routes=NS.btaWagerRoutes(rows,{map:table},table,()=>true,hands);
+            check('#477 formatted column route '+value,routes.find(r=>r[0]==='Column 3')?.[3]===expected);
+        }
+    }
+
     const empty=translated(), visible=translated();
     for (const [i,pair] of empty.entries()) {
         pair[0]='';
@@ -220,6 +258,161 @@ module.exports = async function rouletteTickets(NS,MemFS,check) {
                     en.get(key(n))===s && r.table.get(key(n))===(omit.includes(n)?s:n===310||n===756?'顺牌':'选号')));
         }
     }
+    for (const numbers of [[311],[757],[311,757]]) {
+        const pair=translated();
+        for (const n of numbers) pair[n===311?0:1][12]='§e'+(n===311?'选号':'号码')+'§r';
+        let r=await convert(NS,MemFS,{pair,en:''});
+        for (const pass of [1,2]) {
+            const en=NS.parseLang(r.en);
+            check('#477 formatted number in Chinese-only history '+numbers+' pass '+pass,
+                [[310,'Straight flush'],[756,'Escalera de color'],[311,'Number'],[757,'Número']].every(([n,s])=>
+                    en.get(key(n))===s && r.table.get(key(n))===(n===310||n===756?'顺牌':pair[n===311?0:1][12])));
+            if (pass===1) r=await convert(NS,MemFS,{zh:r.zh,en:''});
+        }
+    }
+    if (NS.btaNumberHistory) {
+        const parse=s=>acorn.parse(s,{sourceType:'module',ecmaVersion:'latest'});
+        const ast=parse(dictionary(...words));
+        const options=NS.btaRouletteOptions(parse(game),ast,game);
+        const history=lines(translated());
+        history.set(key(311),'§6选定号码§r');
+        const bound=NS.btaNumberHistory(ast,options,history);
+        check('#477 pin both confirmed sides of a formatted number',
+            [311,757].every((n,i)=>bound?.fields.some(([k,v])=>k===key(n) && v===words[i][12])));
+        history.delete(key(315));
+        history.delete(key(316));
+        check('#477 no reservation from formatting alone',!NS.btaNumberHistory(ast,options,history));
+    }
+    // An older translated file has a full set of ranges under different
+    // keys. With no English source its edited numbers may go unclaimed.
+    const older=translated(true);
+    for (const [i,words] of older.entries()) {
+        words[2]=i?'§e专选§r':'§e自选号码§r';
+        words[3]=i?'朱色':'赤红';
+        words[11]=i?'一列（2:1）':'第一列 (2:1)';
+    }
+    // Keep the first (unnumbered) dictionary key outside the bet groups.
+    const oldDict=dictionary(...words).replace('const en={','const en={"game.roulette":"Play {0}",');
+    let only=await convert(NS,MemFS,{pair:older,en:'',dictionary:oldDict});
+    for (const pass of [1,2,3]) {
+        const box=harness(only);
+        for (const [i,lang] of ['en','es'].entries()) {
+            const p={lang}, results=new Map(), show=x=>view(x,only.table);
+            const names=box.playRoulette(p,[]).rows.flatMap(([row])=>row.slice(1).map(show));
+            const line=older[i];
+            box.spinRoulette(p,{lines:[{type:'straight',num:'00',amount:42,win:true}]},3,results,'a');
+            const menu=await box.sharedLoop(p,results.get('a'),'roulette',null,()=>'info',[]);
+            check('#477 older return '+pass+' '+lang+' options',
+                same(names.slice(6,10),line.slice(8,12)) && names[0]===line[3] &&
+                same(names.slice(2,4),line.slice(6,8)) && same(names.slice(10,12),words[i].slice(10,12)),names);
+            check('#477 older return '+pass+' '+lang+' number',
+                show(menu.value)==='info\n\nRESULT 3\n§a» §r'+line[2]+' 00 §e$42\n\nend',show(menu.value));
+            check('#477 older return '+pass+' '+lang+' saved lines',
+                [0,2,3,6,7,8,9,10,11].every(j=>only.table.get(key(ids[i][j]))===line[j]));
+        }
+        if (pass!==3) only=await convert(NS,MemFS,{zh:only.zh,en:'',dictionary:oldDict});
+    }
+    if (NS.btaSavedWagers) {
+        const {rows}=NS.btaRouletteTickets(null,game,bad.dict,()=>true);
+        const history=lines(older), setup=NS.btaSavedWagers(rows,history,()=>true);
+        check('#477 confirms the older number fields',
+            [[313,'Number'],[759,'Número'],[314,'Red'],[760,'Rojo']].every(([n,source])=>
+                setup.some(([r,k])=>k===key(n) && r.source===source)));
+        for (const n of [312,313,314,317,318,319,758,763,764,765]) {
+            const copy=new Map(history);
+            copy.delete(key(n));
+            check('#477 no guessing with missing or shared evidence '+n,
+                !NS.btaSavedWagers(rows,copy,()=>true).length &&
+                !NS.btaSavedWagers(rows,history,k=>k!==key(n)).length);
+        }
+        const sparse=rows.map(({id,both})=>({id,both:id==='dozen1'?both.slice(1):both}));
+        check('#477 incomplete range registrations do not authorize a legacy layout',
+            !NS.btaSavedWagers(sparse,history,()=>true).length);
+        for (const [r,k] of setup) {
+            if (k) r.saved=k;
+            else r.alias=true;
+        }
+        const routes=NS.btaWagerRoutes(rows,{map:history},history,()=>true);
+        const anchor=NS.btaRouletteTickets(null,game,bad.dict,()=>true).anchor;
+        const caption=game+`
+function __lfmcRoundBody(p, game, body, last, mapped) {
+    const args = [null,{text:last}], field = 'rl.result';
+    const labelFor = s => ({text:'other '+s});
+    if (field === 'rl.result') args[1] = labelFor(args[1].text);
+    return args[1];
+}`;
+        for (const named of [true,false]) {
+            const input=named?caption:caption.replace('__lfmcRoundBody(p,','__lfmcRoundBody(player,');
+            const code=NS.patchBtaRouletteTickets(input,anchor,routes,rows);
+            const run=vm.runInNewContext(code.slice(code.indexOf('function __lfmcRoundBody('))
+                .replace(/^import .+$/gm,'')+'\n__lfmcRoundBody');
+            for (const [lang,word,label] of [['en','Red','赤红'],['es','Rojo','朱色'],['en','Green','other Green']]) {
+                const x=run({lang},'roulette','',word,null);
+                check('#477 saved result heading '+named+' '+lang+' '+word,
+                    view(x,history)===(named?label:'other '+word));
+            }
+        }
+        const hand=new Map(history).set(key(312),'另一种文字');
+        check('#477 unmatched hand and current layout',
+            !NS.btaSavedWagers(rows,hand,()=>true).length &&
+            !NS.btaSavedWagers(rows,lines(translated()),()=>true).length);
+    }
+    // A previously Chinese-only export may be returned with all of its
+    // generated languages. Copied ticket labels must not be reassigned.
+    const cross = lines(words), prior = lines(older);
+    const copies = [312,313,758,759];
+    for (const n of copies) cross.set(key(n),prior.get(key(n)));
+    for (const [j,fields] of [[314,words[0]],[760,words[1]]]) {
+        [0,2,3,6,7,8,9].forEach((id,i)=>cross.set(key(j+i),fields[id]));
+    }
+    cross.set(key(574),'Max {1} balls.');
+    cross.set(key(927),'Negro');
+    prior.set(key(927),'Negro');
+    const mixed={en:locale(cross),zh:locale(prior),dictionary:oldDict};
+    for (const keep of [false,true]) {
+        const more=keep?['es_ES','es_MX'].map(s=>[rp+s+'.lang',mixed.en]):[];
+        let input={...mixed,more};
+        for (const pass of [1,2,3]) {
+            const out=await convert(NS,MemFS,input), box=harness(out);
+            const show=x=>view(x,out.table);
+            for (const [i,lang] of ['en','es'].entries()) {
+                const p={lang}, results=new Map(), row=older[i];
+                const names=box.playRoulette(p,[]).rows.flatMap(([labels])=>labels.slice(1).map(show));
+                box.spinRoulette(p,{lines:[{type:'straight',num:'00',amount:42,win:true}]},3,results,'a');
+                const ticket=await box.sharedLoop(p,results.get('a'),'roulette',null,()=>'info',[]);
+                check('#477 returns with source table '+keep+' '+pass+' '+lang,
+                    same(names.slice(6,10),row.slice(8,12)) && names[0]===row[3] &&
+                    show(ticket.value).includes(row[2]+' 00'),[names,show(ticket.value)]);
+            }
+            check('#477 no unrelated owner after a language switch '+keep+' '+pass,
+                copies.every(n=>out.table.get(key(n))===prior.get(key(n)) && !out.dict.includes('"'+key(n)+'"')));
+            input={...input,en:out.en,zh:out.zh,more:keep?out.extra:[]};
+        }
+    }
+    if (NS.btaReturnedWagers) {
+        const options={tickets:true,fields:words.flat().map(source=>({source}))};
+        const detect=(english=cross,history=prior,owns=()=>true,group=options)=>
+            NS.btaReturnedWagers(group,history,english,owns);
+        const reserved=detect();
+        check('#477 reserves only matching previous copies',
+            reserved?.size===copies.length && copies.every(n=>reserved.has(key(n))));
+        for (const n of [108,312,313,314,317,318,319,574,758,759,760,763,764,765,927]) {
+            const changed=new Map(cross).set(key(n),'Other user label');
+            check('#477 incomplete language switch '+n,
+                !detect(changed) && !detect(cross,prior,k=>k!==key(n)));
+        }
+        check('#477 unchanged and ambiguous inputs',
+            !detect(lines(words)) && !detect(cross,lines(translated())) &&
+            !detect(cross,prior,()=>true,{...options,tickets:false}));
+        check('#477 duplicate source color cannot identify this return',
+            !detect(new Map(cross).set(key(928),'Negro')));
+        check('#477 placeholder left in a copied name is ambiguous',
+            !detect(new Map(cross).set(key(313),'Beta {1}'),new Map(prior).set(key(313),'Beta {1}')));
+        check('#477 menu shape is verified before holding unowned names',
+            NS.btaWagerMenu(menu) && NS.btaWagerMenu(menu.replace(/\n/g,'\r\n')) &&
+            !NS.btaWagerMenu(menu+menu) && !NS.btaWagerMenu(menu.replace('.body(body)','.body(titleText)')));
+    }
+
     const normalDict = dictionary(...words);
     const guards = [
         ['runtime off',{options:{injectRuntime:false}}],
