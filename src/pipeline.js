@@ -1411,15 +1411,21 @@
             }
             const stats = folder + 'casino/stats.js', casinoDictionary = folder + 'casino/lang.js';
             if (!opt.splitNewlines && !String(opt.scriptLangFields || '').trim()) {
-                const controls = NS.btaCasinoControlHistory(scriptInfos.get(casinoDictionary)?.ast,
-                    scriptInfos.get(folder+'casino/ui.js')?.ast, historical);
-                if (controls && [...controls.evidence,...controls.fields.map(([k]) => k)].every(k =>
-                    !authorKeys.has(k) && !ctx.referenced.has(k) && (!zh.map.has(k) ||
-                        historical.has(k) && uniqueBallLine(zh,k)) && ![...packLangs.values()].some(tables =>
-                        [...tables.values()].some(e => e !== zh && e.map.has(k))))) {
-                    reserve(casinoDictionary,controls.fields);
-                    if (controls.displaced.size) displacedControls.set(zh,controls.displaced);
-                }
+                const protect = (file, controls) => {
+                    if (controls && [...controls.evidence,...controls.fields.map(([k]) => k)].every(k =>
+                        !authorKeys.has(k) && !ctx.referenced.has(k) && (!zh.map.has(k) ||
+                            historical.has(k) && uniqueBallLine(zh,k)) && ![...packLangs.values()].some(tables =>
+                            [...tables.values()].some(e => e !== zh && e.map.has(k))))) {
+                        reserve(file,controls.fields);
+                        if (controls.displaced.size) {
+                            if (!displacedControls.has(zh)) displacedControls.set(zh,new Map());
+                            for (const [key,source] of controls.displaced) displacedControls.get(zh).set(key,source);
+                        }
+                    }
+                };
+                protect(bankDictionary, NS.btaNavigationHistory(scriptInfos.get(bankDictionary)?.ast, historical));
+                protect(casinoDictionary, NS.btaCasinoControlHistory(scriptInfos.get(casinoDictionary)?.ast,
+                    scriptInfos.get(folder+'casino/ui.js')?.ast, historical));
             }
             // #465. Detect callers only after confirming the paired, marked
             // language file. Unmarked text must not affect key allocation.
@@ -2951,7 +2957,27 @@
             welcomeByRp.set(resource.root, { file, patched, groups, aliases });
         }
         const singleSlotSitesByRp = new Map(), bankHistoryByRp = new Map(), zoneEntryByRp = new Map();
-        const betMenusByRp = new Map();
+        // Only route a control when the paired output kept the exact conflicting line.
+        const controlRoutes = (actions, input, output, navigation = false) => {
+            const checks = output.map(({locale,table}) => {
+                const entry = input.get(locale);
+                if (!entry?.raw.includes(MARK)) return;
+                return {locale,table,entry,conflict:NS.btaGuideConflicts(entry.map)};
+            }).filter(Boolean);
+            const routes = [];
+            for (const {field,lang,source,literal,key} of actions) {
+                const baked = literal !== source;
+                const locales = checks.filter(({table,entry,conflict}) => {
+                    const value = entry.map.get(key);
+                    return value && uniqueBallLine(entry,key) && table.get(key) === value &&
+                        (!baked || NS.toLangValue(literal) === value) &&
+                        (field !== 'exit' && conflict(field,value) || displacedControls.get(entry)?.get(key) === source);
+                }).map(({locale}) => locale.toLowerCase());
+                if (locales.length) routes.push([navigation ? lang : field,literal,source,baked ? null : locales]);
+            }
+            return routes;
+        };
+        const betMenusByRp = new Map(), navigationByRp = new Map();
         const paytableByRp = new Map();
 
         const ballAlias = (kind, key, language) => `${key}.lfmc_${kind}_${language}`;
@@ -3037,6 +3063,28 @@
                 zoneEntryByRp.get(resource.root).push({ index, zones });
             }
             const bank = folder + 'bank.js';
+            const ownsControl = ({key,source}) => {
+                const english = input.get('en_US');
+                return !authorKeys.has(key) && (!english?.map.has(key) ||
+                    uniqueBallLine(english,key) && english.map.get(key) === source) &&
+                    ![...packLangs].some(([root,tables]) => root !== resource.root &&
+                        [...tables.values()].some(({map}) => map.has(key)));
+            };
+            const addNavigation = async (base, kinds, actions) => {
+                for (const kind of kinds) {
+                    const path = base+kind+'.js', field = kind === 'shops' || kind === 'ui' ? 'exit' : 'back';
+                    const matches = actions.filter(a => a.field === field);
+                    if (!matches.length || !pending.has(path) && !convertedScripts.has(path)) continue;
+                    if (!navigationByRp.has(resource.root)) navigationByRp.set(resource.root, []);
+                    navigationByRp.get(resource.root).push({path,kind,actions:matches,
+                        script:pending.get(path) || await fs.readText(path)});
+                }
+            };
+            if (opt.injectRuntime && (pending.has(dictionary) || convertedScripts.has(dictionary)) &&
+                [...input.values()].some(entry => entry.raw.includes(MARK))) {
+                const script = pending.get(dictionary) || await fs.readText(dictionary);
+                await addNavigation(folder,['bank','jobs','shops'],NS.btaNavigationActions(script).filter(ownsControl));
+            }
             const history = NS.btaBankHistoryLabels(pending.get(bank), pending.get(dictionary), scriptInfos.get(dictionary)?.ast)
                 .filter(({ key }) => ctx.keyFiles.get(key)?.size === 1 && ctx.keyFiles.get(key).has(dictionary));
             if (history.length) {
@@ -3064,13 +3112,13 @@
                 // Read existing registrations too, without extracting a translated dictionary again.
                 const gameScript = convertedScripts.has(npc) ? pending.get(npc) || await fs.readText(npc) : null;
                 const history = casinoLang || (convertedScripts.has(casinoDict) && await fs.readText(casinoDict));
-                const guide = scriptInfos.has(npc) || gameScript ? NS.btaGuideActions(casinoAst,history).filter(({key, source}) => {
-                    const english = input.get('en_US');
-                    return !authorKeys.has(key) && (!english?.map.has(key) ||
-                        uniqueBallLine(english,key) && english.map.get(key) === source) &&
-                        ![...packLangs].some(([root, tables]) => root !== resource.root &&
-                            [...tables.values()].some(({map}) => map.has(key)));
-                }) : [];
+                const actions = scriptInfos.has(npc) || gameScript ? NS.btaGuideActions(casinoAst,history).filter(ownsControl) : [];
+                const guide = actions.filter(a => a.field !== 'exit');
+                if (actions.length) {
+                    const core = pending.get(casinoCore) || (convertedScripts.has(casinoCore) && await fs.readText(casinoCore));
+                    if (NS.btaCasinoHasLanguage(scriptInfos.get(casinoCore)?.ast, core))
+                        await addNavigation(casino,['npcs','stats','ui'],actions);
+                }
                 if (fields.length || guide.length) {
                     if (!betMenusByRp.has(resource.root)) betMenusByRp.set(resource.root, []);
                     betMenusByRp.get(resource.root).push({casino, fields, guide, npc, gameScript});
@@ -3970,22 +4018,7 @@
             // the rebuild action, replacement warning or cancel button.
             for (const {guide, npc, gameScript} of menus) {
                 if (!guide.length) continue;
-                const checks = output.map(({locale,table}) => {
-                    const entry = input.get(locale);
-                    if (!entry?.raw.includes(MARK)) return null;
-                    return {locale,table,entry,conflict:NS.btaGuideConflicts(entry.map)};
-                }).filter(Boolean);
-                const routes = [];
-                for (const {field,source,literal,key} of guide) {
-                    const baked = literal !== source;
-                    const locales = checks.filter(({table,entry,conflict}) => {
-                        const value = entry.map.get(key);
-                        return value && uniqueBallLine(entry,key) && table.get(key) === value &&
-                            (!baked || NS.toLangValue(literal) === value) &&
-                            (conflict(field,value) || displacedControls.get(entry)?.get(key) === source);
-                    }).map(({locale}) => locale.toLowerCase());
-                    if (locales.length) routes.push([field,literal,source,baked ? null : locales]);
-                }
+                const routes = controlRoutes(guide, input, output);
                 const code = pending.get(npc) || gameScript;
                 const names = new Set(routes.map(row => row[0]));
                 if (code && routes.length) pending.set(npc, NS.patchBtaGuideActions(code,names,routes));
@@ -4019,14 +4052,19 @@
             }
         };
         const writeBankHistory = (pk, languages) => {
-            const sites = bankHistoryByRp.get(pk.root);
-            if (!sites) return;
+            const sites = bankHistoryByRp.get(pk.root) || [], navigation = navigationByRp.get(pk.root) || [];
+            if (!sites.length && !navigation.length) return;
             const input = packLangs.get(pk.root);
             const tables = languages.map(locale => {
                 const entry = input.get(locale);
                 const path = entry?.path ?? (pk.root ? pk.root + '/' : '') + `texts/${locale}.lang`;
                 return [locale, parseLang(pending.get(path) ?? entry?.raw ?? '')];
             });
+            const output = navigation.length && tables.map(([locale,table]) => ({locale,table}));
+            for (const {path,kind,actions,script} of navigation) {
+                const routes = controlRoutes(actions, input, output, true);
+                if (routes.length) pending.set(path, NS.patchBtaNavigation(pending.get(path) || script,kind,routes));
+            }
             for (const { bank, history } of sites) {
                 const routes = { en: [], es: [] };
                 for (const { lang, kind, key, source } of history) {

@@ -11505,6 +11505,148 @@ function __lfmcBtaCurrentMission(p, id) {
         return keys.map(row => row[2]);
     };
 
+    // #475. Back and Exit have distinct effects. Their neighbouring Yes
+    // caption can absorb the wrong row in a translation-only import.
+    const navigationFields = [
+        ['en','yes',312,'Yes'], ['en','back',313,'Back'], ['en','exit',314,'Exit'],
+        ['es','back',1238,'Atrás'], ['es','exit',1239,'Salir']
+    ].map(([lang,field,n,source]) => ({lang,field,key:'script.i18n.str_'+n,source}));
+    function navigationOwner(ast) {
+        const fields = ast?.body.flatMap(n => n.declaration?.declarations || [])
+            .find(d => d.id.name === 'STRINGS')?.init?.properties;
+        const find = id => ast?.body.map(n => n.declaration).find(n =>
+            n?.type === 'FunctionDeclaration' && n.id?.name === id);
+        const lookup = find('t');
+        if (!lookup || !find('getLang') || lookup.params[0]?.name !== 'p') return false;
+        let selects = false, reads = false;
+        walk(lookup, n => {
+            if (n.type === 'CallExpression' && n.callee.name === 'getLang' && n.arguments[0]?.name === 'p') selects = true;
+            if (n.type === 'MemberExpression' && n.object.name === 'STRINGS' && n.computed) reads = true;
+        });
+        return selects && reads && fields?.length === 2 && ['en','es'].every(lang => fields.some(p =>
+            !p.computed && propKey(p) === lang && p.value?.name === lang.toUpperCase()));
+    }
+
+    NS.btaNavigationHistory = (ast, history) => {
+        const get = n => history.get('script.i18n.str_'+n);
+        const anchors = [310,311,315,316,317,1237,1240,1241,1242];
+        if (!/^§3/.test(get(310)) || !/^§4/.test(get(311)) || get(1237) !== 'BTA HUD' ||
+            ![315,316,317].every(n => get(n) && get(n) === get(n+925)) || !navigationOwner(ast)) return;
+        const fields = [], displaced = new Map();
+        for (const lang of ['en','es']) {
+            const rows = navigationFields.filter(r => r.lang === lang);
+            if (!rows.every(({field,key,source}) => btaSingleSlotNodes(ast,{field,keys:[[lang,key,source]]}).length === 1)) return;
+            for (const {key,source} of rows) {
+                if (rows.some(r => r.key !== key && r.source === history.get(key))) displaced.set(key,source);
+            }
+            if (rows.some(({key}) => !history.has(key) || displaced.has(key)))
+                for (const {key,source} of rows) fields.push([key,source]);
+        }
+        if (fields.length) return { fields, displaced, evidence:anchors.map(i => 'script.i18n.str_'+i) };
+    };
+
+    function btaActionRegistrations(script) {
+        if (!script) return;
+        const rt = /^\/\/ ---- i18n runtime \(auto-generated\) ----\r?\nconst (\w+) = /m.exec(script)?.[1];
+        if (!rt) return;
+        let ast;
+        try { ast = parse(script); } catch { return; }
+        const calls = ast.body.map(n => n.expression).filter(n =>
+            n?.type === 'CallExpression' && propName(n.callee) === 'reg' && n.callee.object.name === rt);
+        if (calls.length !== 1) return;
+        const pairs = calls[0].arguments[0]?.elements?.filter(pair =>
+            pair?.elements?.length === 2 && pair.elements.every(isStr)).map(pair => pair.elements.map(n => n.value));
+        if (pairs) return {ast,pairs};
+    }
+
+    NS.btaNavigationActions = script => {
+        const {ast,pairs} = btaActionRegistrations(script) || {};
+        if (!navigationOwner(ast)) return [];
+        const vars = ast.body.flatMap(n => n.type === 'VariableDeclaration' ? n.declarations : []);
+        return navigationFields.filter(row => row.field !== 'yes').flatMap(row => {
+            const props = vars.find(d => d.id.name === row.lang.toUpperCase())?.init?.properties;
+            const fields = props?.filter(p => !p.computed && propKey(p) === row.field);
+            if (fields?.length !== 1 || !isStr(fields[0].value)) return [];
+            const hits = pairs.filter(([s,k]) => s === row.source || k === row.key);
+            if (hits.length !== 1 || hits[0][0] !== row.source || hits[0][1] !== row.key) return [];
+            return [{...row,literal:fields[0].value.value}];
+        });
+    };
+
+    // The casino buttons reuse getLang from core.js. Never introduce
+    // a named import unless the module really exports the function.
+    NS.btaCasinoHasLanguage = (ast, script) => {
+        if (!ast && script) try { ast = parse(script); } catch { return false; }
+        return ast?.body.some(n => n.type === 'ExportNamedDeclaration' &&
+            n.declaration?.type === 'FunctionDeclaration' && n.declaration.id?.name === 'getLang' &&
+            n.declaration.params.length === 1 && n.declaration.params[0].name === 'p');
+    };
+
+    NS.patchBtaNavigation = (script, kind, routes) => {
+        if (!script || !routes.length || script.includes('__lfmcNavigation')) return script;
+        const rt = /^\/\/ ---- i18n runtime \(auto-generated\) ----\r?\nconst (\w+) = /m.exec(script)?.[1];
+        if (!rt) return script;
+        let ast;
+        try { ast = parse(script); } catch { return script; }
+        const casino = ['npcs','stats','ui'].includes(kind);
+        const origin = casino ? './core.js' : './i18n.js';
+        if (!btaBetImport(ast,'t',origin) || !btaBetImport(ast,'ActionFormData','@minecraft/server-ui') ||
+            casino && !btaBetImport(ast,'ICON',origin) || kind === 'shops' && !btaBetImport(ast,'HOOKS','./core.js')) return script;
+        const targets = {
+            bank:['walletMenu','deliveriesMenu'], jobs:['jobsMenu'], shops:['waiterMenu'],
+            npcs:['gamesInfo'], stats:['showStats','showTop'], ui:['menu']
+        };
+        const markers = {
+            walletMenu:'if (o === "back") return;', deliveriesMenu:'r.selection !== 0',
+            jobsMenu:'if (a === "back") return;', waiterMenu:'r.selection >= menu.length',
+            gamesInfo:'r.selection >= GAMES.length', showStats:"t(p, 'st.title')", showTop:"t(p, 'top.title')",
+            menu:'for (const [txt, ic] of buttons) f.button('
+        };
+        const edits = [];
+        for (const id of targets[kind]) {
+            const fn = kind === 'shops' ? ast.body.map(n => n.expression).find(n =>
+                n?.type === 'AssignmentExpression' && n.left?.object?.name === 'HOOKS' && propName(n.left) === id)?.right :
+                ast.body.map(n => n.declaration).find(n => n?.type === 'FunctionDeclaration' && n.id?.name === id);
+            if (fn?.params?.[0]?.name !== 'p' || (id === 'menu' ? fn.params[3]?.name !== 'buttons' :
+                fn.params.length !== 1)) return script;
+            const code = script.slice(fn.start,fn.end);
+            if (!code.includes(markers[id]) || !code.includes('new ActionFormData()')) return script;
+            const text = id === 'menu' ? 'txt' : casino ? "t(p, 'back')" :
+                kind === 'shops' ? 't(p, "exit")' : 't(p, "back")';
+            const icon = id === 'menu' ? 'ic' : casino ? 'ICON.exit' : '"textures/sando_ui/exit"';
+            let safe = true;
+            const calls = [];
+            walk(fn,n => {
+                if (n.type === 'Identifier' && ['t','ActionFormData',rt,'ICON'].includes(n.name) &&
+                    n.parent.callee !== n && n.parent.object !== n) safe = false;
+                if (n.type !== 'CallExpression' || propName(n.callee) !== 'button') return;
+                const [arg,image] = n.arguments;
+                if (!arg || script.slice(arg.start,arg.end) !== rt+'.M('+text+')') return;
+                if (id === 'deliveriesMenu' ? n.arguments.length !== 1 :
+                    n.arguments.length !== 2 || script.slice(image.start,image.end) !== icon) safe = false;
+                const value = '__lfmcNavigation(p, '+text+')';
+                calls.push([arg, id === 'menu' ? 'ic === ICON.exit ? '+value+' : '+rt+'.M(txt)' : value]);
+            });
+            if (!safe || calls.length !== 1) return script;
+            edits.push(calls[0]);
+        }
+        for (const [n,value] of edits.sort((a,b) => b[0].start - a[0].start))
+            script = script.slice(0,n.start)+value+script.slice(n.end);
+        return script + `
+import { getLang as __lfmcNavigationLang } from "${origin}";
+function __lfmcNavigation(p, value) {
+    const table = ${JSON.stringify(routes)};
+    const lang = table.some(r => r[1] === value) && __lfmcNavigationLang(p);
+    const row = table.find(r => r[0] === lang && r[1] === value);
+    if (row) {
+${btaReadLocale}
+        if (!locale || !row[3] || row[3].includes(locale)) return {text:row[2]};
+    }
+    return ${rt}.M(value);
+}
+`;
+    };
+
     // #473. In a partial Chinese history the normal text alignment can
     // swap a zero option with the action that replaces the casino.
     NS.btaCasinoControlHistory = (dict, ui, history) => {
@@ -11628,25 +11770,17 @@ ${btaReadLocale}
     // #471. A guide label can be a literal from an already translated
     // dictionary. Require its field and the original runtime registration.
     NS.btaGuideActions = (dict, script) => {
-        if (!script) return [];
-        const rt = /^\/\/ ---- i18n runtime \(auto-generated\) ----\r?\nconst (\w+) = /m.exec(script)?.[1];
-        if (!rt) return [];
-        let ast;
-        try { ast = parse(script); } catch { return []; }
+        const {ast,pairs} = btaActionRegistrations(script) || {};
+        if (!ast) return [];
         const bindings = (dict || ast).body.flatMap(n => n.declaration?.declarations || []);
         const languages = bindings.find(d => d.id.name === 'L')?.init?.properties;
         if (languages?.length !== 2 || !['en','es'].every(lang => languages.some(p =>
             !p.computed && propKey(p) === lang && p.value?.name === lang))) return [];
-        const calls = ast.body.map(n => n.expression).filter(n =>
-            n?.type === 'CallExpression' && propName(n.callee) === 'reg' && n.callee.object.name === rt);
-        if (calls.length !== 1) return [];
-        const pairs = calls[0].arguments[0]?.elements?.filter(pair =>
-            pair?.elements?.length === 2 && pair.elements.every(isStr)).map(pair => pair.elements.map(n => n.value));
-        if (!pairs) return [];
         const tables = (dict || ast).body.flatMap(n => n.type === 'VariableDeclaration' ? n.declarations : []);
         const result = [];
         for (const [field,en,es] of [
             ['back',/^Back$/,/^Volver$/],
+            ['exit',/^Exit$/,/^Salir$/],
             ['casino.rebuild',/^REBUILD \/ UPDATE CASINO$/,/^RECONSTRUIR \/ ACTUALIZAR CASINO$/],
             ['casino.rebuild_warn',/^Rebuilds the casino in the same place.* Everything inside is replaced\.$/,
                 /^Reconstruye el casino en el mismo lugar.* Todo lo de adentro se reemplaza\.$/]
@@ -11655,11 +11789,14 @@ ${btaReadLocale}
                 const table = tables.find(d => d.id.name === lang)?.init;
                 const fields = table?.properties?.filter(p => !p.computed && propKey(p) === field);
                 const rows = pairs.filter(([source]) => pattern.test(source));
-                if (fields?.length !== 1 || !isStr(fields[0].value)) return [];
+                if (fields?.length !== 1 || !isStr(fields[0].value)) {
+                    if (field === 'exit') continue;
+                    return [];
+                }
                 if (rows.length !== 1) continue;
                 const [source,key] = rows[0];
                 if (/^script\.(?:i18n|lang)\.str(?:_\d+)?$/.test(key)) {
-                    result.push({field, key, source, literal:fields[0].value.value});
+                    result.push({field, lang, key, source, literal:fields[0].value.value});
                 }
             }
         }
