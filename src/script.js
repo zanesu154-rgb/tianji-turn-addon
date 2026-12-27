@@ -10691,7 +10691,7 @@ function __lfmcBtaCurrentMission(p, id) {
     };
     // #318: only the array expanded into the roulette form. The same
     // dictionary also supplies plain strings for results and game logic.
-    NS.btaRouletteOptions = (game, dict, source) => {
+    NS.btaRouletteOptions = (game, dict, source, baked = false) => {
         if (!game || !dict) return;
         const imported = (name,path) => game.body.some(n => n.type === 'ImportDeclaration' && n.source.value === path &&
             n.specifiers.some(s => s.imported?.name === name && s.local.name === name));
@@ -10748,11 +10748,11 @@ function __lfmcBtaCurrentMission(p, id) {
                 value('rl.t.black') !== value('col.black') || !['low','high'].every(k=>/^\d+-\d+$/.test(value('rl.t.'+k)))) return;
             for (const [id,keys] of Object.entries(pairs)) {
                 const label = value('rl.t.'+id);
-                if (!label || fields.some(row => row.source === label)) return;
+                if (!label || !baked && fields.some(row => row.source === label)) return;
                 fields.push({key:'script.lang.str_'+keys[i], source:label});
             }
         }
-        return {fields,anchor};
+        return {fields,anchor,tickets:!!btaTicketSite(game,dict,source)};
     };
 
     // #316/#318: A previous bilingual export may have used a resource name
@@ -11853,6 +11853,269 @@ function __lfmcCasinoAction(p, key) {
     if (!row) return value;
 ${btaReadLocale}
     return !locale || !row[3] || row[3].includes(locale) ? { text: row[2] } : value;
+}
+`;
+    };
+
+    // The number field follows a poker hand in the same series. On a
+    // current Chinese-only return a missing number can give its key to
+    // another description while taking the translation of the hand.
+    NS.btaNumberHistory = (dict, options, history) => {
+        if (!options?.tickets || !dict) return;
+        const id = n => 'script.lang.str_'+n;
+        const evidence = [], fields = [];
+        const ranges = ['(1-12)','(13-24)','(25-36)'];
+        for (const n of [315,761]) {
+            const seen = ranges.map((s,i) => [id(n+i),s]).filter(([k,s]) => history.get(k)?.includes(s));
+            if (seen.length < 2) return;
+            for (const [k,range] of seen) {
+                const row = options.fields.find(f => f.key === k);
+                if (!row?.source.includes(range)) return;
+                fields.push([k,row.source]);
+            }
+        }
+        const specs = [
+            ['pk.h.straight_flush',310,756,'Straight flush','Escalera de color'],
+            ['rl.t.straight',311,757,'Number','Número']
+        ];
+        const stale = new Map();
+        if (history.get(id(310)) && history.get(id(310)) === history.get(id(756))) {
+            for (const [hand,number,label,option] of [[310,311,'Straight flush','Number'],[756,757,'Escalera de color','Número']]) {
+                if (history.get(id(number)) !== label) continue;
+                stale.set(id(hand),option);
+                stale.set(id(number),label);
+            }
+        }
+        if (!stale.size && [[311,'Number'],[757,'Número']].every(([n,word]) => history.has(id(n)) && history.get(id(n)) !== word)) return;
+        for (const [field,a,b,en,es] of specs) {
+            const pair = [['en',a,en],['es',b,es]];
+            if (btaSingleSlotNodes(dict,{dictionary:'lang.js',field,keys:pair}).length !== 2) return;
+            for (const [,n,word] of pair) fields.push([id(n),word]);
+        }
+        return {fields,evidence,displaced:new Map(),stale};
+    };
+    // #477. Require the grouped selector, its own result formatter and
+    // the shared loop that renders those tickets for the current player.
+    function btaTicketSite(game, dict, script) {
+        if (script.includes('__lfmcRoulette') || !script.includes('const rBetText = (p, b) => b.type === \'straight\' ? t(p, \'rl.t.straight\') + \' \' + numText(b.num) : t(p, \'rl.t.\' + b.type);')) return;
+        if (!btaBetImport(game,'menu','../ui.js') || !btaBetImport(game,'t','../core.js') ||
+            !btaBetImport(game,'rouletteReturn','../mathlib.js') || !btaBetImport(game,'numText','../mathlib.js') ||
+            !btaBetImport(game,'numColor','../mathlib.js')) return;
+        const fn = name => game.body.find(n => n.type === 'FunctionDeclaration' && n.id?.name === name);
+        const spin = fn('spinRoulette'), loop = fn('sharedLoop');
+        if (!spin || loop?.params[0]?.name !== 'p' || loop?.params[2]?.name !== 'game') return;
+        const scope = script.slice(loop.start,loop.end);
+        if (!scope.includes(btaSharedCall) || !scope.includes("let last = t(p, 'quick.hint');") ||
+            !scope.includes("historyText(p, s), '', last].join('\\n')")) return;
+        const body = script.slice(spin.start,spin.end);
+        if (!body.includes("tt.lines.map(b => (rouletteReturn(b, n) ? '§a» ' : '§c× ') + '§r' + rBetText(p, b) + ' §e' + fmt(b.amount))") ||
+            !body.includes("texts.set(pid, t(p, 'rl.result', numText(n), t(p, 'color.' + numColor(n)))")) return;
+        const langs = dict.body.flatMap(n => n.declaration?.declarations || [])
+            .find(d => d.id.name === 'L')?.init?.properties;
+        return langs?.length === 2 && ['en','es'].every(lang =>
+            langs.some(p => propKey(p) === lang && p.value?.name === lang));
+    }
+
+    NS.btaRouletteTickets = (options, script, dictionary, owns) => {
+        if (!script || !dictionary) return;
+        const {ast,pairs} = btaActionRegistrations(dictionary) || {};
+        if (!ast) return;
+        let game;
+        try { game = parse(script); } catch { return; }
+        const group = options || NS.btaRouletteOptions(game,ast,script,true);
+        if (!group || !btaTicketSite(game,ast,script)) return;
+        const tables = ast.body.flatMap(n => (n.declaration || n).declarations || []);
+        const registered = source => {
+            const matches = pairs.filter(([word]) => word === source);
+            const key = matches.length === 1 && matches[0][1];
+            if (source === 'Red' && key === 'entity.bta:net.name') return {source,key,alias:true};
+            if (/^script\.lang\.str_\d+$/.test(key) && owns({key,source}) &&
+                !pairs.some(([s,k]) => s !== source && k === key)) return {source,key};
+        };
+        const rows = [];
+        const hands = ['Straight','Flush','Full house','Four of a kind'].map(registered);
+        for (const [id,en,es] of [
+            ['red','Red','Rojo'], ['black','Black','Negro'], ['even','Even','Par'], ['odd','Odd','Impar'],
+            ['dozen1','1st dozen (1-12)','1ª docena (1-12)'], ['dozen2','2nd dozen (13-24)','2ª docena (13-24)'],
+            ['dozen3','3rd dozen (25-36)','3ª docena (25-36)'], ['col1','Column 1','Columna 1'],
+            ['col2','Column 2','Columna 2'], ['col3','Column 3','Columna 3'], ['straight','Number','Número']
+        ]) {
+            const both = [];
+            for (const [lang,source] of [['en',en],['es',es]]) {
+                const table = tables.find(d => d.id.name === lang)?.init;
+                const field = table?.properties?.filter(p => !p.computed && propKey(p) === 'rl.t.'+id);
+                if (field?.length !== 1 || !isStr(field[0].value)) return;
+                const literal = field[0].value.value;
+                const item = registered(source);
+                if (item) both.push({lang,literal,...item});
+            }
+            rows.push({id,both});
+        }
+        return {rows,hands,anchor:group.anchor};
+    };
+
+    NS.btaWagerRoutes = (rows, entry, output, unique, hands = []) => {
+        if (!entry || !output) return [];
+        const stored = r => {
+            const k = r?.saved || (r && !r.alias && r.key);
+            const v = k && entry.map.get(k);
+            if (typeof v === 'string' && unique(entry,k) && v === output.get(k) &&
+                (!r.literal || r.source === r.literal || r.literal === v) && !/[§{}%\r\n]|\\n/.test(v)) return v;
+        };
+        // Partial histories do not always shift both tables together.
+        // Identify the labels by their own ranges, odds and colour tags,
+        // never by adding an offset to the registered language key.
+        const labels = [...entry.map].filter(([k]) => /^script\.lang\.str_\d+$/.test(k)).map(([,v]) => v);
+        const ranges = ['(1-12)','(13-24)','(25-36)'];
+        const range = v => ranges.findIndex(s => v?.includes(s));
+        const bands = rows.flatMap(({id,both}) => /^(dozen|col)/.test(id) ? both : [])
+            .filter(r => range(stored(r)) >= 0);
+        if (bands.length < 3 || new Set(bands.map(r => r.lang)).size !== 2 ||
+            new Set(bands.map(r => range(stored(r)))).size < 2) return [];
+        const types = new Map();
+        for (const s of labels) {
+            let m = /^(.+?)\s*[(（]35:1[)）]/.exec(s);
+            if (m) types.set(m[1],'straight');
+            m = /^(.+?)\s*\/\s*(.+?)\s*[(（]1:1[)）]$/.exec(s);
+            if (m && !s.includes('§')) { types.set(m[1],'even'); types.set(m[2],'odd'); }
+        }
+        const misplaced = (id,v) => {
+            if (!v) return false;
+            const n = range(v);
+            if (n >= 0) return id !== 'dozen'+(n+1);
+            return types.has(v) && types.get(v) !== id;
+        };
+        // When the old bilingual file puts all three dozens under
+        // dozen3, col1 and col2, the adjacent hands can appear as
+        // number and red. A single edited member must not hide its peer.
+        const evidence = rows.flatMap(({id,both}) => both.filter(r => misplaced(id,stored(r))));
+        const [straight,flush,house,four] = hands.map(stored);
+        const joined = (word,a,b) => a?.length >= 2 && b?.length >= 2 && word.length > a.length &&
+            word.startsWith(a) && b.startsWith(word.slice(a.length));
+        const moved = evidence.length >= 2 || evidence.length === 1 && rows.some(({id,both}) =>
+            id === 'straight' && both.some(r => joined(stored(r) || '',four,house)));
+        const conflicts = (id,v) => {
+            if (id === 'straight' && joined(v,flush,straight)) return true;
+            if (!moved) return false;
+            if (misplaced(id,v)) return true;
+            if (id === 'black') return /[.。!?！？]$/.test(v) && labels.some(s => s !== v &&
+                s.endsWith(v) && labels.some(t => t.includes('\\n') && t.includes(s)));
+            if (id === 'red' || id === 'straight') {
+                if (joined(v,four,house)) return true;
+                return id === 'straight' && flush?.length === 2 && v.length === 2 &&
+                    !types.has(v) && v !== flush && v[1] === flush[1];
+            }
+            if (id === 'even' || id === 'odd') return labels.some(s => {
+                const m = /^§c([^§]+)§r \/ §f[^§]+§r\s*[(（]1:1[)）]$/.exec(s);
+                return m && v.startsWith(m[1]) && v.length <= m[1].length+1;
+            });
+            return id === 'col3' && /(?:^|[^\d])1[^\d]*$/.test(v);
+        };
+        const routes = [];
+        for (const {id,both} of rows) {
+            for (const row of both) {
+                const {lang,source,literal,key,alias} = row, value = stored(row);
+                const baked = source !== literal;
+                if (!alias && (value == null || value === source)) continue;
+                const wrong = !value?.trim() || conflicts(id,value);
+                if (baked && !wrong) continue;
+                routes.push([literal,baked ? lang : '',source,wrong ? null : row.saved || key,id === 'straight',!!row.saved]);
+            }
+        }
+        return routes;
+    };
+    NS.patchBtaRouletteTickets = (script, anchor, routes) => {
+        if (!script || !routes.length || script.includes('__lfmcRoulette') ||
+            script.split(btaSharedCall).length !== 2 || script.split(anchor).length !== 2) return script;
+        const body = '__lfmcRoundBody(p, game, body, last, value)';
+        const prior = ['value',body,'__lfmcMapBalance(value)','__lfmcMapBalance('+body+')']
+            .find(v => script.includes(btaSharedCall+(v === 'value' ? '' : ', value => '+v)+')'));
+        if (!prior) return script;
+        const original = btaSharedCall+(prior === 'value' ? '' : ', value => '+prior)+')';
+        const out = btaSharedCall+', value => __lfmcRouletteLines(p, game, last, '+prior+'))';
+        const plain = script.includes('...'+anchor);
+        const mapped = /\.\.\.(\w+)\.MA\(types\.map\(k => t\(pp, 'rl\.t\.' \+ k\)\)\)/.exec(script);
+        if (!plain && !mapped) return script;
+        script = script.replace(original,() => out);
+        if (plain) script = script.replace(anchor,() => anchor+'.map(s => __lfmcRouletteWord(pp,s) || s)');
+        if (mapped && routes.some(r => !r[4] && !r[3])) {
+            script = script.replace(mapped[0],() => '...'+anchor+'.map(s => __lfmcRouletteWord(pp,s) || '+mapped[1]+'.M(s))');
+        }
+        // A prior round mapper may also use a displaced colour in
+        // the result heading. Leave that argument in its source form.
+        const header = "if (field === 'rl.result') args[1] = labelFor(args[1].text);";
+        const blocked = routes.filter(r => !r[1] && !r[3] && ['Red','Rojo','Black','Negro'].includes(r[0])).map(r => r[0]);
+        if (blocked.length && script.includes('function __lfmcRoundBody(') && script.split(header).length === 2)
+            script = script.replace(header,() => "if (field === 'rl.result' && !"+JSON.stringify(blocked)+
+                ".includes(args[1].text)) args[1] = labelFor(args[1].text);");
+        const color = "t(p, 'color.' + numColor(n))";
+        if (routes.some(r => r[1]) && script.split(color).length === 2) {
+            script = script.replace(color,() => '__lfmcRouletteColor(p, '+color+')') +
+                '\nfunction __lfmcRouletteColor(p, s) { return __lfmcRouletteWord(p,s)?.text || s; }\n';
+        }
+        return script + `
+import { getLang as __lfmcRouletteLang } from "../core.js";
+const __lfmcRouletteLabels = ${JSON.stringify(routes)};
+
+// Resolve only the label inside a verified wager. Keep the author's
+// win/loss marker, bet amount and surrounding menu payload unchanged.
+function __lfmcRouletteWord(p, word, straight = false) {
+    const row = __lfmcRouletteLabels.find(r => r[0] === word && r[4] === straight && (!r[1] || r[1] === __lfmcRouletteLang(p)));
+    if (!row) return;
+    if (row[3] === null) return {text:row[2]};
+${btaReadLocale}
+    if (locale && locale !== 'zh_cn') return row[5] ? {text:row[2]} : undefined;
+    return {translate:row[3]};
+}
+function __lfmcRouletteLines(p, game, last, mapped) {
+    if (game !== 'roulette' || typeof last !== 'string') return mapped;
+    const lines = last.split('\\n');
+    if (lines.length < 4 || lines[lines.length-2] !== '') return mapped;
+    const rows = lines.slice(1,-2);
+    const parts = typeof mapped === 'string' ? [{text:mapped}] : mapped?.rawtext;
+    if (!Array.isArray(parts) || parts.some(x => !x || typeof x !== 'object' ||
+        (x.text != null && typeof x.text !== 'string'))) return mapped;
+    const plain = parts.map(x => x.text ?? '\\0').join('');
+    const hits = [...plain.matchAll(/(§[ac][»×] §r)[^§\\n]+( §e\\$[\\d,]+)/g)];
+    if (!hits.length || hits.length !== rows.length) return mapped;
+    const tail = hits[hits.length-1];
+    if (tail.index + tail[0].length === plain.length) return mapped;
+    const edits = [];
+    for (let i=0; i<hits.length; i++) {
+        const hit = hits[i], row = rows[i];
+        if (!row.startsWith(hit[1]) || !row.endsWith(hit[2])) return mapped;
+        const word = row.slice(hit[1].length,-hit[2].length);
+        const number = / (00|[0-9]|[12][0-9]|3[0-6])$/.exec(word);
+        let value = __lfmcRouletteWord(p,word), suffix = '';
+        if (!value && number) {
+            suffix = number[0];
+            value = __lfmcRouletteWord(p,word.slice(0,-suffix.length),true);
+        }
+        if (!value) continue;
+        const lo = hit.index + hit[1].length, hi = hit.index + hit[0].length - hit[2].length;
+        edits.push([lo,hi,value,suffix]);
+    }
+    if (!edits.length) return mapped;
+    const rawtext = [];
+    let pos = 0, index = 0, cursor = 0;
+    function keep(until) {
+        while (index < parts.length && pos < until) {
+            const part = parts[index], end = pos + (part.text?.length ?? 1);
+            if (pos < until && end > cursor) rawtext.push(part.text == null ? part :
+                {text:part.text.slice(Math.max(0,cursor-pos),until-pos)});
+            if (end > until) break;
+            index++;
+            pos = end;
+        }
+    }
+    for (const [start,end,value,number] of edits) {
+        keep(start);
+        rawtext.push(value);
+        if (number) rawtext.push({text:number});
+        cursor = end;
+    }
+    keep(plain.length);
+    return {rawtext};
 }
 `;
     };

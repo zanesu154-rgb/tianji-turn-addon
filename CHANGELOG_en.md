@@ -4,10 +4,11 @@ Grouped by date; each day shows the last version of that day (the current versio
 
 [简体中文](CHANGELOG.md)
 
-## 2026.12.27-265 (2026-12-27)
+## 2026.12.27-266 (2026-12-27)
 
 ### Fixed
 
+- Fixed missing translations on single BTA6 2.7.0 roulette bets and stale labels that displayed entity names, poker hands or the wrong betting area. Keep valid edits and show the original number label when its translation is missing (#477).
 - Restore BTA6 Back labels in the wallet, deliveries, jobs and casino when older translations show betting instructions. Keep Yes, Back and Exit on their own keys in partial Chinese histories and guard misplaced original labels on the affected buttons (#475).
 - Keep BTA6 casino controls on their own keys when a Chinese-only history has gaps. Preserve edits. If an older export saved another control’s fallback, show the intended original label for verified rebuild, back and no-bet conflicts (#473).
 - Restore the original BTA6 rebuild action, replacement warning and back labels when older FULL translations display unrelated game instructions. Keep valid edits and confirmation behavior (#471).

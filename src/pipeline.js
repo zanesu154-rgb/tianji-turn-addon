@@ -1423,6 +1423,45 @@
                         }
                     }
                 };
+                // A previous output may carry both source labels reversed.
+                // Recover only bare LFMC fallbacks in the auto-extracted
+                // section. Keep the translated hand and any manual lines.
+                const numbers = NS.btaCasinoHasLanguage(scriptInfos.get(folder+'casino/core.js')?.ast) ?
+                    NS.btaNumberHistory(scriptInfos.get(casinoDictionary)?.ast,
+                        rouletteOptions.get(casinoDictionary), historical) : null;
+                if (numbers?.stale.size) {
+                    const repairs = [];
+                    const check = ([k,source]) => {
+                        if (authorKeys.has(k) || ctx.referenced.has(k) || !uniqueBallLine(zh,k)) return false;
+                        const prior = numbers.stale.get(k);
+                        for (const [pack,tables] of packLangs) for (const [locale,e] of tables) {
+                            if (!e.map.has(k)) continue;
+                            if (pack !== rp.root || !uniqueBallLine(e,k)) return false;
+                            if (e === zh && (!prior || e.map.get(k) !== prior)) continue;
+                            if (e !== zh && (!['en_US','es_ES','es_MX'].includes(locale) ||
+                                e.map.get(k) !== (prior || source))) return false;
+                            if (!prior) continue;
+                            const mark = MARK + ' 自动提取（源语言 en_US' + (locale === 'en_US' ? '' : '，待翻译') + '）';
+                            const row = k+'='+prior, pos = e.raw.indexOf('\n'+row);
+                            const section = e.raw.lastIndexOf(MARK,pos);
+                            if (pos < 0 || section < 0 || !/^(?:\r?\n|$)/.test(e.raw.slice(pos+1+row.length)) ||
+                                e.raw.slice(section,pos).split(/\r?\n/,1)[0] !== mark) return false;
+                            // Old outputs append the orphaned fallback in
+                            // a later section. An in-place edit is ambiguous.
+                            if (e === zh && ![...numbers.stale].some(([hand,number]) => number === source &&
+                                e.raw.slice(0,section).includes('\n'+hand+'='))) return false;
+                            repairs.push([e,k,source,row]);
+                        }
+                        return true;
+                    };
+                    if (numbers.fields.every(check)) {
+                        reserve(casinoDictionary,numbers.fields);
+                        for (const [e,k,source,row] of repairs) {
+                            e.map.set(k,source);
+                            e.raw = e.raw.replace('\n'+row,() => '\n'+k+'='+source);
+                        }
+                    }
+                } else protect(casinoDictionary,numbers);
                 protect(bankDictionary, NS.btaNavigationHistory(scriptInfos.get(bankDictionary)?.ast, historical));
                 protect(casinoDictionary, NS.btaCasinoControlHistory(scriptInfos.get(casinoDictionary)?.ast,
                     scriptInfos.get(folder+'casino/ui.js')?.ast, historical));
@@ -2977,7 +3016,7 @@
             }
             return routes;
         };
-        const betMenusByRp = new Map(), navigationByRp = new Map();
+        const betMenusByRp = new Map(), navigationByRp = new Map(), wagersByRp = new Map();
         const paytableByRp = new Map();
 
         const ballAlias = (kind, key, language) => `${key}.lfmc_${kind}_${language}`;
@@ -3126,6 +3165,34 @@
             }
             const options = rouletteOptions.get(casinoDict), game = casino + 'games/shared.js';
             const shared = pending.get(game);
+            const received = input.get('zh_CN');
+            if (opt.injectRuntime && !opt.splitNewlines && !String(opt.scriptLangFields || '').trim() &&
+                received?.raw.includes(MARK) && (options || convertedScripts.has(game))) {
+                const before = shared || await fs.readText(game);
+                const source = casinoLang || (convertedScripts.has(casinoDict) && await fs.readText(casinoDict));
+                const core = pending.get(casinoCore) || (convertedScripts.has(casinoCore) && await fs.readText(casinoCore));
+                const ui = casino+'ui.js', menu = pending.get(ui) || (convertedScripts.has(ui) && await fs.readText(ui));
+                const wagers = NS.btaSlotBetUi(menu) && NS.btaCasinoHasLanguage(scriptInfos.get(casinoCore)?.ast,core) &&
+                    NS.btaRouletteTickets(options,before,source,ownsControl);
+                if (wagers) {
+                    // The Spanish entity alias can leave the saved English
+                    // option unclaimed. Retain a verified pair for this
+                    // menu only. Do not re-register the entity or move the
+                    // general translation series.
+                    const red = 'script.lang.str_312', english = input.get('en_US');
+                    const alias = wagers.rows.find(r => r.id === 'red')?.both.find(r => r.alias);
+                    if (alias && english?.raw.includes(MARK) && english.map.get(red) === alias.source &&
+                        english.map.get(alias.key) === 'Net' && input.get('es_ES')?.map.get(alias.key) === 'Red' &&
+                        received.map.get(red)?.trim() && uniqueBallLine(received,red) && ownsControl({key:red,source:alias.source}) &&
+                        ctx.prevKeys.has(red) && !ctx.referenced.has(red) && !ctx.keyFiles.has(red) &&
+                        !ctx.entries.has(red) && !ctx.claimed.has(red)) {
+                        ctx.claimed.add(red);
+                        alias.saved = red;
+                    }
+                    if (!wagersByRp.has(resource.root)) wagersByRp.set(resource.root,[]);
+                    wagersByRp.get(resource.root).push({game,before,ui,menu,...wagers});
+                }
+            }
             const roundFields = NS.btaRoundFields(shared,casinoAst);
             const rt = roundFields.length && /^(\w+)\.reg\(/m.exec(casinoLang)?.[1];
             if (rt && pending.get(casinoCore)?.includes('export function bar(p, text)')) {
@@ -3897,7 +3964,8 @@
         const writeSingleSlotSites = (pk, languages) => {
             const sites = singleSlotSitesByRp.get(pk.root) || [];
             const menus = betMenusByRp.get(pk.root) || [];
-            if (!sites.length && !menus.length) return;
+            const wagers = wagersByRp.get(pk.root) || [];
+            if (!sites.length && !menus.length && !wagers.length) return;
             const input = packLangs.get(pk.root);
             const output = languages.map(locale => {
                 const entry = input.get(locale);
@@ -4013,6 +4081,15 @@
                 }
                 pending.set(file, NS.patchBtaSharedMenu(pending.get(file),sites,labels));
                 pending.set(ui, NS.patchBtaCasinoMenuBody(pending.get(ui)));
+            }
+            for (const {game,before,ui,menu,rows,hands,anchor} of wagers) {
+                const table = output.find(t => t.locale === 'zh_CN')?.table;
+                const routes = NS.btaWagerRoutes(rows,input.get('zh_CN'),table,uniqueBallLine,hands);
+                const script = pending.get(game) || before;
+                const patched = NS.patchBtaRouletteTickets(script,anchor,routes);
+                if (patched === script) continue;
+                pending.set(game,patched);
+                pending.set(ui,NS.patchBtaCasinoMenuBody(pending.get(ui) || menu));
             }
             // #471. Do not let a wheel promotion or betting rules conceal
             // the rebuild action, replacement warning or cancel button.
