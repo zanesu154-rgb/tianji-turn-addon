@@ -4,10 +4,11 @@ Grouped by date; each day shows the last version of that day (the current versio
 
 [简体中文](CHANGELOG.md)
 
-## 2026.12.27-260 (2026-12-27)
+## 2026.12.27-261 (2026-12-27)
 
 ### Fixed
 
+- Prevent BTA6 coin flip losses from appearing as wins after importing older bilingual FULL translations. When a loss uses the bold green win format, show the original loss message with the actual amount. Keep the language files editable (#467).
 - Use existing translations for recent rounds, results and card numbers in the shared BTA6 wheel, roulette, horse racing and bingo menu. Preserve the original line breaks, numbers and player names. Keep the affected line in its original language when a translation is missing or win and loss formatting conflicts (#465).
 - Restore the green and purple wheel labels when importing only the older BTA6 FULL Chinese file. Keep edited labels and reuse verified colour keys on subsequent imports (#463).
 - Preserve stored frame names in the Gen 7 furniture camera list even if they match a menu label. Translate the actor time, hold and cut indicators separately (#461).

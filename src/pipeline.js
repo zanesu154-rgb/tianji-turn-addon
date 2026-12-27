@@ -3828,7 +3828,13 @@
                 }
                 const routes = {};
                 for (const { lang, key, sources, translations } of templates) {
-                    const localized = ({ locale, table }) => translations.has(locale) && translations.get(locale) === table.get(key);
+                    // #467 Old coin histories can carry the green, bold win template
+                    // in a loss field even when the corresponding win row is missing.
+                    // Skip only that display route. Keep the history available for edits.
+                    const coinLoss = site.coinOutcome && site.field === 'you_lose';
+                    const localized = ({ locale, table }) => translations.has(locale) &&
+                        translations.get(locale) === table.get(key) &&
+                        !(coinLoss && table.get(key).startsWith('§a§l'));
                     const locales = output.filter(localized).map(({ locale }) => locale.toLowerCase());
                     if (!locales.length) continue;
                     const legacy = output.some(({ locale }) => locale === 'en_US') &&
