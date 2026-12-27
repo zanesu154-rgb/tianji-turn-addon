@@ -105,8 +105,13 @@ function runBingo(p,pid,texts) {
                     .map(n=>src.slice(n.declaration?.start ?? n.start,n.end)).join('\n');
                 vm.runInContext('(()=>{'+body+'\nObject.assign(globalThis,{'+expose+'});})();',box);
             }
+            const mappedWagers = body => {
+                const lines = body.replace(/\n/g,' ').split(/(1st dozen \(1-12\)|Column 2)/);
+                return {rawtext:lines.map((text,i) => i%2 ? {translate:key(i===1 ? 315 : 319)} : {text})};
+            };
             const menu = box.menu;
             box.menu = (p,title,body,buttons,transform) => menu(p,title,body,buttons,
+                p.compact === 'wagers' && transform ? () => transform(mappedWagers(body)) :
                 !p.compact || !transform ? transform : () => transform(p.compact === 'flat' ?
                     body.replace(/\n/g,' ') : body.replace(/\n\n/g,'\n')));
             return async (game,author,locale='zh_CN',ok=true,name='Comet',compact=false) => {
@@ -175,6 +180,14 @@ function runBingo(p,pid,texts) {
         has(flat,323,['§a00']) && has(flat,331,['00','Green']) && has(flat,172,['$50']) &&
         flat.value.rawtext.filter(part=>part.text==='\n').length === 7 &&
         flat.value.rawtext.some(part=>part.text==='§a» 00'));
+    const details = '§c× §r1st dozen (1-12) §e$1,000\n§a» §rColumn 2 §e$50\n§a» §rNumber 00 §e$10';
+    const wagers = await convert({script:games.replace('§a» 00',details.replace(/\n/g,'\\n'))});
+    const [,bill] = await wagers.run(1,'en','zh_CN',true,'Comet','wagers');
+    const restored = bill.value.rawtext?.map(part=>part.text ?? '['+part.translate+']').join('');
+    check('#465 keep earlier wager translations across folded boundaries',
+        restored?.includes('§c× §r['+key(315)+'] §e$1,000\n§a» §r['+key(319)+'] §e$50\n§a» §rNumber 00 §e$10'));
+    check('#465 preserve the result and final loss around a multi-bet ticket',
+        has(bill,331,['00','Green']) && has(bill,172,['$50']) && restored.split('\n').length === 10);
     const custom = await convert({zh:files(true).replace(mark,'## manual\n')});
     check('#465 unmarked translations never activate a new consumer',
         !custom.raw.includes('__lfmcRoundBody') && !slots((await custom.run(1,'es'))[1],777).length);

@@ -11573,11 +11573,32 @@ ${btaReadLocale}
     // newlines into spaces. Preserve literal details from that pass;
     // other static rows use the same runtime as the menu.
     const plain = parts.map(part => part.text ?? '\\0').join('');
+    // Several roulette bets can share one mapped text segment. Preserve
+    // the previous translator nodes between each marker and its amount.
+    const bets = [];
+    if (game === 'roulette' && /^§[ac][»×] §r/.test(lines[start+1])) {
+        for (const hit of plain.matchAll(/(§[ac][»×] §r)[^§\\n]+( §e\\$[\\d,]+)/g)) {
+            const line = lines[start+1+bets.length];
+            if (!line?.startsWith(hit[1]) || !line.endsWith(hit[2])) return mapped;
+            const lo = hit.index, hi = lo + hit[0].length, bet = [];
+            let pos = 0;
+            for (const part of parts) {
+                const end = pos + (part.text?.length ?? 1);
+                if (end > lo) bet.push(part.text == null ? part :
+                    {text:part.text.slice(Math.max(0,lo-pos),hi-pos)});
+                if (end >= hi) break;
+                pos = end;
+            }
+            bets.push(bet);
+        }
+        if (bets.length !== lines.length-start-3) return mapped;
+    }
     const rawtext = [];
     for (const [i,line] of lines.entries()) {
         if (i) rawtext.push({text:'\\n'});
         if (!line) continue;
         if (edits.has(i)) rawtext.push(edits.get(i));
+        else if (bets[i-start-1]) rawtext.push(...bets[i-start-1]);
         else if (plain.includes(line)) rawtext.push({text:line});
         else {
             const value = ${runtime}.M(line);
