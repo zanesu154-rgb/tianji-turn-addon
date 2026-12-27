@@ -1926,6 +1926,8 @@
                 }
                 const r = NS.processScript(content, p, ctx, {
                     info: scriptInfos.get(p), formSinksEnabled: usesServerUi, collidingMethods, placement,
+                    cameraForms: rel === 'scripts/cinematic_camera/studio.js'
+                        ? scriptInfos.get(p.replace(/cinematic_camera\/studio\.js$/, 'smartphone/forms.js'))?.ast : null,
                     seedSources: content.includes('BIOME_NAMES') && {
                         palette: scriptInfos.get(p.replace(/[^/]+$/, 'palette.js'))?.ast,
                         structures: scriptInfos.get(p.replace(/[^/]+$/, 'gen/structures.js'))?.ast,

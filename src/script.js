@@ -6172,6 +6172,194 @@ function ${tag}Bar(lines, entries, sep) {
         return rows;
     }
 
+    // #459. The phone adapter stores body for the optional skin. Only the
+    // native, unskinned path can consume a RawMessage without coercion.
+    function cameraEditorBodies(ast, forms) {
+        const imports = (tree,path,name) => tree.body.find(n => n.type === 'ImportDeclaration' &&
+            n.source.value === path)?.specifiers.find(s => s.imported?.name === name)?.local.name;
+        const base = imports(forms,'@minecraft/server-ui','ActionFormData');
+        if (!base || imports(ast,'../smartphone/forms.js','ActionFormData') !== 'ActionFormData') return;
+        const cls = forms.body.find(n => n.type === 'ExportNamedDeclaration' &&
+            n.declaration?.id?.name === 'ActionFormData')?.declaration;
+        const skin = forms.body.find(n => n.kind === 'const' && n.declarations.length === 1 &&
+            n.declarations[0].id.name === 'phoneSkin')?.declarations[0];
+        const fields = skin?.init?.properties;
+        if (cls?.superClass?.name !== base || fields?.length !== 1 ||
+            propKey(fields[0]) !== 'enabled' || fields[0].value.value !== false) return;
+        const forwards = (name,slot) => {
+            const methods = cls.body.body.filter(m => m.key?.name === name);
+            const fn = methods[0]?.value, arg = fn?.params?.[0]?.name, steps = fn?.body?.body;
+            if (methods.length !== 1 || methods[0].static || !arg || fn.params.length !== 1 ||
+                fn.async || fn.generator || steps?.length !== 2) return;
+            const put = steps[0].expression, call = steps[1].argument;
+            return put?.operator === '=' && propName(put.left) === slot && put.left.object.type === 'ThisExpression' &&
+                put.right.name === arg && steps[1].type === 'ReturnStatement' && propName(call?.callee) === name &&
+                call.callee.object.type === 'Super' && call.arguments.length === 1 && call.arguments[0].name === arg && put.left;
+        };
+        const body = forwards('body','phoneBody');
+        if (!body || !forwards('title','phoneTitle') || cls.body.body.some(m => m.computed ||
+            m.type !== 'MethodDefinition' || m.key.type !== 'Identifier')) return;
+        const enabled = n => propName(n) === 'enabled' && n.object.name === 'phoneSkin';
+        // A replacement body method or an unguarded consumer of the
+        // wrapper's cached string invalidates the native-path proof.
+        const replaces = n => n.type === 'AssignmentExpression' && ['body','title'].includes(propName(n.left));
+        const init = cls.body.body.find(m => m.kind === 'constructor')?.value;
+        let safe = true;
+        walk(forms,n => {
+            if (replaces(n) || init && n.type === 'ReturnStatement' && n.start > init.start && n.end < init.end) safe = false;
+            if (n.type === 'Identifier' && n.name === 'phoneSkin' && n !== skin.id) {
+                const m = n.parent, p = m.parent;
+                if (m.object !== n || !['enabled','prefix','statusBar'].includes(propName(m)) ||
+                    p.left === m && p.type === 'AssignmentExpression' || p.type === 'UpdateExpression' || p.operator === 'delete') safe = false;
+            }
+            if (n === body || !['phoneBody','phoneNativeBody'].includes(propName(n))) return;
+            for (let v = n; v.parent; v = v.parent) {
+                const p = v.parent;
+                if (p.type === 'IfStatement' && p.consequent === v && (enabled(p.test) ||
+                    p.test.operator === '&&' && enabled(p.test.left))) return;
+            }
+            safe = false;
+        });
+        const fn = ast.body.find(n => n.type === 'FunctionDeclaration' && n.id.name === 'editorForm');
+        if (!safe || fn?.params[0]?.name !== 'draft') return;
+        const list = fn.body.body;
+        const form = list.find(n => n.kind === 'const' && n.declarations[0].id.name === 'form')?.declarations[0].init;
+        const title = form?.callee?.object, ctor = title?.callee?.object;
+        if (propName(title?.callee) !== 'title' || ctor?.type !== 'NewExpression' || ctor.callee.name !== 'ActionFormData') return;
+        const next = list.find(n => n.type === 'IfStatement' && n.test.name === 'frame')?.consequent.expression;
+        if (next?.callee?.object?.name !== 'form') return;
+        walk(ast,n => {
+            if (replaces(n) || propName(n) === 'phoneBody' || n.type === 'Identifier' &&
+                n.name === 'ActionFormData' && n !== ctor.callee && n.start >= fn.start && n.end <= fn.end) safe = false;
+        });
+        const nodes = [form,next].map(call => propName(call.callee) === 'body' &&
+            call.arguments.length === 1 && call.arguments[0]);
+        if (!safe || !nodes.every((n,i) => {
+            if (n?.type !== 'TemplateLiteral' || n.expressions.length !== (i ? 9 : 5)) return false;
+            const [name,mark] = n.expressions;
+            return propName(name) === 'name' && name.object.name === 'draft' && mark.type === 'ConditionalExpression' &&
+                propName(mark.test) === 'dirty' && mark.test.object.name === 'draft' &&
+                mark.consequent.value === ' *' && mark.alternate.value === '' &&
+                !n.quasis[0].value.cooked && !n.quasis[1].value.cooked && n.quasis[2].value.cooked === '\n';
+        })) return;
+        // Only the selected-frame body has the optional clock, hold and
+        // cut labels. The same helper also feeds buttons, so leave it intact.
+        const badge = list.find(n => n.kind === 'const' && n.declarations[0].id.name === 'badge')?.declarations[0].init;
+        const call = nodes[1].expressions[7], parts = badge?.body;
+        const field = (v,k) => propName(v) === k && v.object.name === badge.params[0]?.name;
+        const flags = parts?.expressions;
+        const status = call.type === 'CallExpression' && call.callee.name === 'badge' && call.arguments.length === 1 && call.arguments[0].name === 'frame' &&
+            badge?.type === 'ArrowFunctionExpression' && parts.type === 'TemplateLiteral' &&
+            flags.length === 3 && parts.quasis.every(q => !q.value.cooked) &&
+            flags.every(q => q.type === 'ConditionalExpression' && q.alternate.value === '' &&
+                (isStr(q.consequent) ? q.consequent.value : q.consequent.quasis?.[0].value.cooked)?.startsWith(' | ')) &&
+            field(flags[0].consequent.expressions?.[0]?.arguments?.[0],'actorTime') &&
+            field(flags[1].consequent.expressions?.[0],'holdSeconds') && field(flags[2].test,'cutAfter') && call;
+        return {nodes,status};
+    }
+
+    // #459. An old export can contain two copies of the clean source
+    // and no unsaved source. Prefer its actual translated entry, never an
+    // adjacent key. A Chinese-only row needs a unique matching signature.
+    function cameraHistory(nodes, ctx, base) {
+        const formats = new Map();
+        const keys = [...ctx.prevKeys].filter(k => k === base || k.startsWith(base + '_'));
+        const signature = s => {
+            const lines = s.split('\\n');
+            return [lines.length,lines[0].includes('*'),...(s.match(/%\d+\$s/g) || []).sort()].join('/');
+        };
+        let whole = true;
+        for (const node of nodes) {
+            const parts = flattenConcat(node);
+            let matched = false;
+            for (const lit of [' *','']) {
+                parts[1] = {lit};
+                const text = partsToValue(parts), original = NS.toLangValue(text);
+                const exact = [], translated = [], single = [];
+                for (const key of keys) {
+                    const values = [...(ctx.existingValues.get(key) || [])];
+                    const langs = ctx.keyLangs.get(key);
+                    if (values.includes(original)) {
+                        exact.push(key);
+                        if (values.some(v => v && v !== original)) translated.push(key);
+                    } else if (langs?.size === 1 && langs.has('zh_CN') && values.length === 1 &&
+                        NS.hasCJK(values[0]) && signature(values[0]) === signature(original)) single.push(key);
+                }
+                const hits = translated.length === 1 ? translated : single.length === 1 && !translated.length ? single : exact;
+                formats.set(text,hits);
+                if (hits.length) matched = true;
+            }
+            if (!matched) whole = false;
+        }
+        // Whole-body registration also emits individual lines. Keep both
+        // when switching an existing full translation to line display.
+        return {formats, whole};
+    }
+
+    // Use the patterns registered by this exact call, never the text of a
+    // rendered name or a guessed ordinal. Keep template coercion in order.
+    function cameraBody(node, patterns, exact, ctx, render, status, RT) {
+        const q = node.quasis.map(x => x.value.cooked);
+        const keyOf = lits => patterns.find(([,p]) => p.length === lits.length &&
+            p.every((s,i) => s === lits[i]))?.[0];
+        const translated = key => {
+            const lits = patterns.find(([k]) => k === key)?.[1];
+            if (!lits || !ctx.prevKeys.has(key)) return false;
+            const original = NS.toLangValue(lits.map((s,i) => (i ? '%' + i + '$s' : '') + s).join(''));
+            return [...(ctx.existingValues.get(key) || [])].some(v => v && v !== original);
+        };
+        const elements = [];
+        const message = (key,args) => '{translate:' + key + ',with:{rawtext:[' + args.join(',') + ']}}';
+        const refs = node.expressions.map((_,i) => 'v[' + i + ']');
+        const dirty = keyOf(['',' *\n',...q.slice(3)]), clean = keyOf(['','\n',...q.slice(3)]);
+        const split = ctx.splitNewlines || !translated(dirty) && !translated(clean) &&
+            patterns.some(([key,lits]) => !lits.some(s => s.includes('\n')) && translated(key));
+        if (!split) {
+            if (!dirty || !clean || dirty === clean) return;
+            elements.push(message('v[1].text?' + JSON.stringify(dirty) + ':' + JSON.stringify(clean),[refs[0],...refs.slice(2)]));
+        } else {
+            elements.push(refs[0],refs[1]);
+            let offset = 2;
+            for (const line of splitLines(flattenConcat(node)).slice(1)) {
+                const lits = [''], args = [];
+                for (const part of line) {
+                    if ('lit' in part) lits[lits.length-1] += part.lit;
+                    else { lits.push(''); args.push(refs[offset++]); }
+                }
+                const key = keyOf(lits);
+                if (!key) return;
+                elements.push(JSON.stringify({text:'\n'}),message(JSON.stringify(key),args));
+            }
+        }
+        return () => {
+            const text = n => '{text:`${' + render(n) + '}`}';
+            const args = node.expressions.map((n,i) => {
+                if (n === status) {
+                    // A single greedy lookup can swallow the next status into
+                    // the time slot, moving translated suffixes past the cut.
+                    return '(s=>s?{rawtext:s.split(/(?= \\| )/).map(x=>' + RT + '.T(x))}:{text:""})(`${' + render(n) + '}`)';
+                }
+                if (i === refs.length - 1) {
+                    // Only translate literal defaults. A real group can have
+                    // exactly the same name as the "not selected" label.
+                    const or = n.type === 'LogicalExpression' && n.operator === '||';
+                    const fallback = or ? n.right : n.type === 'ConditionalExpression' && n.alternate;
+                    if (isStr(fallback)) {
+                        const value = fallback.value, prefix = split && value.startsWith('\n') ? '\n' : '';
+                        const key = exact.find(([s]) => s === value.slice(prefix.length))?.[1];
+                        if (key) {
+                            const label = JSON.stringify(prefix ? {rawtext:[{text:prefix},{translate:key}]} : {translate:key});
+                            if (or) return '(x=>x?{text:`${x}`}:' + label + ')((' + render(n.left) + '))';
+                            return '(' + render(n.test) + ')?' + text(n.consequent) + ':' + label;
+                        }
+                    }
+                }
+                return text(n);
+            });
+            return '((...v)=>({rawtext:[' + elements.join(',') + ']}))(' + args.join(',') + ')';
+        };
+    }
+
     function processScript(source, file, ctx, opts = {}) {
         // 动作栏先按技能名切掉消息开头。第二条正则没有词边界，"Blink" 会切进 "Blinked"，玩家看到 "ed 5 blocks!"。
         let hudBoundary = false;
@@ -6579,7 +6767,10 @@ function ${tag}Bar(lines, entries, sep) {
 
         const seedLayout = opts.seedSources?.palette && src.includes('vsmh:') && seedMapLayout(ast, opts.seedSources.palette);
         const seedMap = injectRuntime && seedLayout;
+        const camera = opts.cameraForms && cameraEditorBodies(ast, opts.cameraForms);
         const keyBase = (hint) => `script.${fb}.${hint}`;
+        const priorCamera = camera && cameraHistory(camera.nodes,ctx,keyBase('fmt'));
+        const keepCamera = priorCamera?.whole;
         const native = injectRuntime ? info.nativeDisplays || collectNativeDisplays(ast, source, file) : null;
         const ore = native?.ore;
         const moonFile = /(?:^|\/)scripts\/no_moon\/(?:block_components|config|crash)\.js$/.test(file);
@@ -6588,7 +6779,8 @@ function ${tag}Bar(lines, entries, sep) {
         if (moonFile && !injectRuntime && ctx.prevKeys.size) moonPanel = collectNativeDisplays(ast, source, file)?.ore;
         if (moonPanel?.titles.size) (ctx.moonForms ||= new Map()).set(file, keyBase(''));
         const meta = hint => ({ file, kind: 'script', scope: 'script', hint,
-            matchLangLines: (!!seedMap && hint === 'str') || !!ctx.moonForms?.has(file) || !!ctx.bookTables?.has(file) });
+            cameraFormats: hint === 'fmt' && priorCamera?.formats,
+            matchLangLines: (!!camera && hint === 'fmt') || (!!seedMap && hint === 'str') || !!ctx.moonForms?.has(file) || !!ctx.bookTables?.has(file) });
         if (ore?.titles.size && (ore.initializers.size || ore.views.size && ore.options.size)) {
             (ctx.orePanels ||= new Map()).set(file, keyBase(''));
             if (ctx.seriesLog && ore.views.size && ore.options.size) {
@@ -7619,7 +7811,7 @@ function ${tag}Bar(lines, entries, sep) {
             return false;
         };
         // #435：两表共用的语言选择提示始终包含三种语言。保留已标记稿的整段或拆行布局。
-        let splitLiterals = ctx.splitNewlines;
+        let splitLiterals = ctx.splitNewlines && !keepCamera;
         if (ctx.bookTables?.has(file) && ctx.prevKeys.size) {
             const field = (o,k) => o?.properties?.find(p => propKey(p) === k)?.value;
             const data = ast.body.find(n => ['ACK','GUIDE'].includes(n.declaration?.declarations?.[0]?.id.name));
@@ -7854,7 +8046,7 @@ function ${tag}Bar(lines, entries, sep) {
                     return;
                 }
             }
-            const split = ctx.splitNewlines && !(layout?.keep.size && keepWhole(partsToValue(parts)));
+            const split = ctx.splitNewlines && !keepCamera && !(layout?.keep.size && keepWhole(partsToValue(parts)));
             const lines = split ? splitLines(parts) : [parts];
             for (const line of lines) {
                 if (!line.length) continue;
@@ -8069,6 +8261,10 @@ function ${tag}Bar(lines, entries, sep) {
                 }
                 const before = patterns.length;
                 registerPattern(parts);
+                if (injectRuntime && camera?.nodes.includes(n) && !overrides.has(n)) {
+                    const body = cameraBody(n,patterns.slice(before),exact,ctx,render,camera.status,RT);
+                    if (body) overrides.set(n,body);
+                }
                 if (prefixChat && patterns.length === before + 1 && !parts.some(p => p.lit?.includes('\n'))) {
                     const [key, literals] = patterns[before];
                     if (literals.length === parts.filter(p => !('lit' in p)).length + 1) chatNames(n, parts, key);

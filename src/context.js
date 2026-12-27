@@ -826,7 +826,7 @@
             return splitAs(key);
         }
 
-        _alloc(baseKey, text, { file = '', kind = '', scope = null, numbered = false, itemPrefix = '', playback = null, nameAlias = true, matchLangLines = false } = {}) {
+        _alloc(baseKey, text, { file = '', kind = '', scope = null, numbered = false, itemPrefix = '', playback = null, nameAlias = true, matchLangLines = false, cameraFormats = null } = {}) {
             text = dedentCode(text);
             const base = sanitizeKey(baseKey);
             if (scope) {
@@ -1011,7 +1011,10 @@
                 const pos = this._seriesPos.get(base);
                 let hit = owner ? owner[0] : null, hitI = owner ? -1 : Infinity;
                 // #431：地图菜单里的多行原文在语言文件中以 \n 保存，直接匹配后不再参与译文猜测。
-                const exact = this._valIdx.get(text) ||
+                // #459: an empty match is deliberate. A missing unsaved
+                // template must not take a row intended for a later call.
+                const camera = cameraFormats && cameraFormats.get(text);
+                const exact = camera || this._valIdx.get(text) ||
                     ((matchLangLines || indexed?.scripts.has(file)) && text.includes('\n') && this._valIdx.get(NS.toLangValue(text))) || [];
                 const equivalent = numbered ? this._valIdx.get(numberedValue(text, numbered)) || [] : [];
                 for (const k of exact.concat(equivalent)) {
@@ -1022,11 +1025,16 @@
                 if (!this._seriesState) this._seriesState = new Map();
                 if (!this._seriesState.has(base)) this._seriesState.set(base, { ord: 0, off: 0 });
                 const st = this._seriesState.get(base), j = st.ord++;
-                if (this.seriesLog) { if (!this.seriesLog.has(base)) this.seriesLog.set(base, []); this.seriesLog.get(base).push({ j, text, file, numbered, exact: hit || null }); }
+                // Do not let a missing state pair with a trailing duplicate
+                // in the dry run. Keep its position for the remaining rows.
+                if (this.seriesLog && (!camera || hit)) {
+                    if (!this.seriesLog.has(base)) this.seriesLog.set(base, []);
+                    this.seriesLog.get(base).push({ j, text, file, numbered, exact: hit || null });
+                }
                 const planned = this.alignPlan && this.alignPlan.get(base);
                 // A stale fallback in a shared entity slot is not an exact script match.
                 if (hit && planned?.get(pos.get(hit))?.entity) hit = null;
-                if (!hit && planned) {
+                if (!hit && planned && !camera) {
                     // 预演后整体对齐得到的认领方案（见 alignSeries）
                     const slot = planned.get(j), k = slot?.paragraph ?? slot;
                     if (k?.entity) {
@@ -1043,7 +1051,7 @@
                         if (scope) this.dedupe.set(scope + '\u0000' + text, k);
                         return k;
                     }
-                } else if (!hit && this.keyLangs.size) {
+                } else if (!hit && this.keyLangs.size && !cameraFormats) {
                     const cjk = NS.hasCJK(text);
                     const sideOf = (l) => cjk ? /^(zh|ja|ko)_/.test(l) : /^en_/.test(l);
                     const a = seriesFeat(numbered ? numberedValue(text, numbered) : text);
@@ -1091,7 +1099,8 @@
                 }
                 if (hit) {
                     this.claimed.add(hit);
-                    if (owner) this.entries.set(hit, { value: text, file, kind });
+                    if (owner || camera && !existingList(this.existingValues.get(hit)).includes(NS.toLangValue(text)))
+                        this.entries.set(hit, { value: text, file, kind });
                     if (scope) this.dedupe.set(scope + '\u0000' + text, hit);
                     return hit;
                 }
@@ -1101,7 +1110,7 @@
             const evList = ev instanceof Set ? [...ev] : (ev != null ? [ev] : []);
             if (evList.includes(text) || numbered && evList.includes(numberedValue(text, numbered))) {
                 key = base;
-            } else if (evList.length && evList.every(v => NS.hasCJK(v) !== NS.hasCJK(text)) && !this.entries.has(base) && !this.referenced.has(base)
+            } else if (!cameraFormats && evList.length && evList.every(v => NS.hasCJK(v) !== NS.hasCJK(text)) && !this.entries.has(base) && !this.referenced.has(base)
                 && evList.some(v => seriesCompat(seriesFeat(numbered ? numberedValue(text, numbered) : text), seriesFeat(numbered ? numberedValue(v, numbered) : v), true))) {
                 // 已有键的值是另一种文字（如 en_US 的 "Altar" 对应 "祭坛"）→ 视为同一条的译文，复用键，
                 // 原文只会补进缺少该键的语言文件
