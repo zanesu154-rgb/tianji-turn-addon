@@ -1169,7 +1169,7 @@
         const noticeScript = (file, site) => pending.get(file) ?? (site.salaryPaid ? salarySites.get(file)?.code :
             site.cashOverflow ? overflowSites.get(file)?.code : undefined);
         const ballSelections = new Set();
-        const wheelHistory = [];
+        const wheelHistory = [], displacedControls = new Map();
         const uniqueBallLine = (entry, key) => entry.raw.split('\n').filter(line => {
             const i = line.indexOf('=');
             return i > 0 && line.slice(0, i).trim() === key;
@@ -1410,6 +1410,17 @@
                 if (translated.length && translated.length < fields.length) reserve(bankDictionary, fields);
             }
             const stats = folder + 'casino/stats.js', casinoDictionary = folder + 'casino/lang.js';
+            if (!opt.splitNewlines && !String(opt.scriptLangFields || '').trim()) {
+                const controls = NS.btaCasinoControlHistory(scriptInfos.get(casinoDictionary)?.ast,
+                    scriptInfos.get(folder+'casino/ui.js')?.ast, historical);
+                if (controls && [...controls.evidence,...controls.fields.map(([k]) => k)].every(k =>
+                    !authorKeys.has(k) && !ctx.referenced.has(k) && (!zh.map.has(k) ||
+                        historical.has(k) && uniqueBallLine(zh,k)) && ![...packLangs.values()].some(tables =>
+                        [...tables.values()].some(e => e !== zh && e.map.has(k))))) {
+                    reserve(casinoDictionary,controls.fields);
+                    if (controls.displaced.size) displacedControls.set(zh,controls.displaced);
+                }
+            }
             // #465. Detect callers only after confirming the paired, marked
             // language file. Unmarked text must not affect key allocation.
             const wheel = folder + 'casino/games/shared.js';
@@ -3970,7 +3981,8 @@
                     const locales = checks.filter(({table,entry,conflict}) => {
                         const value = entry.map.get(key);
                         return value && uniqueBallLine(entry,key) && table.get(key) === value &&
-                            (!baked || NS.toLangValue(literal) === value) && conflict(field,value);
+                            (!baked || NS.toLangValue(literal) === value) &&
+                            (conflict(field,value) || displacedControls.get(entry)?.get(key) === source);
                     }).map(({locale}) => locale.toLowerCase());
                     if (locales.length) routes.push([field,literal,source,baked ? null : locales]);
                 }
@@ -3987,8 +3999,9 @@
                     const locales = output.filter(({locale, table}) => {
                         const entry = input.get(locale), value = entry?.map.get(key);
                         return value && entry.raw.includes(MARK) && uniqueBallLine(entry,key) &&
-                            table.get(key) === value && !value.startsWith('--') &&
-                            (value.match(/x\d+\b/gi) || []).length >= 2 && value.split('=').length >= 3;
+                            table.get(key) === value && (displacedControls.get(entry)?.get(key) === source ||
+                                !value.startsWith('--') && (value.match(/x\d+\b/gi) || []).length >= 2 &&
+                                value.split('=').length >= 3);
                     }).map(({locale}) => locale.toLowerCase());
                     if (locales.length) blocked.push([source, locales]);
                 }

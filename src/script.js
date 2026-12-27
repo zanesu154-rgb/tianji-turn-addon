@@ -11505,6 +11505,59 @@ function __lfmcBtaCurrentMission(p, id) {
         return keys.map(row => row[2]);
     };
 
+    // #473. In a partial Chinese history the normal text alignment can
+    // swap a zero option with the action that replaces the casino.
+    NS.btaCasinoControlHistory = (dict, ui, history) => {
+        const id = n => 'script.lang.str_'+n, get = n => history.get(id(n));
+        const anchors = [94,95,100,101,102];
+        if (anchors.some(n => !get(n)) || !/^§7.*=/.test(get(102))) return;
+        const current = anchors.every(n => get(n) === get(n+466));
+        // In the older FULL layout three of the Spanish ordinals actually
+        // contain a complete wheel rule and its two lines. Never pin them.
+        const older = !current && get(564) && (get(563)?.match(/x\d+/gi) || []).length >= 2 &&
+            get(563).split('=').length >= 3 && get(562) === get(563)+'\\n'+get(564);
+        if (!current && !older) return;
+        const zero = NS.btaNoBetSources(dict,ui);
+        if (zero.length !== 2) return;
+        const exportMap = dict.body.flatMap(n => n.declaration?.declarations || [])
+            .find(d => d.id.name === 'L')?.init?.properties;
+        if (exportMap?.length !== 2 || !['en','es'].every(lang => exportMap.some(p =>
+            !p.computed && propKey(p) === lang && p.value?.name === lang))) return;
+        const groups = [], displaced = new Map();
+        for (const lang of current ? ['en','es'] : ['en']) {
+            const es = lang === 'es', start = es ? 560 : 94;
+            const table = dict.body.flatMap(n => n.type === 'VariableDeclaration' ? n.declarations : [])
+                .find(d => d.id.name === lang)?.init;
+            const literal = name => {
+                const ps = table?.properties?.filter(p => !p.computed && propKey(p) === name);
+                if (ps?.length === 1 && isStr(ps[0].value)) return ps[0].value.value;
+            };
+            const warn = literal('casino.rebuild_warn');
+            if (!warn || !(es ? /^Reconstruye el casino en el mismo lugar.* Todo lo de adentro se reemplaza\.$/ :
+                /^Rebuilds the casino in the same place.* Everything inside is replaced\.$/).test(warn)) return;
+            const cells = es ? ['Mis estadísticas','Reglas','Tabla de premios',zero[1],'RECONSTRUIR / ACTUALIZAR CASINO'] :
+                ['My stats','Rules','Paytable',zero[0],'REBUILD / UPDATE CASINO'];
+            if (!['stats','rules','paytable','none','casino.rebuild'].every((k,i) => literal(k) === cells[i]) ||
+                literal('fw.legend') !== (es ? '§7Color = premio:' : '§7Colour = prize:') ||
+                es && literal('back') !== 'Volver') return;
+            const rows = cells.slice(2).concat(warn).map((value,i) => [id(start+2+i),value]);
+            if (es) rows.unshift([id(559),'Volver']);
+            // A previous export can leave a fallback under a different
+            // action. Keep the file contents, but protect the active labels.
+            for (const [key,source] of rows) {
+                const value = history.get(key);
+                if ((source === cells[4] || source === 'Volver') && value === cells[3] ||
+                    source === cells[3] && value === cells[4]) displaced.set(key,source);
+            }
+            if (rows.some(([key]) => !history.has(key) || displaced.has(key)))
+                groups.push(...rows);
+        }
+        if (groups.length) return {
+            fields:groups, displaced,
+            evidence:anchors.concat(current ? anchors.map(n=>n+466) : [562,563,564]).map(id)
+        };
+    };
+
     NS.patchBtaBetOptions = (script, game, blocked) => {
         const rt = /^\/\/ ---- i18n runtime \(auto-generated\) ----\r?\nconst (\w+) = /m.exec(script)?.[1];
         if (!rt || script.includes('__lfmcBetOptions')) return script;
