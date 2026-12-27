@@ -4,10 +4,11 @@ Grouped by date; each day shows the last version of that day (the current versio
 
 [简体中文](CHANGELOG.md)
 
-## 2026.12.27-259 (2026-12-27)
+## 2026.12.27-260 (2026-12-27)
 
 ### Fixed
 
+- Use existing translations for recent rounds, results and card numbers in the shared BTA6 wheel, roulette, horse racing and bingo menu. Preserve the original line breaks, numbers and player names. Keep the affected line in its original language when a translation is missing or win and loss formatting conflicts (#465).
 - Restore the green and purple wheel labels when importing only the older BTA6 FULL Chinese file. Keep edited labels and reuse verified colour keys on subsequent imports (#463).
 - Preserve stored frame names in the Gen 7 furniture camera list even if they match a menu label. Translate the actor time, hold and cut indicators separately (#461).
 - Keep both saved and unsaved translations when reimporting both languages in the Gen 7 furniture camera editor. Its native forms use the matching empty or selected-frame body and keep scene, frame and group names intact (#459).
