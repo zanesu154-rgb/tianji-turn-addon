@@ -64,7 +64,7 @@ export function coinNotice(p) { p.sendMessage('Coin flip is ready.'); }
         await NS.runPipeline(files, { targetLangs: ['en_US', 'es_ES', 'zh_CN'], fillMissing: true });
         return files.files;
     }
-    async function replay(files, author, face, selection, refund = false, pay = 2) {
+    async function replay(files, author, face, selection, refund = false, pay = 2, locale) {
         const views = [];
         const picks = [selection, 2, selection];
         class ActionFormData {
@@ -97,6 +97,7 @@ export function coinNotice(p) { p.sendMessage('Coin flip is ready.'); }
             vm.runInContext(`{\n${code}\nglobalThis.${expose} = ${expose};\n${extra}\n}`, box, { timeout: 1000 });
         }
         const p = { author, refund, chips: 1000, rolls: [face], clientSystemInfo: { platformType: 'Desktop', memoryTier: 2 } };
+        if (locale) p.clientSystemInfo.locale = locale;
         assert.equal(box.outcome(p, 5, 5), 'returned');
         assert.equal(box.outcome(p, 10, 5), source[author === 'es' ? 8 : 6].replace('{0}', '$10'));
         assert.equal(box.outcome(p, 2, 5), source[author === 'es' ? 9 : 7].replace('{0}', '$3'));
@@ -162,6 +163,37 @@ export function coinNotice(p) { p.sendMessage('Coin flip is ready.'); }
                 }
             }
             feedback = [[paths[2], files.get(paths[2])]];
+        }
+    }
+
+    // #467 An older bilingual history reused the winning line for a loss.
+    // The mirror row can be missing or edited. Exercise the rendered amount too.
+    for (const [bad, missing, edits] of [
+        [[7, 9]], [[7]], [[9]], [[7], 6], [[9], 8],
+        [[7], null, { 6: '§a§l入账 {0}', 9: '§7本轮扣除 %1$s' }],
+        [[], null, { 7: '§a减少 {0}', 9: '§l扣掉 %1$s' }],
+        [[], null, { 7: '损失 §4{0}§r', 9: '§7损失 %1$s' }],
+    ]) {
+        const copy = Object.assign([...translations], edits);
+        for (const i of bad) copy[i] = translations[i - 1];
+        let feedback = [[paths[2], lang(copy, missing)]];
+        for (let round = 0; round <= 2; round++) {
+            const files = await convert(feedback);
+            const zh = NS.parseLang(files.get(paths[2]));
+            for (const [author, win] of [['en', 6], ['es', 8]]) {
+                for (const locale of [undefined, 'zh-CN']) for (const face of [0, 1]) {
+                    const index = win + face, amount = face ? '$5' : '$10';
+                    const fallback = bad.includes(index) || missing === index;
+                    const raw = await replay(files, author, face, 0, false, 2, locale);
+                    const expected = (fallback ? source : copy)[index].replace(/\{0\}|%1\$s/, amount);
+                    assert.equal(render(raw, zh).split('\n').at(-1), expected,
+                        `#467 ${author} ${locale} round ${round}, ${keys[index]}, bad=${bad}, missing=${missing}`);
+                    assert.deepEqual(raw.rawtext?.find(p => p.translate === keys[index]),
+                        fallback ? undefined : { translate: keys[index], with: [amount] });
+                    if (bad.includes(index)) assert.equal(zh.get(keys[index]), copy[index].replace('{0}', '%1$s'));
+                }
+            }
+            feedback = [paths[0], paths[2]].map(path => [path, files.get(path)]);
         }
     }
 }
