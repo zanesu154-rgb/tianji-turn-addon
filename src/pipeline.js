@@ -3032,7 +3032,7 @@
             }
             return routes;
         };
-        const betMenusByRp = new Map(), navigationByRp = new Map(), wagersByRp = new Map();
+        const betMenusByRp = new Map(), navigationByRp = new Map(), wagersByRp = new Map(), quickByRp = new Map();
         const paytableByRp = new Map();
 
         const ballAlias = (kind, key, language) => `${key}.lfmc_${kind}_${language}`;
@@ -3182,6 +3182,28 @@
             const options = rouletteOptions.get(casinoDict), game = casino + 'games/shared.js';
             const shared = pending.get(game);
             const received = input.get('zh_CN');
+            // #479. Check the menu owners independently of the ticket
+            // mapper. A fully translated script can already contain the
+            // wrong words without any new dictionary extraction.
+            if (opt.injectRuntime && !opt.splitNewlines && !String(opt.scriptLangFields || '').trim() &&
+                received?.raw.includes(MARK) && (casinoLang || convertedScripts.has(casinoDict))) {
+                const core = pending.get(casinoCore) || (convertedScripts.has(casinoCore) && await fs.readText(casinoCore));
+                const ui = casino+'ui.js', menu = pending.get(ui) || (convertedScripts.has(ui) && await fs.readText(ui));
+                if (NS.btaSlotBetUi(menu) && NS.btaCasinoHasLanguage(scriptInfos.get(casinoCore)?.ast,core)) {
+                    const scripts = [];
+                    for (const file of ['games/shared.js','games/dice.js','games/cards.js']) {
+                        const path = casino+file;
+                        const before = pending.get(path) || (convertedScripts.has(path) && await fs.readText(path));
+                        if (before) scripts.push({path,file,before});
+                    }
+                    if (scripts.length) {
+                        if (!quickByRp.has(resource.root)) quickByRp.set(resource.root,[]);
+                        const hud = folder+'hud.js';
+                        const display = pending.get(hud) || (convertedScripts.has(hud) && await fs.readText(hud));
+                        quickByRp.get(resource.root).push({scripts,hud,display,casinoDict,dictionary:casinoLang || await fs.readText(casinoDict),ownsControl});
+                    }
+                }
+            }
             if (opt.injectRuntime && !opt.splitNewlines && !String(opt.scriptLangFields || '').trim() &&
                 received?.raw.includes(MARK) && (options || convertedScripts.has(game))) {
                 const before = shared || await fs.readText(game);
@@ -3999,7 +4021,8 @@
             const sites = singleSlotSitesByRp.get(pk.root) || [];
             const menus = betMenusByRp.get(pk.root) || [];
             const wagers = wagersByRp.get(pk.root) || [];
-            if (!sites.length && !menus.length && !wagers.length) return;
+            const prompts = quickByRp.get(pk.root) || [];
+            if (!sites.length && !menus.length && !wagers.length && !prompts.length) return;
             const input = packLangs.get(pk.root);
             const output = languages.map(locale => {
                 const entry = input.get(locale);
@@ -4124,6 +4147,76 @@
                 if (patched === script) continue;
                 pending.set(game,patched);
                 pending.set(ui,NS.patchBtaCasinoMenuBody(pending.get(ui) || menu));
+            }
+            for (const {scripts,hud,display,casinoDict,dictionary,ownsControl} of prompts) {
+                const zh = input.get('zh_CN'), entry = output.find(t => t.locale === 'zh_CN');
+                if (!entry) continue;
+                const clean = s => s?.replace(/\\n/g,'\n').replace(/%([12])\$s/g,(_,n) => '{'+(n-1)+'}');
+                const actions = NS.btaQuickPrompts(dictionary,key => {
+                    const v = clean(zh.map.get(key));
+                    if (v && uniqueBallLine(zh,key) && v === clean(entry.table.get(key))) return v;
+                },({key,source}) => {
+                    const stored = input.get('en_US')?.map.get(key) ?? source;
+                    return clean(stored) === clean(source) && ownsControl({key,source:stored});
+                },n => {
+                    const key = 'script.lang.str_'+n;
+                    if (!input.get('en_US')?.map.has(key) && uniqueBallLine(zh,key) &&
+                        ownsControl({key,source:''})) return clean(zh.map.get(key));
+                },convertedScripts.has(casinoDict) && (key => {
+                    const en = input.get('en_US'), text = zh.map.get(key);
+                    if (!en?.raw.includes(MARK) || !en.map.has(key) || !uniqueBallLine(entry,key) ||
+                        entry.table.get(key) !== text || ctx.entries.has(key)) return false;
+                    const row = key+'='+text, i = entry.raw.indexOf('\n'+row);
+                    return i > entry.raw.indexOf(MARK) && entry.raw.includes(MARK) &&
+                        /^(?:\r?\n|\t#|$)/.test(entry.raw.slice(i+1+row.length));
+                }));
+                if (!actions) continue;
+                for (const {path,file,before} of scripts) {
+                    const script = pending.get(path) || before;
+                    let patched = NS.patchBtaQuickPrompts(script,file,actions);
+                    if (patched === script) continue;
+                    // A zh-only hand edit may be registered under a
+                    // different source in the returned English table.
+                    // Carry it into the unique, proven hint instead of
+                    // ever taking a translation from that other source.
+                    const hint = actions.hint;
+                    if (hint?.[3] === 'script.lang.str_579' && patched.includes('function __lfmcQuickBody(')) {
+                        const [,,key,prior] = hint, text = zh.map.get(prior);
+                        const raw = pending.get(entry.path) ?? entry.raw;
+                        const marker = raw.indexOf(MARK), old = key+'='+zh.map.get(key);
+                        const owned = k => !ctx.referenced.has(k) && ctx.keyFiles.get(k)?.size === 1 &&
+                            ctx.keyFiles.get(k).has(casinoDict) &&
+                            ![...input.values()].some(e => e !== zh && e.map.has(k));
+                        if (text && text !== zh.map.get('script.lang.str_116') && owned(key) && owned(prior) &&
+                            marker >= 0 && uniqueBallLine({raw},key) && zh.raw.split(/\r?\n/).includes(old)) {
+                            const next = raw.replace(/^[^\r\n]+/gm,(s,at) =>
+                                at > marker && s === old ? key+'='+text : s);
+                            if (next !== raw) {
+                                pending.set(entry.path,next);
+                                // Use the hint's own registration on the
+                                // first run as well as on later imports.
+                                patched = NS.patchBtaQuickPrompts(script,file,{...actions,hint:null});
+                            }
+                        }
+                    }
+                    if (patched === script) continue;
+                    if (actions.amount && !script.includes('__lfmcMenuAmount') && patched.includes('__lfmcMenuAmount')) {
+                        const raw = pending.get(entry.path) ?? entry.raw;
+                        const keys = new Set(Object.values(actions.amount).map(r => r.key));
+                        const next = raw.replace(/^(script\.lang\.str_\d+)=([^\r\n]*)/gm, (line,k,s) => {
+                            if (!keys.has(k)) return line;
+                            const text = zh.map.get(k);
+                            return s.startsWith(text) ? k+'='+NS.numberedValue(text,'bta-daily')+s.slice(text.length) : line;
+                        });
+                        if (next !== raw) pending.set(entry.path,next);
+                    }
+                    pending.set(path,patched);
+                    if (display && patched.includes('function __lfmcQuickWatch(')) {
+                        const current = pending.get(hud) || display;
+                        const after = NS.patchBtaQuickHud(current);
+                        if (current !== after) pending.set(hud,after);
+                    }
+                }
             }
             // #471. Do not let a wheel promotion or betting rules conceal
             // the rebuild action, replacement warning or cancel button.
