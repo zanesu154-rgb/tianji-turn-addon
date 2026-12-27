@@ -4,10 +4,11 @@ Grouped by date; each day shows the last version of that day (the current versio
 
 [简体中文](CHANGELOG.md)
 
-## 2026.12.27-257 (2026-12-27)
+## 2026.12.27-258 (2026-12-27)
 
 ### Fixed
 
+- Preserve stored frame names in the Gen 7 furniture camera list even if they match a menu label. Translate the actor time, hold and cut indicators separately (#461).
 - Keep both saved and unsaved translations when reimporting both languages in the Gen 7 furniture camera editor. Its native forms use the matching empty or selected-frame body and keep scene, frame and group names intact (#459).
 - Recognize written book pages with a literal line break as the substitution argument. Keep existing translation keys and extract only plain text from mixed pages (#443).
 - Keep permission tags and block placement constants out of translation sheets. Preserve literal tag lists inside translated messages and allow independent display labels to be translated (#441).

@@ -6255,7 +6255,63 @@ function ${tag}Bar(lines, entries, sep) {
                 (isStr(q.consequent) ? q.consequent.value : q.consequent.quasis?.[0].value.cooked)?.startsWith(' | ')) &&
             field(flags[0].consequent.expressions?.[0]?.arguments?.[0],'actorTime') &&
             field(flags[1].consequent.expressions?.[0],'holdSeconds') && field(flags[2].test,'cutAfter') && call;
-        return {nodes,status};
+        return {nodes,status,buttons:status && cameraListButton(ast,forms,cls,fn)};
+    }
+
+    // #461. A frame-list row is assembled before the generic add() helper.
+    // Only its badge is UI text. The name can also be a real menu label.
+    function cameraListButton(ast, forms, cls, fn) {
+        if (cls.body.body.some(m => m.key?.name === 'button')) return;
+        const add = fn.body.body.find(n => n.kind === 'const' && n.declarations.length === 1 &&
+            n.declarations[0].id.name === 'add')?.declarations[0];
+        const handler = add?.init, branch = handler?.body?.body;
+        if (handler?.type !== 'ArrowFunctionExpression' || handler.async || branch?.length !== 1 ||
+            branch[0].type !== 'IfStatement' || branch[0].alternate) return;
+        const [id,label,on] = handler.params, steps = branch[0].consequent.body;
+        const call = (n,obj,key) => n?.type === 'CallExpression' &&
+            propName(n.callee) === key && n.callee.object.name === obj && n.arguments.length === 1;
+        const push = steps?.[0]?.expression, button = steps?.[1]?.expression;
+        if (handler.params.length !== 3 || !id.name || !label.name || on.type !== 'AssignmentPattern' ||
+            !on.left.name || on.right.value !== true || branch[0].test.name !== on.left.name ||
+            steps?.length !== 2 || !call(push,'choices','push') || push.arguments[0].name !== id.name ||
+            !call(button,'form','button') || button.arguments[0].name !== label.name) return;
+        let safe = true, row;
+        const check = n => {
+            if (n.type === 'AssignmentExpression' && propName(n.left) === 'button') safe = false;
+        };
+        walk(forms, check);
+        walk(ast, n => {
+            check(n);
+            if (n.start < fn.start || n.end > fn.end || n.type !== 'Identifier' || n.name !== 'add' || n === add.id) return;
+            const c = n.parent;
+            if (c.type !== 'CallExpression' || c.callee !== n) { safe = false; return; }
+            const [key,text] = c.arguments;
+            if (isStr(text)) return;
+            if (text?.type !== 'TemplateLiteral') { safe = false; return; }
+            if (key?.type !== 'BinaryExpression' || key.operator !== '+' || key.left.value !== 100) return;
+            if (row || c.arguments.length !== 2 || key.right.name !== 'i') safe = false;
+            row = text;
+        });
+        if (!safe || !row || row.expressions.length !== 5 ||
+            !['','. ','\n',' | ','s',''].every((s,i) => row.quasis[i].value.cooked === s)) return;
+        const [index,name,time,duration,badge] = row.expressions;
+        const frame = n => n?.computed && n.property.name === 'i' && propName(n.object) === 'frames' &&
+            n.object.object.name === 'draft';
+        const start = time.arguments?.[0];
+        if (index.type !== 'BinaryExpression' || index.operator !== '+' || index.left.name !== 'i' || index.right.value !== 1 ||
+            propName(name) !== 'name' || !frame(name.object) ||
+            time.type !== 'CallExpression' || time.callee.name !== 'stamp' || time.arguments.length !== 1 ||
+            propName(start) !== 'start' || !start.object.computed || start.object.object.name !== 'times' ||
+            start.object.property.name !== 'i' || propName(duration) !== 'duration' || !frame(duration.object) ||
+            badge.type !== 'CallExpression' || badge.callee.name !== 'badge' ||
+            badge.arguments.length !== 1 || !frame(badge.arguments[0])) return;
+        return {row, label:button.arguments[0]};
+    }
+
+    function cameraBadge(n,render,RT) {
+        // A single greedy lookup can swallow the next status into
+        // the time slot, moving translated suffixes past the cut.
+        return '(s=>s?{rawtext:s.split(/(?= \\| )/).map(x=>' + RT + '.T(x))}:{text:""})(`${' + render(n) + '}`)';
     }
 
     // #459. An old export can contain two copies of the clean source
@@ -6334,11 +6390,7 @@ function ${tag}Bar(lines, entries, sep) {
         return () => {
             const text = n => '{text:`${' + render(n) + '}`}';
             const args = node.expressions.map((n,i) => {
-                if (n === status) {
-                    // A single greedy lookup can swallow the next status into
-                    // the time slot, moving translated suffixes past the cut.
-                    return '(s=>s?{rawtext:s.split(/(?= \\| )/).map(x=>' + RT + '.T(x))}:{text:""})(`${' + render(n) + '}`)';
-                }
+                if (n === status) return cameraBadge(n,render,RT);
                 if (i === refs.length - 1) {
                     // Only translate literal defaults. A real group can have
                     // exactly the same name as the "not selected" label.
@@ -9239,6 +9291,19 @@ ${feedbackAdapter}        read(text,rules) {
                     `${RT}_shopButton(${sell.id}, ${renderOrig(sell.name)}, \`  +\${${renderOrig(sell.price)}}\`)`);
                 for (const arg of sell.uses) overrides.set(arg, () => `typeof txt === "string" ? ${RT}.M(txt) : txt`);
             }
+        }
+        const frameList = injectRuntime && camera?.buttons;
+        if (frameList && overrides.has(frameList.label) && !overrides.has(frameList.row)) {
+            const {row,label} = frameList;
+            // M also translates text nested in RawMessage. Only the new row
+            // is an object here. Other add() calls still pass plain strings.
+            const original = overrides.get(label);
+            overrides.set(label, () => 'typeof ' + label.name + ' === "string" ? ' + original() + ' : ' + label.name);
+            overrides.set(row, () => {
+                const prefix = row.expressions.slice(0,4).map((expr,i) =>
+                    '${' + render(expr) + '}' + row.quasis[i+1].value.raw).join('');
+                return '{rawtext:[{text:`' + prefix + '`},' + cameraBadge(row.expressions[4],render,RT) + ']}';
+            });
         }
         const soldierForms = injectRuntime && sandoSoldierFormSites(ast, file);
         if (soldierForms) {
