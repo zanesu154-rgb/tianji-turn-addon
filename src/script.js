@@ -11481,6 +11481,97 @@ function __lfmcBtaCurrentMission(p, id) {
     const btaReadLocale = `        let locale = "";
         try { locale = String(p.clientSystemInfo?.locale || "").toLowerCase().replace(/-/g, "_"); } catch { }`;
 
+    function btaBetImport(ast, name, path) {
+        return ast.body.some(n => n.type === 'ImportDeclaration' && n.source.value === path &&
+            n.specifiers.some(s => s.imported?.name === name && s.local.name === name));
+    }
+
+    // #469. A pre-translated dictionary is not a source of author labels.
+    NS.btaNoBetSources = (dict, ui) => {
+        const keys = [['en',null,'-- no bet --'], ['es',null,'-- sin apuesta --']];
+        const field = {dictionary:'lang.js',field:'none',keys};
+        if (!dict || !ui || !btaBetImport(ui, 't', './core.js') || btaSingleSlotNodes(dict,field).length !== 2) return [];
+        const items = ui.body.filter(n => n.type === 'ExportNamedDeclaration').map(n => n.declaration);
+        const zero = items.some(n => n?.kind === 'const' && n.declarations.some(d =>
+            d.id.name === 'AMOUNTS' && d.init?.elements?.[0]?.value === 0));
+        const fn = items.find(n => n?.type === 'FunctionDeclaration' && n.id.name === 'amountLabels');
+        const expr = fn?.body.body.length === 1 && fn.body.body[0].argument;
+        const map = expr?.callee, cb = expr?.arguments?.[0], choose = cb?.body, call = choose?.alternate;
+        if (!zero || fn?.params[0]?.name !== 'p' || fn.params.length !== 1 || propName(map) !== 'map' || map.object.name !== 'AMOUNTS' ||
+            cb?.type !== 'ArrowFunctionExpression' || !cb.params[0]?.name || choose?.test?.name !== cb.params[0].name ||
+            choose.consequent?.callee?.name !== 'fmt' || choose.consequent.arguments?.[0]?.name !== cb.params[0].name ||
+            call?.type !== 'CallExpression' || call.callee.name !== 't' || call.arguments[0]?.name !== 'p' ||
+            call.arguments.length !== 2 || call.arguments[1].value !== 'none') return [];
+        return keys.map(row => row[2]);
+    };
+
+    NS.patchBtaBetOptions = (script, game, blocked) => {
+        const rt = /^\/\/ ---- i18n runtime \(auto-generated\) ----\r?\nconst (\w+) = /m.exec(script)?.[1];
+        if (!rt || script.includes('__lfmcBetOptions')) return script;
+        let ast;
+        try { ast = parse(script); } catch { return script; }
+        if (!btaBetImport(ast, 'ModalFormData', '@minecraft/server-ui') || !btaBetImport(ast, 'amountLabels', '../ui.js') ||
+            !btaBetImport(ast, 't', '../core.js')) return script;
+        const names = {shared:['playRoulette','playFortune','playHorses'],dice:['amountsForm'],cards:['playBaccarat']};
+        const edits = [], player = game === 'shared' ? 'pp' : 'p';
+        const isForm = n => {
+            while (n?.type === 'CallExpression' && ['title','dropdown'].includes(propName(n.callee))) n = n.callee.object;
+            return n?.type === 'NewExpression' && n.callee.name === 'ModalFormData';
+        };
+        const onForm = n => {
+            const obj = n.callee.object;
+            if (isForm(obj)) return true;
+            if (obj?.name !== 'f') return false;
+            for (let scope = n.parent; scope; scope = scope.parent) {
+                if (scope.params?.some(p => p.name === 'f')) return false;
+                if (scope.type !== 'BlockStatement') continue;
+                const local = scope.body.find(s => s.declarations?.some(d => d.id.name === 'f'));
+                if (local) return local.kind === 'const' && local.start < n.start &&
+                    local.declarations.some(d => d.id.name === 'f' && isForm(d.init));
+            }
+            return false;
+        };
+        let safe = true;
+        walk(ast, n => {
+            if (n.type === 'Identifier' && ['amountLabels','ModalFormData'].includes(n.name) &&
+                n.parent.type !== 'ImportSpecifier' && n.parent.callee !== n) safe = false;
+            if (n.type === 'Identifier' && n.name === 't' && n.parent.callee !== n) {
+                for (let parent = n.parent; parent; parent = parent.parent) {
+                    if (parent.type === 'FunctionDeclaration' && names[game]?.includes(parent.id?.name)) safe = false;
+                }
+            }
+            if (n.type !== 'CallExpression' || propName(n.callee) !== 'dropdown') return;
+            const list = n.arguments[1];
+            let fn = n.parent;
+            while (fn && fn.type !== 'FunctionDeclaration') fn = fn.parent;
+            if (!list || !names[game]?.includes(fn?.id?.name) || !onForm(n)) return;
+            const single = list.type === 'ArrayExpression' && fn.id.name === 'playRoulette';
+            const node = single ? list.elements[0] : list;
+            if (node?.type !== 'CallExpression') return;
+            const raw = single ? "t(pp, 'none')" : 'amountLabels('+player+')';
+            const expected = rt+(single ? '.M(' : '.MA(')+raw+')';
+            if (script.slice(node.start,node.end) !== expected) return;
+            const value = single ? '__lfmcBetOptions(pp, ['+raw+'])[0]' :
+                '__lfmcBetOptions('+player+', '+raw+')';
+            edits.push([node.start,node.end,value]);
+        });
+        if (!safe || !edits.length) return script;
+        for (const [start,end,value] of edits.sort((a,b)=>b[0]-a[0])) {
+            script = script.slice(0,start)+value+script.slice(end);
+        }
+        // Let the same mapper handle all amounts and the unaffected languages.
+        return script + `
+function __lfmcBetOptions(p, values) {
+    const mapped = ${rt}.MA(values);
+    const blocked = ${JSON.stringify(blocked)}.find(pair => pair[0] === values[0]);
+    if (!blocked) return mapped;
+${btaReadLocale}
+    if (!locale || blocked[1].includes(locale)) mapped[0] = values[0];
+    return mapped;
+}
+`;
+    };
+
     // Colours can also be item or entity names. Require the actual two
     // dictionary fields. Horse labels come from the game's own list.
     NS.btaRoundLabels = (dict, game) => {
