@@ -1169,6 +1169,7 @@
         const noticeScript = (file, site) => pending.get(file) ?? (site.salaryPaid ? salarySites.get(file)?.code :
             site.cashOverflow ? overflowSites.get(file)?.code : undefined);
         const ballSelections = new Set();
+        const wheelHistory = [];
         const uniqueBallLine = (entry, key) => entry.raw.split('\n').filter(line => {
             const i = line.indexOf('=');
             return i > 0 && line.slice(0, i).trim() === key;
@@ -1398,6 +1399,23 @@
                 if (translated.length && translated.length < fields.length) reserve(bankDictionary, fields);
             }
             const stats = folder + 'casino/stats.js', casinoDictionary = folder + 'casino/lang.js';
+            // #463. In a Chinese-only FULL return the old Spanish colour
+            // ordinals can belong to other descriptions. Require the same
+            // translation in the corresponding English field.
+            const wheel = folder + 'casino/games/shared.js';
+            const colours = opt.splitNewlines || String(opt.scriptLangFields || '').trim() ? [] :
+                NS.btaWheelFields(scriptInfos.get(wheel)?.ast,scriptInfos.get(casinoDictionary)?.ast);
+            if (colours.length) {
+                const id = n => 'script.lang.str_'+n;
+                const local = key => !authorKeys.has(key) && !ctx.referenced.has(key) &&
+                    ![...packLangs.values()].some(tables => [...tables.values()].some(e => e !== zh && e.map.has(key)));
+                const unique = key => historical.has(key) && local(key) && uniqueBallLine(zh,key);
+                for (const {en,es,original,prior,offset,valid} of colours) {
+                    const peer = id(original), old = id(prior), value = historical.get(old);
+                    if (!valid.test(value) || historical.get(peer) !== value || !unique(old) || !unique(peer)) continue;
+                    wheelHistory.push({wheel,casinoDictionary,zh,peer,old,en,es,offset,value,local,unique});
+                }
+            }
             // Only the paired 2.7.0 script dictionaries and the author's own
             // resource names can establish the old menu layout.
             const sandoLang = folder + 'bod/sando/lang.js';
@@ -4219,6 +4237,28 @@
             await NS.fillManifestTexts(fs, pending, pk.root, pk.manifest.header, opt, ctx);
         }
 
+        // #463. Write only an exact fallback in the marked Chinese output.
+        // Check final registrations and owners after script processing.
+        for (const field of wheelHistory) {
+            const {wheel,casinoDictionary,zh,peer,old,en,es,offset,value,local,unique} = field;
+            const script = pending.get(casinoDictionary), shared = pending.get(wheel);
+            const route = name => ctx.dedupe.get('script\u0000'+name);
+            const key = route(es), start = Number(/^script\.lang\.str_(\d+)$/.exec(route('Azul'))?.[1]);
+            const owns = k => local(k) && ctx.keyFiles.get(k)?.size === 1 && ctx.keyFiles.get(k).has(casinoDictionary);
+            if (![en,es,'Azul','Dorado'].every(name => owns(route(name)) &&
+                script?.includes(JSON.stringify([name,route(name)]))) ||
+                !/\b\w+\.T\(t\(pp, 'col\.' \+ W\.colors\[c\]\)\)/.test(shared)) continue;
+            if (opt._alignDry) { field.verified = true; continue; }
+            if (route(en) !== peer || !owns(old) || !(start > 571) || key !== 'script.lang.str_'+(start+offset) ||
+                route('Dorado') !== 'script.lang.str_'+(start+4) ||
+                zh.map.has(key) && (!unique(key) || zh.map.get(key) !== es)) continue;
+            const raw = pending.get(zh.path) ?? zh.raw, marker = raw.indexOf(MARK);
+            if (marker < 0) continue;
+            const out = raw.replace(/^(script\.lang\.str_\d+)=([^\r\n]*)$/gm, (line,k,text,at) =>
+                at > marker && k === key && text === es ? k+'='+value : line);
+            if (out !== raw) pending.set(zh.path,out);
+        }
+
         if (opt.injectRuntime) for (const book of books) {
             const resource = pairOf.get(packOf(book.file)?.root);
             const input = resource && packLangs.get(resource.root);
@@ -4326,8 +4366,32 @@
             minVersion,
             packVersions,
         };
+        const alignPlan = opt._alignDry ? NS.alignSeries(ctx) : undefined;
+        const langSlots = alignPlan?.get('script.lang.str');
+        if (langSlots && wheelHistory.length) {
+            // #463. Translated rows lose their exact source matches. Confirm
+            // their neighbours, then consume the same vacant ordinal as an
+            // unmatched paragraph so subsequent edits keep their numbers.
+            const rows = ctx.seriesLog.get('script.lang.str');
+            for (const {casinoDictionary,zh,peer,en,es,offset,unique,verified} of wheelHistory) {
+                if (!verified) continue;
+                const owner = source => rows.find(r => r.file === casinoDictionary && r.text === source);
+                const english = owner(en), target = owner(es);
+                if (!english || (english.exact || langSlots.get(english.j)) !== peer ||
+                    !target || target.exact || langSlots.has(target.j)) continue;
+                const start = Number(/^script\.lang\.str_(\d+)$/.exec(owner('Azul')?.exact)?.[1]);
+                const id = i => 'script.lang.str_'+(start+i);
+                const anchor = (source,i) => owner(source)?.exact === id(i) && unique(id(i));
+                if (!(start > 571) || !unique(id(0)) || !anchor('Dorado',4) || !(anchor('Naranja',3) ||
+                    anchor('§7Color = premio:',-1) && anchor('Negro',5))) continue;
+                const key = id(offset), edit = zh.map.get(key);
+                if (!unique(key) || !hasCJK(edit) || /[%{}\\\r\n]/.test(edit) || rows.some(r => r.exact === key) ||
+                    [...langSlots.values()].includes(key)) continue;
+                langSlots.set(target.j,{paragraph:key});
+            }
+        }
         return {
-            _alignPlan: opt._alignDry ? NS.alignSeries(ctx) : undefined,
+            _alignPlan: alignPlan,
             ctx, summary, structureSession, manualSession,
             workbook: {
                 'strings.csv': stringsCsv,

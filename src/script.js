@@ -12160,6 +12160,64 @@ ${btaReadLocale}
     const btaPaytableInfo = "  await info(p, t(p, 'paytable'), L.join('\\n'));";
     const btaInfoBody = /(export async function info\(p, titleText, body)\)(\s*\{\s*const f = new ActionFormData\(\)\.title\(\w+\.M\(titleText\)\)\.body\()(\w+\.M\(body\))(?=\)\.button\()/g;
 
+    // #463. Verify the dropdown and its two dictionary entries.
+    // Green is intentionally shared with roulette in both dictionaries.
+    NS.btaWheelFields = (game, dict) => {
+        if (!game || !dict) return [];
+        const imported = (name,path) => game.body.some(n => n.type === 'ImportDeclaration' && n.source.value === path &&
+            n.specifiers.some(s => s.imported?.name === name && s.local.name === name));
+        if (!imported('t','../core.js') || !imported('CFG','../config.js') ||
+            !imported('ModalFormData','@minecraft/server-ui')) return [];
+        const fn = game.body.find(n => n.type === 'ExportNamedDeclaration' &&
+            n.declaration?.id?.name === 'playFortune')?.declaration;
+        const binding = (block,id) => block?.body?.flatMap?.(n => n.kind === 'const' ? n.declarations : [])
+            .find(d => d.id.name === id)?.init;
+        const wheel = binding(fn?.body,'W');
+        if (propName(wheel) !== 'wheel' || wheel.object.name !== 'CFG') return [];
+        let found = 0, shadowed = false;
+        walk(fn,n => {
+            if (n.type === 'Identifier') {
+                const parent = n.parent;
+                if (n.name === 't' && !(parent.type === 'CallExpression' && parent.callee === n) ||
+                    n.name === 'CFG' && parent !== wheel ||
+                    n.name === 'ModalFormData' && !(parent.type === 'NewExpression' && parent.callee === n) ||
+                    n.name === 'W' && parent.object !== n && parent.init !== wheel) shadowed = true;
+            }
+            if (n.type !== 'CallExpression' || propName(n.callee) !== 'dropdown' || n.callee.object.name !== 'f') return;
+            const cb = n.parent, loop = cb.parent, block = loop?.parent?.parent, draw = block?.parent;
+            if (cb.type !== 'ArrowFunctionExpression' || cb.params[0]?.name !== 'c' ||
+                propName(loop?.callee) !== 'forEach' || propName(loop.callee.object) !== 'choices' ||
+                loop.callee.object.object.name !== 'W' || draw?.params?.[0]?.name !== 'pp' ||
+                draw.parent?.callee?.name !== 'sharedLoop' || draw.parent.arguments[2]?.value !== 'fortune_wheel') return;
+            const title = binding(block,'f');
+            if (propName(title?.callee) !== 'title' || title.callee.object.type !== 'NewExpression' ||
+                title.callee.object.callee.name !== 'ModalFormData') return;
+            const label = n.arguments[0]?.expressions?.[1], field = label?.arguments?.[1];
+            if (label?.callee?.name === 't' && label.arguments[0]?.name === 'pp' &&
+                field?.type === 'BinaryExpression' && field.operator === '+' &&
+                field.left.value === 'col.' && field.right.computed && field.right.property?.name === 'c' &&
+                propName(field.right.object) === 'colors' && field.right.object.object.name === 'W') found++;
+        });
+        if (shadowed || found !== 1) return [];
+        const table = dict.body.flatMap(n => n.declaration?.declarations || []).find(d => d.id.name === 'L')?.init;
+        if (table?.properties?.length !== 2 || !['en','es'].every(lang =>
+            table.properties.some(p => propKey(p) === lang && p.value.name === lang) &&
+            binding(dict,lang)?.properties?.every(p => p.type === 'Property' && !p.computed))) return [];
+        if (![['blue','Azul'],['orange','Naranja'],['gold','Dorado']].every(([id,label]) =>
+            btaSingleSlotNodes(dict,{dictionary:'lang.js',field:'col.'+id,keys:[['es',null,label]]}).length === 1)) return [];
+        const counts = new Map();
+        walk(dict,n => { if (isStr(n)) counts.set(n.value,(counts.get(n.value) || 0)+1); });
+        return [
+            { id:'green', en:'Green', es:'Verde', original:104, prior:570, offset:1, valid:/^\p{Script=Han}{0,2}绿(?:色)?$/u },
+            { id:'purple', en:'Purple', es:'Morado', original:105, prior:571, offset:2, valid:/^\p{Script=Han}{0,2}紫(?:色)?$/u }
+        ].filter(({id,en,es}) => {
+            const pairedField = id === 'green' ? 'color.green' : null;
+            const site = { dictionary:'lang.js', field:'col.'+id, pairedField, keys:[['en',null,en],['es',null,es]] };
+            const count = pairedField ? 2 : 1;
+            return counts.get(en) === count && counts.get(es) === count && btaSingleSlotNodes(dict,site).length === 2*count;
+        });
+    };
+
     // #384. The four games share one timer. The casino substitutes an
     // integer before the same line reaches the direct and combined HUD.
     NS.btaRoundFields = (script, ast) => {
