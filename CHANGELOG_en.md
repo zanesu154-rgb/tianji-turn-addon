@@ -4,10 +4,11 @@ Grouped by date; each day shows the last version of that day (the current versio
 
 [简体中文](CHANGELOG.md)
 
-## 2026.12.27-263 (2026-12-27)
+## 2026.12.27-264 (2026-12-27)
 
 ### Fixed
 
+- Keep BTA6 casino controls on their own keys when a Chinese-only history has gaps. Preserve edits. If an older export saved another control’s fallback, show the intended original label for verified rebuild, back and no-bet conflicts (#473).
 - Restore the original BTA6 rebuild action, replacement warning and back labels when older FULL translations display unrelated game instructions. Keep valid edits and confirmation behavior (#471).
 - Keep the original no-bet option when imported BTA6 translations put wheel payout instructions in six games. Preserve editable language files and other options (#469).
 - Prevent BTA6 coin flip losses from appearing as wins after importing older bilingual FULL translations. When a loss uses the bold green win format, show the original loss message with the actual amount. Keep the language files editable (#467).
