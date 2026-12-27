@@ -2940,6 +2940,7 @@
             welcomeByRp.set(resource.root, { file, patched, groups, aliases });
         }
         const singleSlotSitesByRp = new Map(), bankHistoryByRp = new Map(), zoneEntryByRp = new Map();
+        const betMenusByRp = new Map();
         const paytableByRp = new Map();
 
         const ballAlias = (kind, key, language) => `${key}.lfmc_${kind}_${language}`;
@@ -3035,6 +3036,24 @@
             const slots = casino + 'games/slots.js', casinoCore = casino + 'core.js', casinoDict = casino + 'lang.js';
             const slotScript = pending.get(slots), casinoLang = pending.get(casinoDict), casinoAst = scriptInfos.get(casinoDict)?.ast;
             const ownsCasinoKey = ({ key }) => ctx.keyFiles.get(key)?.size === 1 && ctx.keyFiles.get(key).has(casinoDict);
+            if (opt.injectRuntime && casinoLang) {
+                const sources = NS.btaNoBetSources(casinoAst, scriptInfos.get(casino + 'ui.js')?.ast);
+                const fields = [];
+                for (const source of sources) {
+                    const key = ctx.dedupe.get('script\u0000' + source);
+                    const english = input.get('en_US');
+                    if (!/^script\.lang\.str(?:_\d+)?$/.test(key) || authorKeys.has(key) || !ownsCasinoKey({key}) ||
+                        !casinoLang.includes(JSON.stringify([source, key])) || (english?.map.has(key) &&
+                        (!uniqueBallLine(english,key) || english.map.get(key) !== source)) ||
+                        [...packLangs].some(([root, tables]) => root !== resource.root &&
+                            [...tables.values()].some(({map}) => map.has(key)))) continue;
+                    fields.push({source, key});
+                }
+                if (fields.length) {
+                    if (!betMenusByRp.has(resource.root)) betMenusByRp.set(resource.root, []);
+                    betMenusByRp.get(resource.root).push({casino, fields});
+                }
+            }
             const options = rouletteOptions.get(casinoDict), game = casino + 'games/shared.js';
             const shared = pending.get(game);
             const roundFields = NS.btaRoundFields(shared,casinoAst);
@@ -3806,8 +3825,9 @@
                 : NS.patchBtaNarrator(pending.get(file), routes));
         };
         const writeSingleSlotSites = (pk, languages) => {
-            const sites = singleSlotSitesByRp.get(pk.root);
-            if (!sites) return;
+            const sites = singleSlotSitesByRp.get(pk.root) || [];
+            const menus = betMenusByRp.get(pk.root) || [];
+            if (!sites.length && !menus.length) return;
             const input = packLangs.get(pk.root);
             const output = languages.map(locale => {
                 const entry = input.get(locale);
@@ -3923,6 +3943,26 @@
                 }
                 pending.set(file, NS.patchBtaSharedMenu(pending.get(file),sites,labels));
                 pending.set(ui, NS.patchBtaCasinoMenuBody(pending.get(ui)));
+            }
+            // Write last: menuBalance can restore a saved form before patching it.
+            // #469. Imported wheel rules can occupy the zero-bet label. Only
+            // guard a unique, retained translation with both odds and equations.
+            for (const {casino, fields} of menus) {
+                const blocked = [];
+                for (const {source, key} of fields) {
+                    const locales = output.filter(({locale, table}) => {
+                        const entry = input.get(locale), value = entry?.map.get(key);
+                        return value && entry.raw.includes(MARK) && uniqueBallLine(entry,key) &&
+                            table.get(key) === value && !value.startsWith('--') &&
+                            (value.match(/x\d+\b/gi) || []).length >= 2 && value.split('=').length >= 3;
+                    }).map(({locale}) => locale.toLowerCase());
+                    if (locales.length) blocked.push([source, locales]);
+                }
+                if (!blocked.length) continue;
+                for (const game of ['shared','dice','cards']) {
+                    const path = casino+'games/'+game+'.js', code = pending.get(path);
+                    if (code) pending.set(path, NS.patchBtaBetOptions(code, game, blocked));
+                }
             }
             for (const [file, fields] of statsForms) pending.set(file, NS.patchBtaCasinoStats(pending.get(file), fields));
             for (const [file, { hud, sites }] of countdowns) {
