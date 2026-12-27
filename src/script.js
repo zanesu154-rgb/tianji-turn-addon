@@ -11572,6 +11572,101 @@ ${btaReadLocale}
 `;
     };
 
+    // #471. A guide label can be a literal from an already translated
+    // dictionary. Require its field and the original runtime registration.
+    NS.btaGuideActions = (dict, script) => {
+        if (!script) return [];
+        const rt = /^\/\/ ---- i18n runtime \(auto-generated\) ----\r?\nconst (\w+) = /m.exec(script)?.[1];
+        if (!rt) return [];
+        let ast;
+        try { ast = parse(script); } catch { return []; }
+        const bindings = (dict || ast).body.flatMap(n => n.declaration?.declarations || []);
+        const languages = bindings.find(d => d.id.name === 'L')?.init?.properties;
+        if (languages?.length !== 2 || !['en','es'].every(lang => languages.some(p =>
+            !p.computed && propKey(p) === lang && p.value?.name === lang))) return [];
+        const calls = ast.body.map(n => n.expression).filter(n =>
+            n?.type === 'CallExpression' && propName(n.callee) === 'reg' && n.callee.object.name === rt);
+        if (calls.length !== 1) return [];
+        const pairs = calls[0].arguments[0]?.elements?.filter(pair =>
+            pair?.elements?.length === 2 && pair.elements.every(isStr)).map(pair => pair.elements.map(n => n.value));
+        if (!pairs) return [];
+        const tables = (dict || ast).body.flatMap(n => n.type === 'VariableDeclaration' ? n.declarations : []);
+        const result = [];
+        for (const [field,en,es] of [
+            ['back',/^Back$/,/^Volver$/],
+            ['casino.rebuild',/^REBUILD \/ UPDATE CASINO$/,/^RECONSTRUIR \/ ACTUALIZAR CASINO$/],
+            ['casino.rebuild_warn',/^Rebuilds the casino in the same place.* Everything inside is replaced\.$/,
+                /^Reconstruye el casino en el mismo lugar.* Todo lo de adentro se reemplaza\.$/]
+        ]) {
+            for (const [lang, pattern] of [['en',en],['es',es]]) {
+                const table = tables.find(d => d.id.name === lang)?.init;
+                const fields = table?.properties?.filter(p => !p.computed && propKey(p) === field);
+                const rows = pairs.filter(([source]) => pattern.test(source));
+                if (fields?.length !== 1 || !isStr(fields[0].value)) return [];
+                if (rows.length !== 1) continue;
+                const [source,key] = rows[0];
+                if (/^script\.(?:i18n|lang)\.str(?:_\d+)?$/.test(key)) {
+                    result.push({field, key, source, literal:fields[0].value.value});
+                }
+            }
+        }
+        return result;
+    };
+
+    // Recognize the conflicting rules by their complete lines, not by
+    // translated words, the length of a label, or a nearby key number.
+    NS.btaGuideConflicts = table => {
+        const values = new Set([...table].filter(([k]) => /^script\.lang\.str(?:_\d+)?$/.test(k)).map(([,v]) => v));
+        const titles = new Set(), warnings = new Set(), rules = [];
+        for (const text of values) {
+            const [first,last,extra] = text.split('\\n');
+            if (!last || extra != null) continue;
+            const odds = (first.match(/x\d+/gi) || []).length;
+            if (odds >= 2 && first.split('=').length >= 3) titles.add(last);
+            if (/x\d+\s*=\s*\d/i.test(first) && values.has(first) && values.has(last)) warnings.add(text);
+            if (odds >= 3 && last.includes('=') && values.has(last)) rules.push(last);
+        }
+        return (field, value) => field === 'casino.rebuild' ? titles.has(value) :
+            field === 'casino.rebuild_warn' ? warnings.has(value) :
+            rules.some(line => line.endsWith(value) && /[.。!?！？]\s*$/.test(line.slice(0,-value.length)));
+    };
+
+    NS.patchBtaGuideActions = (script, fields, routes) => {
+        if (!script || !routes.length || script.includes('__lfmcCasinoAction')) return script;
+        let ast;
+        try { ast = parse(script); } catch { return script; }
+        if (!btaBetImport(ast,'t','./core.js') || !btaBetImport(ast,'menu','./ui.js') ||
+            !btaBetImport(ast,'rebuildCasino','./builder.js')) return script;
+        const fn = ast.body.map(n => n.declaration || n).find(n =>
+            n.type === 'FunctionDeclaration' && n.id?.name === 'casinoMenu');
+        if (!fn || fn.params[0]?.name !== 'p') return script;
+        const code = script.slice(fn.start,fn.end);
+        if (!code.includes('else if (c === 3 && canBuild)') || !code.includes('if (ok === 0) rebuildCasino(p);') ||
+            !code.includes("if (canBuild) btn.push([t(p, 'casino.rebuild'), ICON.vault]);")) return script;
+        const edits = [], counts = {back:0, 'casino.rebuild':0, 'casino.rebuild_warn':0};
+        let safe = true;
+        walk(fn,n => {
+            if (n.type === 'Identifier' && ['t','menu','rebuildCasino'].includes(n.name) && n.parent.callee !== n) safe = false;
+            if (n.type !== 'CallExpression' || n.callee.name !== 't' || n.arguments[0]?.name !== 'p' ||
+                n.arguments.length !== 2 || !isStr(n.arguments[1])) return;
+            const field = n.arguments[1].value;
+            if (Object.prototype.hasOwnProperty.call(counts,field)) counts[field]++;
+            if (fields.has(field)) edits.push(n.start);
+        });
+        if (!safe || !edits.length || counts.back !== 3 || counts['casino.rebuild'] !== 3 ||
+            counts['casino.rebuild_warn'] !== 1) return script;
+        for (const start of edits.reverse()) script = script.slice(0,start)+'__lfmcCasinoAction'+script.slice(start+1);
+        return script + `
+function __lfmcCasinoAction(p, key) {
+    const value = t(p, key);
+    const row = ${JSON.stringify(routes)}.find(x => x[0] === key && x[1] === value);
+    if (!row) return value;
+${btaReadLocale}
+    return !locale || !row[3] || row[3].includes(locale) ? { text: row[2] } : value;
+}
+`;
+    };
+
     // Colours can also be item or entity names. Require the actual two
     // dictionary fields. Horse labels come from the game's own list.
     NS.btaRoundLabels = (dict, game) => {

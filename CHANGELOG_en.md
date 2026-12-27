@@ -4,10 +4,11 @@ Grouped by date; each day shows the last version of that day (the current versio
 
 [简体中文](CHANGELOG.md)
 
-## 2026.12.27-262 (2026-12-27)
+## 2026.12.27-263 (2026-12-27)
 
 ### Fixed
 
+- Restore the original BTA6 rebuild action, replacement warning and back labels when older FULL translations display unrelated game instructions. Keep valid edits and confirmation behavior (#471).
 - Keep the original no-bet option when imported BTA6 translations put wheel payout instructions in six games. Preserve editable language files and other options (#469).
 - Prevent BTA6 coin flip losses from appearing as wins after importing older bilingual FULL translations. When a loss uses the bold green win format, show the original loss message with the actual amount. Keep the language files editable (#467).
 - Use existing translations for recent rounds, results and card numbers in the shared BTA6 wheel, roulette, horse racing and bingo menu. Preserve the original line breaks, numbers and player names. Keep the affected line in its original language when a translation is missing or win and loss formatting conflicts (#465).

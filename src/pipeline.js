@@ -3036,8 +3036,8 @@
             const slots = casino + 'games/slots.js', casinoCore = casino + 'core.js', casinoDict = casino + 'lang.js';
             const slotScript = pending.get(slots), casinoLang = pending.get(casinoDict), casinoAst = scriptInfos.get(casinoDict)?.ast;
             const ownsCasinoKey = ({ key }) => ctx.keyFiles.get(key)?.size === 1 && ctx.keyFiles.get(key).has(casinoDict);
-            if (opt.injectRuntime && casinoLang) {
-                const sources = NS.btaNoBetSources(casinoAst, scriptInfos.get(casino + 'ui.js')?.ast);
+            if (opt.injectRuntime && (casinoLang || convertedScripts.has(casinoDict))) {
+                const sources = casinoLang ? NS.btaNoBetSources(casinoAst, scriptInfos.get(casino + 'ui.js')?.ast) : [];
                 const fields = [];
                 for (const source of sources) {
                     const key = ctx.dedupe.get('script\u0000' + source);
@@ -3049,9 +3049,20 @@
                             [...tables.values()].some(({map}) => map.has(key)))) continue;
                     fields.push({source, key});
                 }
-                if (fields.length) {
+                const npc = casino+'npcs.js';
+                // Read existing registrations too, without extracting a translated dictionary again.
+                const gameScript = convertedScripts.has(npc) ? pending.get(npc) || await fs.readText(npc) : null;
+                const history = casinoLang || (convertedScripts.has(casinoDict) && await fs.readText(casinoDict));
+                const guide = scriptInfos.has(npc) || gameScript ? NS.btaGuideActions(casinoAst,history).filter(({key, source}) => {
+                    const english = input.get('en_US');
+                    return !authorKeys.has(key) && (!english?.map.has(key) ||
+                        uniqueBallLine(english,key) && english.map.get(key) === source) &&
+                        ![...packLangs].some(([root, tables]) => root !== resource.root &&
+                            [...tables.values()].some(({map}) => map.has(key)));
+                }) : [];
+                if (fields.length || guide.length) {
                     if (!betMenusByRp.has(resource.root)) betMenusByRp.set(resource.root, []);
-                    betMenusByRp.get(resource.root).push({casino, fields});
+                    betMenusByRp.get(resource.root).push({casino, fields, guide, npc, gameScript});
                 }
             }
             const options = rouletteOptions.get(casinoDict), game = casino + 'games/shared.js';
@@ -3943,6 +3954,29 @@
                 }
                 pending.set(file, NS.patchBtaSharedMenu(pending.get(file),sites,labels));
                 pending.set(ui, NS.patchBtaCasinoMenuBody(pending.get(ui)));
+            }
+            // #471. Do not let a wheel promotion or betting rules conceal
+            // the rebuild action, replacement warning or cancel button.
+            for (const {guide, npc, gameScript} of menus) {
+                if (!guide.length) continue;
+                const checks = output.map(({locale,table}) => {
+                    const entry = input.get(locale);
+                    if (!entry?.raw.includes(MARK)) return null;
+                    return {locale,table,entry,conflict:NS.btaGuideConflicts(entry.map)};
+                }).filter(Boolean);
+                const routes = [];
+                for (const {field,source,literal,key} of guide) {
+                    const baked = literal !== source;
+                    const locales = checks.filter(({table,entry,conflict}) => {
+                        const value = entry.map.get(key);
+                        return value && uniqueBallLine(entry,key) && table.get(key) === value &&
+                            (!baked || NS.toLangValue(literal) === value) && conflict(field,value);
+                    }).map(({locale}) => locale.toLowerCase());
+                    if (locales.length) routes.push([field,literal,source,baked ? null : locales]);
+                }
+                const code = pending.get(npc) || gameScript;
+                const names = new Set(routes.map(row => row[0]));
+                if (code && routes.length) pending.set(npc, NS.patchBtaGuideActions(code,names,routes));
             }
             // Write last: menuBalance can restore a saved form before patching it.
             // #469. Imported wheel rules can occupy the zero-bet label. Only
