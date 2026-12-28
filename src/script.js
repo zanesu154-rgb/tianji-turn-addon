@@ -11684,6 +11684,19 @@ ${btaReadLocale}
                 es && literal('back') !== 'Volver') return;
             const rows = cells.slice(2).concat(warn).map((value,i) => [id(start+2+i),value]);
             if (es) rows.unshift([id(559),'Volver']);
+            // A missing English member can swap the two translations.
+            // In the Spanish pair only protect the surviving first entry:
+            // a missing second slot can already be in use elsewhere.
+            const pair = (a,b,f,g,left,right) => {
+                if (literal('quick.'+f) !== left || literal('quick.'+g) !== right) return;
+                const one = get(a)?.trim(), two = get(b)?.trim();
+                if (es) {
+                    if (one && !two) groups.push([id(a),left]);
+                } else if (!!one !== !!two) groups.push([id(a),left],[id(b),right]);
+            };
+            if (!es) pair(114,115,'spin','race','SPIN!','START RACE!');
+            if (es) pair(580,581,'in_progress','watching','§eHay una ronda en curso...','§e¡Suerte! Mira el juego...');
+            else pair(117,118,'in_progress','watching','§eA round is running...','§eGood luck! Watch the game...');
             // A previous export can leave a fallback under a different
             // action. Keep the file contents, but protect the active labels.
             for (const [key,source] of rows) {
@@ -11694,6 +11707,12 @@ ${btaReadLocale}
             if (rows.some(([key]) => !history.has(key) || displaced.has(key)))
                 groups.push(...rows);
         }
+        // In the older layout the Spanish key can still have a
+        // player's own yellow message while its neighbour is a rule.
+        if (older && /^§e/.test(get(581)) && !/^§e/.test(get(580)) &&
+            btaSingleSlotNodes(dict,{dictionary:'lang.js',field:'quick.watching',
+                keys:[['es',581,'§e¡Suerte! Mira el juego...']]}).length === 1)
+            groups.push([id(581),'§e¡Suerte! Mira el juego...']);
         if (groups.length) return {
             fields:groups, displaced,
             evidence:anchors.concat(current ? anchors.map(n=>n+466) : [562,563,564]).map(id)
@@ -11855,6 +11874,319 @@ ${btaReadLocale}
     return !locale || !row[3] || row[3].includes(locale) ? { text: row[2] } : value;
 }
 `;
+    };
+
+    // A prior layout can register quick actions against bingo rules.
+    // Check the generated registration, the original field and the saved
+    // line. Never change a shared registration or guess by its number.
+    NS.btaQuickPrompts = (dictionary, saved, owns, history = () => {}, canMap) => {
+        const {ast,pairs} = btaActionRegistrations(dictionary) || {};
+        if (!ast) return;
+        const tables = ast.body.flatMap(n => (n.declaration || n).declarations || []);
+        const langs = tables.find(d => d.id.name === 'L')?.init?.properties;
+        if (langs?.length !== 2 || !['en','es'].every(lang =>
+            langs.some(p => propKey(p) === lang && p.value?.name === lang))) return;
+        const field = (lang,name) => {
+            const table = tables.find(d => d.id.name === lang)?.init;
+            const props = table?.properties?.filter(p => !p.computed && propKey(p) === name);
+            if (props?.length === 1 && isStr(props[0].value)) return props[0].value.value;
+        };
+        const registered = source => {
+            const list = pairs.filter(([s]) => s === source);
+            const key = list.length === 1 && list[0][1];
+            if (!/^script\.lang\.str_\d+$/.test(key) || !owns({key,source}) ||
+                pairs.some(([s,k]) => s !== source && k === key)) return;
+            const value = saved(key);
+            if (value) return {source,key,value};
+        };
+        const en = 'Buy up to 3 cards ({0} each). Balls are drawn automatically.';
+        const rule = pairs.find(([s]) => s.startsWith(en+'\nFirst line (row, column or diagonal) wins.'));
+        const rules = rule && registered(rule[0])?.value.split('\n');
+        const older = history(562) && history(563)?.split('=').length >= 3 &&
+            history(562) === history(563)+'\n'+history(564);
+        const offer = 'Compra hasta 3 cartones ({0} cada uno). Las bolas salen solas.';
+        const cards = pairs.find(([s]) => s.startsWith(offer+'\nLa primera línea (fila, columna o diagonal) gana.'));
+        const savedRules = cards && registered(cards[0])?.value.split('\n');
+        const first = registered(offer)?.value;
+        const knownOffer = savedRules?.length === 3 && savedRules[0] === first &&
+            first?.includes('{0}') && savedRules[2].includes('{1}');
+        // An old export can lose the combined English rule. Verify the
+        // Spanish rule, the separate offer and both pieces of the win line.
+        const part = n => saved('script.lang.str_'+n);
+        const head = savedRules?.[1]?.split(/[(（]/)[0];
+        const line = part(573), tail = part(574), win = part(578);
+        const knownWin = knownOffer && head?.length >= 4 && line?.startsWith(head) &&
+            /[.。]$/.test(line) && tail?.length >= 5 &&
+            [',','，'].some(c => win === line.slice(0,-1)+c+tail);
+        const short = registered('Compra cartones, las bolas salen solas, la primera línea gana.')?.value;
+        const bonus = registered('Fewer balls = bigger prize.')?.value;
+        const hint = registered('Choose all your bets on one screen and play.');
+        const actions = {};
+        for (const [name,source] of [
+            ['repeat','REPETIR APUESTAS ({0})'],['race','¡INICIAR CARRERA!'],
+            ['hint','Elige todas tus apuestas en una sola pantalla y juega.'],
+            ['in_progress','§eHay una ronda en curso...'],['watching','§e¡Suerte! Mira el juego...']
+        ]) {
+            const row = registered(source), literal = field('es','quick.'+name);
+            if (!row || !literal || literal !== source && literal !== row.value) continue;
+            const v = row.value;
+            let conflict = false;
+            if (name === 'repeat' || name === 'race') {
+                conflict = rules?.length === 3 && v === rules[name === 'repeat' ? 0 : 1] &&
+                    rules[0].includes('{0}') && rules[2].includes('{1}');
+                // Both captions were absent. A re-import can put the
+                // generated loss fallback on the repeat button.
+                if (name === 'repeat' && older && v === '§cYou lost {0}.' &&
+                    v === field('en','you_lose') && row.key === 'script.lang.str_577' &&
+                    history(112) === 'REPEAT BETS ({0})' && field('en','quick.repeat') === history(112))
+                    conflict = true;
+                if (knownOffer && name === 'repeat' && v === first ||
+                    knownWin && name === 'race' && v === win) conflict = true;
+                if ((older || knownOffer) && name === 'race' && v === part(579) &&
+                    (v === history(116) || v === hint?.value) &&
+                    row.key === 'script.lang.str_579' && field('en','quick.hint') ===
+                    'Choose all your bets on one screen and play.') conflict = true;
+            } else if (short?.length >= 16 && !/[§%\n{}]/.test(v)) {
+                // Both the short and long rule start with the same two
+                // clauses. The longer one ends with the ball-count bonus.
+                const clauses = short.split(/[,，]/);
+                const prefix = clauses.length >= 3 && short.slice(0,short.lastIndexOf(clauses[2]));
+                const first = v.split(/[,，]/);
+                if (prefix && v.startsWith(prefix) && v.slice(prefix.length).startsWith(clauses[2].slice(0,4)))
+                    conflict = first.length === 3 && v.endsWith(short.slice(-3)) ||
+                        first.length === 4 && bonus?.length >= 5 && v.endsWith(bonus);
+            }
+            if (conflict) {
+                const action = [literal,source,row.key];
+                // The hint can still exist in the saved table even if
+                // the generated hint uses the short bingo rule instead.
+                if (name === 'hint' && row.key === 'script.lang.str_581') {
+                    const id = 'script.lang.str_579', prior = history(579);
+                    if (older && prior?.trim() && prior === saved(id) && !/[{}%\n]/.test(prior) &&
+                        (prior === history(116) || knownWin && first === history(577) && prior !== v))
+                        action.push(id);
+                    else if (knownOffer && hint?.value && hint.value === part(579))
+                        action.push(hint.key);
+                }
+                actions[name] = action;
+            }
+        }
+        // Extracted worlds may still use the plain amount expression
+        // although both repeat captions are already translated.
+        if (canMap && !actions.repeat) {
+            const routes = {};
+            for (const [lang,k,source] of btaMenuAmounts.find(s => s.field === 'quick.repeat').keys) {
+                const row = registered(source);
+                if (!row || row.key !== k || !canMap(k) || field(lang,'quick.repeat') !== source || row.value === source ||
+                    row.value.split('{0}').length !== 2 || /[{}%\r\n]/.test(row.value.replace('{0}',''))) continue;
+                routes[lang] = {key:k,locales:['zh_cn'],legacy:true};
+            }
+            if (Object.keys(routes).length) actions.amount = routes;
+        }
+        if (Object.keys(actions).length) return actions;
+    };
+
+    // Older exported worlds have the original string queue and no
+    // capture path. Carry the final line separately for the draw only.
+    NS.patchBtaQuickHud = hud => {
+        if (!hud || hud.includes('__lfmcQuick') || hud.includes('_barCapture')) return hud;
+        const store = ballExternal, line = ballLine + ' lines.push(ex.text);';
+        const first = 'function barText(p) {';
+        const join = 'return lines.join("\\n");';
+        const direct = 'p.onScreenDisplay.setActionBar(__i18n.M(text));';
+        const emit = 'p.onScreenDisplay.setActionBar(__i18n.M(barText(p)));';
+        const points = [store,line,first,direct,emit,ballStore];
+        if (points.some(s => hud.split(s).length !== 2)) return hud;
+        let ast;
+        try { ast = parse(hud); } catch { return hud; }
+        const fn = name => ast.body.find(n => n.type === 'FunctionDeclaration' && n.id.name === name);
+        const owns = (node,s) => node && hud.slice(node.start,node.end).includes(s);
+        const bar = ast.body.find(n => n.type === 'ExpressionStatement' && hud.startsWith(store,n.start));
+        const body = fn('barText');
+        if (!owns(bar,ballStore) || !owns(bar,direct) || !owns(bar,'renderBar(p);') ||
+            !owns(fn('renderBar'),emit) || !owns(body,first) || !owns(body,line) ||
+            !owns(body,'const ex = external.get(p.id);') || !owns(body,'const lines = [];') ||
+            !owns(body.body.body[body.body.body.length-1],join)) return hud;
+        const start = `globalThis.__btaBar = (p, text) => __lfmcQuickBar(p, text);
+globalThis.__btaBar[Symbol.for("lfmc.bta.quick.watching")] = __lfmcQuickBar;
+function __lfmcQuickBar(p, text, __lfmcQuickMessage) {`;
+        const append = `${ballLine} {
+    if (__lfmcQuickDraw && ex.watch) {
+      if (!lines.length) return ex.watch;
+      const head = __i18n.M(lines.join("\\n"));
+      const parts = typeof head === 'string' ? [{text:head}] : head.rawtext || [head];
+      return {rawtext:[...parts,{text:"\\n"},...ex.watch.rawtext]};
+    }
+    lines.push(ex.text);
+  }`;
+        const updated = hud.slice(body.start,body.end)
+            .replace(first,'function barText(p, __lfmcQuickDraw) {').replace(line,() => append)
+            .replace(join,'return __lfmcQuickDraw ? __i18n.M(lines.join("\\n")) : lines.join("\\n");');
+        return (hud.slice(0,body.start) + updated + hud.slice(body.end))
+            .replace(store,() => start).replace(direct,'p.onScreenDisplay.setActionBar(__lfmcQuickMessage ?? __i18n.M(text));')
+            .replace(ballStore,'external.set(p.id, { text, until: now() + 40, ...(__lfmcQuickMessage && {watch:__lfmcQuickMessage}) });')
+            .replace(emit,'p.onScreenDisplay.setActionBar(barText(p,true));');
+    };
+
+    NS.patchBtaQuickPrompts = (script, file, actions) => {
+        if (!script || !actions || script.includes('__lfmcQuick')) return script;
+        const site = btaMenuAmounts.find(r => r.file === file && r.field === 'quick.repeat');
+        if (!site) return script;
+        let ast;
+        try { ast = parse(script); } catch { return script; }
+        if (!btaBetImport(ast,'t','../core.js') || !btaBetImport(ast,'menu','../ui.js') ||
+            !btaBetImport(ast,'fmt','../core.js')) return script;
+        const find = name => ast.body.map(n => n.declaration || n).find(n =>
+            n.type === 'FunctionDeclaration' && n.id?.name === name);
+        const loop = find(site.fn);
+        const shadowed = fn => {
+            let bad = false;
+            const local = v => ['t','fmt','bar','waitText','menu','ICON','valid','ModalFormData','__lfmcMenuAmount'].includes(v?.name);
+            walk(fn,n => {
+                if (n.params?.some(local) || local(n.id)) bad = true;
+            });
+            return bad;
+        };
+        if (loop?.params[0]?.name !== 'p' || shadowed(loop) ||
+            !btaBetImport(ast,'ICON','../core.js')) return script;
+        const read = n => script.slice(n.start,n.end);
+        const unique = (n,word) => read(n).includes(word) && script.split(word).length === 2;
+        const edits = [], active = {};
+        let helpers = '';
+        if (actions.amount && !script.includes('__lfmcMenuAmount') && unique(loop,site.menuAmount)) {
+            let matched = false;
+            walk(loop,n => {
+                if (n.type === 'ArrayExpression' && read(n) === site.menuAmount) matched = true;
+            });
+            if (matched) {
+                const mapped = NS.patchBtaMenuAmounts(script,[[site,actions.amount]]);
+                return NS.patchBtaQuickPrompts(mapped,file,{...actions,amount:null});
+            }
+        }
+        if (actions.repeat) {
+            const plain = site.menuAmount, mapped = plain.replace('[t(', '[__lfmcMenuAmount(');
+            const target = [plain,mapped].find(s => unique(loop,s));
+            let count = 0;
+            walk(loop,n => {
+                if (n.type === 'ArrayExpression' && read(n) === target) count++;
+            });
+            if (count === 1 && (target === plain || script.includes('function __lfmcMenuAmount(p, field, ...args)'))) {
+                const prior = target === plain ? 't' : '__lfmcMenuAmount';
+                const start = script.indexOf(target)+1;
+                edits.push([start,start+prior.length,'__lfmcQuickRepeat']);
+                active.repeat = actions.repeat;
+                helpers += `
+function __lfmcQuickRepeat(p, field, amount) {
+    const value = ${prior}(p,field,amount);
+    const row = __lfmcQuick(p,'repeat');
+    return row ? {text:row[1].replace('{0}',() => amount)} : value;
+}`;
+            }
+        }
+        if (file === 'games/shared.js') {
+            const race = find('playHorses');
+            if (actions.race && race?.params[0]?.name === 'p' && !shadowed(race) &&
+                read(race).includes("const f = new ModalFormData().title(") && btaBetImport(ast,'ModalFormData','@minecraft/server-ui')) {
+                walk(race,n => {
+                    if (n.type !== 'CallExpression' || propName(n.callee) !== 'submitButton' ||
+                        n.callee.object.name !== 'f' || n.arguments.length !== 1) return;
+                    const arg = n.arguments[0], src = read(arg);
+                    if (!/^\w+\.M\(t\(pp, 'quick\.race'\)\)$/.test(src) || !unique(race,src)) return;
+                    edits.push([arg.start,arg.end,'__lfmcQuickRace(pp,'+src+')']);
+                    active.race = actions.race;
+                    helpers += `
+function __lfmcQuickRace(p, value) {
+    const row = __lfmcQuick(p,'race');
+    return row ? {text:row[1]} : value;
+}`;
+                });
+            }
+            const watch = 'bar(p, waitText(p))';
+            let sender;
+            if (actions.watching && unique(loop,watch) && btaBetImport(ast,'bar','../core.js') &&
+                btaBetImport(ast,'valid','../core.js') && ast.body.some(n => n.type === 'VariableDeclaration' &&
+                    read(n) === "const waitText = (p) => t(p, 'quick.watching');"))
+                walk(loop,n => {
+                    if (n.type === 'CallExpression' && read(n) === watch) sender = n;
+                });
+            if (sender) {
+                const start = sender.start;
+                edits.push([start,start+3,'__lfmcQuickWatch']);
+                active.watching = actions.watching;
+                helpers += `
+function __lfmcQuickWatch(p, value) {
+    const row = __lfmcQuick(p,'watching');
+    if (!row || value !== row[0]) return bar(p,value);
+    // The author's HUD queues strings. Use its existing selection path
+    // to carry that same text through the final translation step.
+    try {
+        const hud = globalThis.__btaBar;
+        const send = hud?.[Symbol.for("lfmc.bta.quick.watching")] ?? hud?.[Symbol.for("lfmc.bta.f_ball_sel")];
+        if (typeof send === 'function') {
+            if (valid(p)) send(p,row[1],{rawtext:[{text:row[1]}]});
+        } else bar(p,hud == null ? {text:row[1]} : row[1]);
+    } catch { }
+}`;
+            }
+            if ((actions.hint || actions.in_progress) && unique(loop,btaSharedCall) &&
+                read(loop).includes("let last = t(p, 'quick.hint');") &&
+                read(loop).includes("s.phase !== 'open' ? t(p, 'quick.in_progress') : '', historyText(p, s), '', last].join('\\n')")) {
+                walk(loop,n => {
+                    if (n.type !== 'CallExpression' || n.callee.name !== 'menu' || !read(n).startsWith(btaSharedCall)) return;
+                    const arg = n.arguments[4];
+                    if (n.arguments.length !== 5 || arg.type !== 'ArrowFunctionExpression' ||
+                        arg.params.length !== 1 || arg.params[0].name !== 'value' || arg.body.type !== 'CallExpression' ||
+                        !/^__(?:lfmcMapBalance|lfmcRouletteLines|lfmcRoundBody)\(/.test(read(arg.body))) return;
+                    edits.push([arg.body.start,arg.body.end,'__lfmcQuickBody(p,body,last,'+read(arg.body)+')']);
+                    active.hint = actions.hint;
+                    active.in_progress = actions.in_progress;
+                    helpers += `
+function __lfmcQuickBody(p, body, last, value) {
+    if (typeof body !== 'string') return value;
+    const lines = body.split('\\n');
+    const hint = __lfmcQuick(p,'hint'), state = __lfmcQuick(p,'in_progress');
+    const edits = new Map();
+    if (hint && hint[0] === last && lines[lines.length-1] === last) edits.set(lines.length-1,hint);
+    if (state && lines[1] === state[0]) edits.set(1,state);
+    if (!edits.size) return value;
+    let i = 0;
+    const correct = text => text.split('\\n').map((s,j) => {
+        if (j) i++;
+        const row = edits.get(i);
+        return row && row[0] === s ? row[1] : s;
+    }).join('\\n');
+    if (typeof value === 'string') return correct(value);
+    if (!Array.isArray(value?.rawtext)) return value;
+    // The history mapper may merge an empty separator into the
+    // previous line. Only the final component can be the opening hint.
+    return {...value,rawtext:value.rawtext.map((v,j,list) => {
+        const row = j === list.length-1 && hint && edits.get(lines.length-1) === hint
+            ? hint : i === 1 ? edits.get(1) : undefined;
+        if (row && v?.translate === row[2] && !v.with) return row[3] ? {translate:row[3]} : {text:row[1]};
+        if (typeof v?.text === 'string') return {...v,text:correct(v.text)};
+        return v;
+    })};
+}`;
+                });
+            }
+        }
+        if (!edits.length) return script;
+        for (const [i,j,str] of edits.sort((a,b) => b[0]-a[0]))
+            script = script.slice(0,i)+str+script.slice(j);
+        return script + `
+import { getLang as __lfmcQuickLang } from "../core.js";
+const __lfmcQuickActions = ${JSON.stringify(active)};
+// Keep each action on its own source when the saved translation is
+// demonstrably a bingo rule. The table also covers pretranslated files.
+function __lfmcQuick(p, field) {
+    const row = __lfmcQuickActions[field];
+    if (!row || __lfmcQuickLang(p) !== 'es') return;
+    if (row[0] === row[1]) {
+    ${btaReadLocale}
+        if (locale && locale !== 'zh_cn') return;
+    }
+    return row;
+}` + helpers;
     };
 
     // The number field follows a poker hand in the same series. On a
