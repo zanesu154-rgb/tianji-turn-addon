@@ -1490,6 +1490,9 @@
                     }
                 } else protect(casinoDictionary,numbers);
                 protect(bankDictionary, NS.btaNavigationHistory(scriptInfos.get(bankDictionary)?.ast, historical));
+                if (opt.injectRuntime && NS.btaCasinoHasLanguage(scriptInfos.get(folder+'casino/core.js')?.ast))
+                    protect(casinoDictionary, NS.btaPickupHistory(scriptInfos.get(casinoDictionary)?.ast,
+                        scriptInfos.get(folder+'casino/ui.js')?.ast, historical));
                 protect(casinoDictionary, NS.btaCasinoControlHistory(scriptInfos.get(casinoDictionary)?.ast,
                     scriptInfos.get(folder+'casino/ui.js')?.ast, historical));
             }
@@ -3283,7 +3286,7 @@
                         }
                         if (!navigationByRp.has(resource.root)) navigationByRp.set(resource.root,[]);
                         navigationByRp.get(resource.root).push({
-                            path, script:code, people,pointFile,aliases
+                            path, script:code, people,pointFile,aliases,casinoCore,core
                         });
                     }
                     const scripts = [];
@@ -4361,7 +4364,7 @@
                 return [locale, parseLang(pending.get(path) ?? entry?.raw ?? '')];
             });
             const output = navigation.length && tables.map(([locale,table]) => ({locale,table}));
-            for (const {path,kind,actions,script,help,people,pointFile,aliases} of navigation) {
+            for (const {path,kind,actions,script,help,people,pointFile,aliases,casinoCore,core} of navigation) {
                 if (people) {
                     const zh = input.get('zh_CN'), en = input.get('en_US');
                     const out = tables.find(([l]) => l === 'zh_CN')?.[1];
@@ -4375,12 +4378,27 @@
                             [...packLangs].some(([root,langs]) => root !== pk.root &&
                                 [...langs.values()].some(t => t.map.has(key)))) return;
                         if (missing && !zh.map.has(key) && en?.map.has(key) && out.get(key) === source) return source;
-                        if (value?.trim() && uniqueBallLine(zh,key) && out.get(key) === value) return value;
+                        if (!value?.trim() || out.get(key) !== value) return;
+                        if (uniqueBallLine(zh,key)) return value;
+                        // A duplicated, byte-identical old label still reverses
+                        // the setting. Never choose among conflicting edits.
+                        if (source === 'Block survival pickup' || source === 'Bloquear recoger en supervivencia') {
+                            const copies = zh.raw.split(/\r?\n/).filter(s => s.includes('=') &&
+                                s.slice(0,s.indexOf('=')).trim() === key);
+                            if (copies.length > 1 && copies.every(s => s === key+'='+value)) return value;
+                        }
                     };
                     const word = (source,keyOnly) => {
                         const hits = [...sources].filter(([k,s]) => /^script\.i18n\.str_\d+$/.test(k) && s === source);
                         if (hits.length === 1) return keyOnly ? hits[0][0] : read(hits[0][0],source);
                     };
+                    const pickup = NS.btaPickupLabels(people,read,word);
+                    const result = pickup && NS.patchBtaPickup(pending.get(path) || script,
+                        pending.get(casinoCore) || core,pickup);
+                    if (result) {
+                        pending.set(path,result.script);
+                        pending.set(casinoCore,result.core);
+                    }
                     const roles = NS.btaCasinoPeople(people,read,word,aliases);
                     if (roles) {
                         pending.set(path,NS.patchBtaCasinoPeople(pending.get(path) || script,roles));

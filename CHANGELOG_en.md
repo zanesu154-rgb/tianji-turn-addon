@@ -4,10 +4,11 @@ Grouped by date; each day shows the last version of that day (the current versio
 
 [简体中文](CHANGELOG.md)
 
-## 2026.12.28-269 (2026-12-28)
+## 2026.12.28-270 (2026-12-28)
 
 ### Fixed
 
+- Correct reversed survival pickup controls, the enable label and the save confirmation in the BTA6 casino admin menu. Distinguish disabled pickup from a busy machine in older pretranslated worlds. Preserve the original setting, permissions and custom translations (#484).
 - Fix mismatched BTA6 casino names in menus and the point editor, along with misplaced dialogue in older pretranslated worlds. Preserve verified name edits and comments without changing other client languages (#481).
 - Fix BTA6 rules, statistics and paytable buttons that showed wheel instructions from older translations. Prevent missing lines and repeated imports from labeling a zero bet as a casino rebuild (#480).
 

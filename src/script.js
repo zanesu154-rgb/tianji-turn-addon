@@ -11679,6 +11679,40 @@ ${btaReadLocale}
 `;
     };
 
+    // #484. In a Chinese-only import, omitting just the block label lets
+    // its opposite claim the empty slot. Verify both languages of the
+    // admin group before reserving the original pair for that language.
+    NS.btaPickupHistory = (dict,ui,history) => {
+        const id = n => 'script.lang.str_'+n, get = n => history.get(id(n));
+        const labels = [
+            ['mgr.admin_body','Casino settings for admins.','Ajustes del casino para admins.'],
+            ['mgr.reset_jp','Reset jackpot to {0}','Reiniciar jackpot a {0}'],
+            ['mgr.pickup_off','Block survival pickup','Bloquear recoger en supervivencia'],
+            ['mgr.pickup_on','Allow survival pickup','Permitir recoger en supervivencia'],
+            ['mgr.done','Saved.','Guardado.']
+        ];
+        // Keep the script as the recorded source on the next import,
+        // even if the missing translation was filled with author text.
+        const enGap = !get(431) || get(431) === labels[2][1];
+        const esGap = !get(873) || get(873) === labels[2][2];
+        const proof = [[429,871],[430,872],[432,874],[433,875],[434,876],[435,877]];
+        if (enGap === esGap || !proof.every(([a,b]) => get(a) && get(a) === get(b)) ||
+            !get(430).includes('{0}') || get(434).split('|').length !== 3 ||
+            get(435).split('|').length !== 3 || get(433).includes('|') ||
+            NS.btaNoBetSources(dict,ui).length !== 2) return;
+        const table = dict.body.flatMap(n => n.declaration?.declarations || []).find(d => d.id.name === 'L')?.init;
+        if (table?.properties?.length !== 2 || !['en','es'].every(l => table.properties.some(p =>
+            !p.computed && propKey(p) === l && p.value?.name === l))) return;
+        if (!labels.every(([field,en,es]) => btaSingleSlotNodes(dict,{
+            dictionary:'lang.js',field,keys:[['en',null,en],['es',null,es]]
+        }).length === 2)) return;
+        const [off,on,lang] = enGap ? [431,432,1] : [873,874,2];
+        const mate = get(enGap ? 873 : 431), permit = get(on);
+        if (!mate.trim() || mate === permit || permit === get(433)) return;
+        return {fields:[[id(off),labels[2][lang]],[id(on),labels[3][lang]]],
+            evidence:[431,873,...proof.flat()].map(id), displaced:new Map()};
+    };
+
     // #473. In a partial Chinese history the normal text alignment can
     // swap a zero option with the action that replaces the casino.
     NS.btaCasinoControlHistory = (dict, ui, history) => {
@@ -11986,9 +12020,7 @@ ${btaReadLocale}
         return result.filter(({source,entity}) => pairs?.some(([s,k]) => s === source && k === entity));
     };
 
-    // Match the role in the casino dictionary to the author's
-    // resource name and spawn egg. Do not move npcpoints or item keys.
-    NS.btaCasinoPeople = (script, read, word, aliases = new Map()) => {
+    function btaCasinoDictionary(script,read) {
         const {ast,pairs} = btaActionRegistrations(script) || {};
         if (!ast) return;
         const property = (o,name) => {
@@ -12012,6 +12044,15 @@ ${btaReadLocale}
             const saved = read(key,source,true);
             if (saved) return {key, text, source, saved, value:text !== source ? text : saved, baked:text !== source};
         };
+        return {pairs,langs,entry,literal};
+    }
+
+    // Match the role in the casino dictionary to the author's
+    // resource name and spawn egg. Do not move npcpoints or item keys.
+    NS.btaCasinoPeople = (script, read, word, aliases = new Map()) => {
+        const table = btaCasinoDictionary(script,read);
+        if (!table) return;
+        const {pairs,langs,entry,literal} = table;
         const npcs = {}, captions = [], dialogue = [], points = [];
         for (const [name,en,es,title] of btaNpcRoles) {
             const key = 'entity.sando:npc_'+name+'.name';
@@ -12122,6 +12163,160 @@ ${btaReadLocale}
             }
         }
         if (captions.length || dialogue.length || points.length) return {captions,dialogue,points};
+    };
+
+    // #484. Follow the two pickup choices and their messages. The
+    // author's setting, English/Spanish fields and the translated text
+    // must agree before borrowing an old label for a different purpose.
+    NS.btaPickupLabels = (script, read, word) => {
+        const table = btaCasinoDictionary(script,read);
+        if (!table) return;
+        const {entry,langs} = table;
+        const pair = (k,en,es) => langs.map((l,i) => entry(i ? es : en,l,k));
+        const block = pair('mgr.pickup_off','Block survival pickup','Bloquear recoger en supervivencia');
+        const allow = pair('mgr.pickup_on','Allow survival pickup','Permitir recoger en supervivencia');
+        const done = pair('mgr.done','Saved.','Guardado.');
+        const locked = pair('pickup_locked','Picking up machines is disabled by the casino admin.',
+            'El admin del casino desactivó recoger máquinas.');
+        const busy = pair('pickup_busy','Someone is using this machine.','Alguien está usando esta máquina.');
+        const amount = pair('custom_amount','Or type an amount','O escribe una cantidad');
+        const seat = pair('seat_taken','This seat is taken.','Este asiento está ocupado.');
+        const bundle = pair('need_50','Hold at least 50 sandollars to make a $50 bundle.',
+            'Sostén al menos 50 sandollars para hacer un fajo de $50.');
+        const same = (a,b) => a && a === b ? a : undefined;
+        const equal = rows => same(rows[0]?.value,rows[1]?.value);
+        const common = (a,b) => {
+            let n = 0;
+            if (a && b) while (n < a.length && a[n] === b[n]) n++;
+            return n >= 2 && n < a.length && n < b.length && a.slice(0,n);
+        };
+        const save = same(word('§aSaved.'),word('§aGuardado.'))?.replace(/^§a/,'');
+        const friendly = read('sando.settings.friendly','Players can hurt their own squad');
+        const auto = same(word('Let LuckyCraft auto-build a casino in new worlds'),
+            word('Permitir que LuckyCraft construya un casino en mundos nuevos'));
+        const prefix = common(friendly,auto);
+        const denied = [...busy,...locked].map(r => r?.value).filter(s => s && !s.includes('|'));
+        const permits = s => prefix && s?.startsWith(prefix) && s.length > prefix.length &&
+            s.length >= 6 && denied.some(d => d.slice(0,-1).endsWith(s.slice(-4)));
+        const consent = block.find(r => permits(r?.value))?.value;
+        const options = [], messages = [];
+        const add = (list,lang,k,row,display) => {
+            if (!row) return;
+            const corrected = row.baked && row.saved !== row.text ? row.saved : display || row.source;
+            if (corrected && !/[{}%\r\n|]|\\n|~LINEBREAK~/.test(corrected) && corrected !== row.value)
+                list.push([lang,k,row.text,corrected,row.baked]);
+        };
+        for (const [i,lang] of langs.entries()) {
+            const off = block[i], on = allow[i], saved = done[i];
+            // With a Chinese-only gap, a previous export may have
+            // registered the pair in reverse. Compare the other author
+            // language and two independent settings before using it.
+            const other = 1-i, permit = allow[other]?.value, forbid = block[other]?.value;
+            const reversed = off && on && !off.baked && !on.baked && save && equal(done) === save &&
+                permit?.length >= 6 && common(auto,permit) && forbid?.endsWith(permit.slice(-4)) &&
+                permit !== forbid && equal(locked)?.includes(forbid.slice(0,2)) &&
+                (off.value === on.source && on.value === permit ||
+                    off.value === permit && on.value === on.source);
+            if (reversed) {
+                add(options,lang,'mgr.pickup_off',off,forbid);
+                add(options,lang,'mgr.pickup_on',on,permit);
+            } else {
+                if (permits(off?.value)) add(options,lang,'mgr.pickup_off',off);
+                if (save && on && (on.value === save || consent && on.value === on.source && saved?.value === save))
+                    add(options,lang,'mgr.pickup_on',on,consent);
+            }
+            const lines = saved?.value.split('|');
+            if (save && lines?.length === 3 && lines.every(s => s.trim()) &&
+                (saved.value === equal(done) || on?.value === save))
+                add(messages,lang,'mgr.done',saved,save);
+        }
+        // The older pretranslated script displays a seat message when
+        // pickup is disabled, and the disabled message when in use.
+        if (locked.every(r => r?.baked) && busy.every(r => r?.baked) &&
+            common(equal(seat),equal(locked)) && equal(busy) && equal(amount) &&
+            /^\D+150$/.test(equal(bundle)) && equal(amount).slice(-3) === equal(busy).slice(-3)) {
+            for (const [i,lang] of langs.entries()) {
+                add(messages,lang,'pickup_locked',locked[i],busy[i].text);
+                add(messages,lang,'pickup_busy',busy[i],amount[i].text);
+            }
+        }
+        if (options.length || messages.length) return {options,messages};
+    };
+
+    // Only wrap the setting button and zero-argument status messages.
+    // The reads, writes and permission checks stay in the author's code.
+    NS.patchBtaPickup = (script,core,labels) => {
+        if (!script || !core || !labels || script.includes('__lfmcPickup') || core.includes('__lfmcPickup')) return;
+        let ast, util;
+        try { ast = parse(script); util = parse(core); } catch { return; }
+        const named = (tree,id) => tree.body.map(n => n.declaration || n)
+            .find(n => n.type === 'FunctionDeclaration' && n.id?.name === id);
+        const admin = named(ast,'adminMenu'), msg = named(util,'msg');
+        if (!['t','getLang','msg'].every(k => btaBetImport(ast,k,'./core.js')) ||
+            !btaBetImport(ast,'menu','./ui.js') || admin?.params.map(n => n.name).join() !== 'p' ||
+            !named(util,'t') || !named(util,'getLang') || !msg) return;
+        const raw = n => n && script.slice(n.start,n.end);
+        const [setting,choose,reset,toggle] = admin.body.body;
+        if (raw(setting) !== "const pick_ = world.getDynamicProperty('sando:pickup') ?? CFG.allowSurvivalPickup;" ||
+            raw(reset) !== "if (c === 0) { resetJackpot(CFG.slots.jackpot.seed); msg(p, 'mgr.done'); }" ||
+            raw(toggle) !== "if (c === 1) { world.setDynamicProperty('sando:pickup', !pick_); msg(p, 'mgr.done'); }" ||
+            admin.body.body.length !== 4) return;
+        const menu = choose?.declarations?.[0]?.init?.argument;
+        const choices = menu?.arguments?.[3]?.elements;
+        const option = choices?.[1]?.elements?.[0];
+        if (!admin.async || choose?.declarations?.length !== 1 ||
+            choose.declarations[0].init?.type !== 'AwaitExpression' || menu?.callee?.name !== 'menu' ||
+            menu.arguments.length !== 4 || menu.arguments[0]?.name !== 'p' || choices?.length !== 3 ||
+            choose.declarations[0].id?.name !== 'c' || raw(menu.arguments[1]) !== "t(p, 'mgr.admin')" ||
+            raw(menu.arguments[2]) !== "t(p, 'mgr.admin_body')" ||
+            raw(choices[0]) !== "[t(p, 'mgr.reset_jp', fmt(CFG.slots.jackpot.seed)), ICON.star]" ||
+            choices[1]?.elements?.length !== 2 || raw(choices[1].elements[1]) !== 'ICON.vault' ||
+            raw(choices[2]) !== "[t(p, 'exit'), ICON.exit]" ||
+            raw(option) !== "t(p, pick_ ? 'mgr.pickup_off' : 'mgr.pickup_on')") return;
+        const {options,messages} = labels;
+        if (options.length) {
+            script = script.slice(0,option.start)+'__lfmcPickup(p, pick_, '+raw(option)+')'+script.slice(option.end);
+            script += `
+function __lfmcPickup(p, active, value) {
+    const rows = ${JSON.stringify(options)};
+    const key = active ? 'mgr.pickup_off' : 'mgr.pickup_on';
+    const row = rows.find(r => r[1] === key && r[2] === value && r[0] === getLang(p));
+    if (!row) return value;
+${btaReadLocale}
+    return row[4] || !locale || locale === 'zh_cn' ? {text:row[3]} : value;
+}
+`;
+        }
+        if (messages.length) {
+            const body = n => n && core.slice(n.start,n.end);
+            const flag = msg.body.body[0]?.block?.body?.[0];
+            const call = flag?.consequent?.expression;
+            const arg = call?.arguments?.[0];
+            const rt = /^\/\/ ---- i18n runtime \(auto-generated\) ----\r?\nconst (\w+) = /m.exec(core)?.[1];
+            const prefix = '§6[§eLuckyCraft§6]§r ';
+            const native = rt+'_playerChat(p, (PREFIX + t(p, key, ...args)), '+JSON.stringify(prefix)+')';
+            const baked = '{ rawtext: [{ text: PREFIX }, '+rt+'.T(t(p, key, ...args))] }';
+            const chat = body(arg) === native;
+            if (chat && !util.body.some(n => n.type === 'ImportDeclaration' && n.source.value === '@minecraft/server' &&
+                n.specifiers.some(s => s.imported?.name === 'Player' && s.local.name === rt+'_ChatPlayer'))) return;
+            if (!rt || !core.includes("export const PREFIX = '"+prefix+"';") ||
+                msg.params.map(body).join() !== 'p,key,...args' ||
+                body(flag?.test) !== 'valid(p)' || body(call?.callee) !== 'p.sendMessage' ||
+                call.arguments.length !== 1 || (!chat && body(arg) !== baked)) return;
+            core = core.slice(0,arg.start)+'__lfmcPickupNotice(p, key, args, '+body(arg)+')'+core.slice(arg.end);
+            core += `
+function __lfmcPickupNotice(p, key, args, value) {
+    if (args.length || key !== 'mgr.done' && key !== 'pickup_locked' && key !== 'pickup_busy') return value;
+    const rows = ${JSON.stringify(messages)};
+    const row = rows.find(r => r[1] === key && r[0] === getLang(p));
+    if (!row${chat?' || !(p instanceof '+rt+'_ChatPlayer)':''}) return value;
+${btaReadLocale}
+    return row[4] || !locale || locale === 'zh_cn' ?
+        {rawtext:[{text:PREFIX},{text:row[3]}]} : value;
+}
+`;
+        }
+        return {script,core};
     };
 
     // #481. The point editor has its own CASINO table and uses the
