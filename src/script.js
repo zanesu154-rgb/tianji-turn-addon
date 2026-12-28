@@ -10755,6 +10755,30 @@ function __lfmcBtaCurrentMission(p, id) {
         return {fields,anchor,tickets:!!btaTicketSite(game,dict,source)};
     };
 
+    // Some older bilingual exports used the two resource aliases
+    // immediately before the menu. Verify both dictionaries before
+    // retaining those aliases on a Chinese-only return.
+    NS.btaMenuAliases = (ast, history, author) => {
+        if (!ast) return;
+        const prop = (o,name) => {
+            const rows = o?.properties?.filter(p => !p.computed && propKey(p) === name);
+            if (rows?.length === 1) return rows[0].value;
+        };
+        const dict = ast.body.flatMap(n => (n.declaration || n).declarations || [])
+            .find(d => d.id.name === 'STR')?.init;
+        const names = new Map();
+        for (const [id,value] of [['thompson','Thompson'],['glock','Glock']]) {
+            const alias = 'item.sando:'+id;
+            if (!author.has(alias) || !history.get(alias)?.trim() ||
+                !['en','es'].every(lang => {
+                    const row = prop(prop(dict,lang),'w.'+id);
+                    return isStr(row) && row.value === value;
+                })) return;
+            names.set(value,alias);
+        }
+        return names;
+    };
+
     // #316/#318: A previous bilingual export may have used a resource name
     // instead of a script key. Reproduce that choice only for the original
     // language and the corresponding ID, never from an arbitrary equal value.
@@ -11651,7 +11675,11 @@ ${btaReadLocale}
     // swap a zero option with the action that replaces the casino.
     NS.btaCasinoControlHistory = (dict, ui, history) => {
         const id = n => 'script.lang.str_'+n, get = n => history.get(id(n));
-        const anchors = [94,95,100,101,102];
+        // A Chinese-only return can omit the first two labels. Require
+        // the same number of surviving matches. Never treat an edited
+        // caption as a missing one or infer a layout from a gap alone.
+        const anchors = !get(95) || !get(561) && !get(562) ? [97,100,101,102,103] :
+            !get(94) || !get(560) && !get(562) ? [95,97,100,101,102] : [94,95,100,101,102];
         if (anchors.some(n => !get(n)) || !/^§7.*=/.test(get(102))) return;
         const current = anchors.every(n => get(n) === get(n+466));
         // In the older FULL layout three of the Spanish ordinals actually
@@ -11683,6 +11711,7 @@ ${btaReadLocale}
                 literal('fw.legend') !== (es ? '§7Color = premio:' : '§7Colour = prize:') ||
                 es && literal('back') !== 'Volver') return;
             const rows = cells.slice(2).concat(warn).map((value,i) => [id(start+2+i),value]);
+            if (!get(start) || !get(start+1)) groups.push([id(start),cells[0]],[id(start+1),cells[1]]);
             if (es) rows.unshift([id(559),'Volver']);
             // A missing English member can swap the two translations.
             // In the Spanish pair only protect the surviving first entry:
@@ -11713,9 +11742,19 @@ ${btaReadLocale}
             btaSingleSlotNodes(dict,{dictionary:'lang.js',field:'quick.watching',
                 keys:[['es',581,'§e¡Suerte! Mira el juego...']]}).length === 1)
             groups.push([id(581),'§e¡Suerte! Mira el juego...']);
-        if (groups.length) return {
-            fields:groups, displaced,
-            evidence:anchors.concat(current ? anchors.map(n=>n+466) : [562,563,564]).map(id)
+        const aliases = older && !history.has(id(92)) && !history.has(id(93)) && !!get(94) && !!get(95);
+        // Only a verified older history with the same pair of colour
+        // captions can leave the purple label on the Spanish rules button.
+        const color = (name,en,es) => btaSingleSlotNodes(dict,{dictionary:'lang.js',
+            field:'col.'+name, keys:[['en',null,en],['es',null,es]]}).length === 2;
+        const colors = older && get(104) && get(105) && get(104) === get(570) &&
+            get(105) === get(571) && get(104) !== get(105) &&
+            color('green','Green','Verde') && color('purple','Purple','Morado');
+        if (colors) displaced.set(id(571),'Reglas');
+        if (groups.length || colors || aliases) return {
+            fields:groups, displaced, aliases,
+            evidence:anchors.concat(current ? anchors.map(n=>n+466) : [562,563,564],
+                colors ? [104,105,570,571] : [], aliases ? [92,93,94,95] : []).map(id)
         };
     };
 
@@ -11800,6 +11839,8 @@ ${btaReadLocale}
         for (const [field,en,es] of [
             ['back',/^Back$/,/^Volver$/],
             ['exit',/^Exit$/,/^Salir$/],
+            ['stats',/^My stats$/,/^Mis estadísticas$/], ['rules',/^Rules$/,/^Reglas$/],
+            ['paytable',/^Paytable$/,/^Tabla de premios$/],
             ['casino.rebuild',/^REBUILD \/ UPDATE CASINO$/,/^RECONSTRUIR \/ ACTUALIZAR CASINO$/],
             ['casino.rebuild_warn',/^Rebuilds the casino in the same place.* Everything inside is replaced\.$/,
                 /^Reconstruye el casino en el mismo lugar.* Todo lo de adentro se reemplaza\.$/]
@@ -11809,13 +11850,20 @@ ${btaReadLocale}
                 const fields = table?.properties?.filter(p => !p.computed && propKey(p) === field);
                 const rows = pairs.filter(([source]) => pattern.test(source));
                 if (fields?.length !== 1 || !isStr(fields[0].value)) {
-                    if (field === 'exit') continue;
+                    if (['exit','stats','rules','paytable'].includes(field)) continue;
                     return [];
                 }
                 if (rows.length !== 1) continue;
                 const [source,key] = rows[0];
+                if (['stats','rules','paytable'].includes(field) && pairs.some(([v,k]) => k === key && v !== source)) continue;
                 if (/^script\.(?:i18n|lang)\.str(?:_\d+)?$/.test(key)) {
-                    result.push({field, lang, key, source, literal:fields[0].value.value});
+                    const action = {field, lang, key, source, literal:fields[0].value.value};
+                    if (field === 'stats' && lang === 'en') {
+                        const word = pairs.filter(([s,k]) => s === 'Stats' || k === 'script.lang.word');
+                        if (word.length === 1 && word[0][0] === 'Stats' && word[0][1] === 'script.lang.word')
+                            action.word = word[0][1];
+                    }
+                    result.push(action);
                 }
             }
         }
@@ -11827,6 +11875,9 @@ ${btaReadLocale}
     NS.btaGuideConflicts = table => {
         const values = new Set([...table].filter(([k]) => /^script\.lang\.str(?:_\d+)?$/.test(k)).map(([,v]) => v));
         const titles = new Set(), warnings = new Set(), rules = [];
+        const stats = new Set(), headings = new Set(), payouts = new Set();
+        const wheel = line => (line.match(/x\d+/gi) || []).join(' ').toLowerCase() === 'x1 x2 x5 x10 x20';
+        const bonus = line => (line.match(/x\d+/gi) || []).length >= 2 && line.split('=').length >= 3;
         for (const text of values) {
             const [first,last,extra] = text.split('\\n');
             if (!last || extra != null) continue;
@@ -11834,10 +11885,147 @@ ${btaReadLocale}
             if (odds >= 2 && first.split('=').length >= 3) titles.add(last);
             if (/x\d+\s*=\s*\d/i.test(first) && values.has(first) && values.has(last)) warnings.add(text);
             if (odds >= 3 && last.includes('=') && values.has(last)) rules.push(last);
+            if (wheel(first) && last.includes('=')) {
+                stats.add(first);
+                headings.add(last);
+            }
+            if (bonus(first) && (values.has(first) || values.has(last))) payouts.add(text);
         }
-        return (field, value) => field === 'casino.rebuild' ? titles.has(value) :
+        // Another revision can keep the clauses in separate entries.
+        // Require the actual complete opening and ending to agree.
+        const pieces = [...values].filter(s => s.length >= 5 && !s.includes('\\n'));
+        const complete = (value, check) => pieces.some(first => check(first) && value.startsWith(first) &&
+            value.length > first.length && pieces.some(last => value.endsWith(last) &&
+                (first.length + last.length === value.length || wheel(first) && first.length + last.length < value.length)));
+        return (field, value) => field === 'stats' ? stats.has(value) ||
+            wheel(value) && complete(value,wheel) :
+            field === 'rules' ? headings.has(value) ||
+                value.includes('=') && complete(value,s => s.includes('=') &&
+                    [...headings].some(line => line.startsWith(s))) :
+            field === 'paytable' ? payouts.has(value) :
+            field === 'casino.rebuild' ? titles.has(value) :
             field === 'casino.rebuild_warn' ? warnings.has(value) :
             rules.some(line => line.endsWith(value) && /[.。!?！？]\s*$/.test(line.slice(0,-value.length)));
+    };
+
+    // An older export can already contain the fallback for Rebuild
+    // on Paytable. On a bilingual return all three keys may be rotated.
+    // Only reject the exact conflict, after checking each live owner.
+    NS.btaReturnedHelp = (actions, amounts, read, word) => {
+        const found = new Map();
+        const key = n => 'script.lang.str_'+n;
+        const get = n => read(key(n));
+        const action = (field,lang,n) => actions.some(a => a.field === field &&
+            a.lang === lang && a.key === key(n) && a.source === a.literal);
+        const empty = n => amounts.some(a => a.key === key(n) && a.source === '-- sin apuesta --');
+        const rebuild = 'RECONSTRUIR / ACTUALIZAR CASINO';
+        if (get(562) === rebuild && get(97) && get(97) === get(563) &&
+            get(98) && get(98) === get(564) && get(98) !== get(97) &&
+            amounts.some(a => a.source === '-- no bet --' && a.key === key(97)) &&
+            action('casino.rebuild','en',98)) {
+            if (action('paytable','es',562) && empty(563) && action('casino.rebuild','es',564))
+                found.set(key(562),'Tabla de premios');
+            if (action('paytable','es',563) && empty(564) && action('casino.rebuild','es',562)) {
+                found.set(key(563),'Tabla de premios');
+                found.set(key(564),'-- sin apuesta --');
+            }
+        }
+        // A retained item translation is not a menu label.
+        const item = read('item.sando:glock');
+        if (item && get(93) === item && get(102)?.startsWith('§7') && get(102).includes('=')) {
+            if (action('stats','en',93) && (action('rules','en',95) && action('paytable','en',96) ||
+                action('rules','en',96) && get(96) === 'Rules' && action('paytable','en',94)))
+                found.set(key(93),'My stats');
+            if (action('paytable','en',93) && action('stats','en',95) && action('rules','en',96) &&
+                get(95) === 'My stats' && get(96) === 'Rules') found.set(key(93),'Paytable');
+            // The previous export may also have put My stats on Paytable.
+            // Require the separately registered Stats word and the entire
+            // retained rule. Never move an unverified caption to another key.
+            if (found.get(key(93)) === 'My stats' && action('paytable','en',94) &&
+                action('rules','en',96) && get(96) === 'Rules' && word && word !== 'Stats' &&
+                word.length >= 2 && get(94)?.endsWith(word) && get(94) !== word &&
+                get(564) && (get(563)?.match(/x\d+/gi) || []).length >= 2 &&
+                get(563).split('=').length >= 3 && get(562) === get(563)+'\\n'+get(564))
+                found.set(key(94),'Paytable');
+        }
+        return found;
+    };
+
+    // #480. Only the actual rules and payout dialogs and the matching
+    // buttons accept these captions. Do not change the dictionary or the
+    // help text shared by the author with other forms.
+    NS.patchBtaHelp = (script,kind,routes) => {
+        if (!script || !routes.length || script.includes('__lfmcHelp')) return script;
+        let ast;
+        try { ast = parse(script); } catch { return script; }
+        const root = kind === 'npcs' ? './' : '../';
+        const core = root+'core.js';
+        if (!['t','ICON'].every(k => btaBetImport(ast,k,core)) ||
+            !btaBetImport(ast,'menu',root+'ui.js')) return script;
+        const list = {
+            cards:['playBlackjack','playBaccarat','playWar'],
+            dice:['playCraps','playLuckyDice','playLucky'], poker:['playPoker'],
+            shared:['sharedLoop'], slots:['playSlot','paytable'], npcs:['guideMenu','npcInteract']
+        }[kind];
+        if (!list) return script;
+        const read = n => script.slice(n.start,n.end);
+        const wanted = new Set(routes.map(r => r[0]));
+        const calls = [], edits = [], keys = new Set();
+        for (const name of list) {
+            const fn = ast.body.map(n => n.declaration || n).find(n =>
+                n.type === 'FunctionDeclaration' && n.id?.name === name);
+            if (fn?.params[0]?.name !== 'p') continue;
+            let safe = true, stats = false, menu = false;
+            const found = [];
+            walk(fn,n => {
+                if (n.type === 'Identifier' && ['info','t','showStats','menu','ICON'].includes(n.name) &&
+                    n.parent.callee !== n && n.parent.object !== n &&
+                    !(n.parent.type === 'MemberExpression' && !n.parent.computed && n.parent.property === n)) safe = false;
+                if (n.type !== 'CallExpression' || n.arguments[0]?.name !== 'p') return;
+                if (n.callee.name === 'showStats') stats = true;
+                if (n.callee.name === 'menu') menu = true;
+                if (n.callee.name !== 't' || n.arguments.length !== 2 || !isStr(n.arguments[1])) return;
+                const field = n.arguments[1].value;
+                if (!wanted.has(field) || field === 'paytable' && kind !== 'slots' ||
+                    field === 'rules' && (kind === 'slots' || kind === 'npcs') ||
+                    field === 'stats' && !['guideMenu','npcInteract','playBlackjack','playSlot'].includes(name)) return;
+                const parent = n.parent;
+                const button = parent.type === 'ArrayExpression' && parent.elements[0] === n &&
+                    parent.elements.length === 2 && parent.elements[1] && read(parent.elements[1]) === (field === 'stats' ? 'ICON.stats' : 'ICON.info');
+                const title = parent.type === 'CallExpression' && parent.callee.name === 'info' &&
+                    parent.arguments[0]?.name === 'p' && parent.arguments[1] === n && parent.arguments.length >= 3;
+                if (field === 'paytable' && (button ? name !== 'playSlot' : name !== 'paytable')) return;
+                if (button || title) found.push({n,field,button});
+            });
+            if (!safe) continue;
+            for (const f of found) {
+                if (f.button && !menu) continue;
+                if (f.field === 'stats') {
+                    if (!stats || !f.button || !btaBetImport(ast,'showStats',root+'stats.js')) continue;
+                } else if (!btaBetImport(ast,'info',core)) continue;
+                calls.push({name,...f});
+            }
+        }
+        for (const {n,field,name} of calls) {
+            const entries = calls.filter(t => t.field === field && (field === 'paytable' || t.name === name));
+            if (entries.filter(t => t.button).length !== 1 ||
+                entries.filter(t => !t.button).length !== (field === 'stats' ? 0 : 1)) continue;
+            edits.push([n,'__lfmcHelp(p, '+JSON.stringify(field)+', '+read(n)+')']);
+            keys.add(field);
+        }
+        if (!edits.length) return script;
+        for (const [n,value] of edits.sort((a,b) => b[0].start-a[0].start))
+            script = script.slice(0,n.start)+value+script.slice(n.end);
+        return script + `
+import { getLang as __lfmcHelpLang } from "${core}";
+function __lfmcHelp(p, field, value) {
+    const rows = ${JSON.stringify(routes.filter(r => keys.has(r[0])))};
+    const row = rows.find(r => r[0] === field && r[2] === value && r[1] === __lfmcHelpLang(p));
+    if (!row) return value;
+${btaReadLocale}
+    return !locale || !row[4] || row[4].includes(locale) ? {text:row[3]} : value;
+}
+`;
     };
 
     NS.patchBtaGuideActions = (script, fields, routes) => {

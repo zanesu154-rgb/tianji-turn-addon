@@ -4,6 +4,12 @@ Grouped by date; each day shows the last version of that day (the current versio
 
 [简体中文](CHANGELOG.md)
 
+## 2026.12.28-268 (2026-12-28)
+
+### Fixed
+
+- Fix BTA6 rules, statistics and paytable buttons that showed wheel instructions from older translations. Prevent missing lines and repeated imports from labeling a zero bet as a casino rebuild (#480).
+
 ## 2026.12.27-267 (2026-12-27)
 
 ### Fixed

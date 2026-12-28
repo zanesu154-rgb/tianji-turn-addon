@@ -1417,6 +1417,17 @@
                             historical.has(k) && uniqueBallLine(zh,k)) && ![...packLangs.values()].some(tables =>
                             [...tables.values()].some(e => e !== zh && e.map.has(k))))) {
                         reserve(file,controls.fields);
+                        if (controls.aliases && !languages.get('en_US')?.raw.includes(MARK) &&
+                            !languages.get('es_ES')?.raw.includes(MARK)) {
+                            const path = folder+'bod/sando/lang.js';
+                            const names = NS.btaMenuAliases(scriptInfos.get(path)?.ast,zh.map,authorKeys);
+                            if (names && [...names.values()].every(k => uniqueBallLine(zh,k))) {
+                                ctx.btaMenuNames ??= new Map();
+                                ctx.btaMenuNames.set(path,names);
+                                reserve(path,[['script.lang.str_92','Thompson'],['script.lang.str_93','Glock']]);
+                                reserve(file,[['script.lang.str_94','My stats'],['script.lang.str_95','Rules']]);
+                            }
+                        }
                         if (controls.displaced.size) {
                             if (!displacedControls.has(zh)) displacedControls.set(zh,new Map());
                             for (const [key,source] of controls.displaced) displacedControls.get(zh).set(key,source);
@@ -3028,7 +3039,11 @@
                         (!baked || NS.toLangValue(literal) === value) &&
                         (field !== 'exit' && conflict(field,value) || displacedControls.get(entry)?.get(key) === source);
                 }).map(({locale}) => locale.toLowerCase());
-                if (locales.length) routes.push([navigation ? lang : field,literal,source,baked ? null : locales]);
+                if (locales.length) {
+                    const row = [navigation ? lang : field,literal,source,baked ? null : locales];
+                    if (navigation === 'help') row.unshift(field);
+                    routes.push(row);
+                }
             }
             return routes;
         };
@@ -3168,11 +3183,34 @@
                 const gameScript = convertedScripts.has(npc) ? pending.get(npc) || await fs.readText(npc) : null;
                 const history = casinoLang || (convertedScripts.has(casinoDict) && await fs.readText(casinoDict));
                 const actions = scriptInfos.has(npc) || gameScript ? NS.btaGuideActions(casinoAst,history).filter(ownsControl) : [];
-                const guide = actions.filter(a => a.field !== 'exit');
+                const captions = actions.filter(a => ['stats','rules','paytable'].includes(a.field));
+                const guide = actions.filter(a => a.field !== 'exit' && !captions.includes(a));
                 if (actions.length) {
                     const core = pending.get(casinoCore) || (convertedScripts.has(casinoCore) && await fs.readText(casinoCore));
-                    if (NS.btaCasinoHasLanguage(scriptInfos.get(casinoCore)?.ast, core))
-                        await addNavigation(casino,['npcs','stats','ui'],actions);
+                    const language = NS.btaCasinoHasLanguage(scriptInfos.get(casinoCore)?.ast,core);
+                    if (language) await addNavigation(casino,['npcs','stats','ui'],actions);
+                    if (language && captions.length && !opt.splitNewlines && !String(opt.scriptLangFields || '').trim()) {
+                        const zh = input.get('zh_CN');
+                        if (casinoLang && zh?.raw.includes(MARK)) {
+                            const read = key => uniqueBallLine(zh,key) ? zh.map.get(key) : undefined;
+                            const key = captions.find(a => a.word)?.word;
+                            const word = key && ownsControl({key,source:'Stats'}) && ownsCasinoKey({key}) &&
+                                zh.raw.split(/\r?\n/).includes('script.lang.str_94='+read('script.lang.str_94')) && read(key);
+                            const known = NS.btaReturnedHelp(actions,fields,read,word);
+                            if (known.size) {
+                                if (!displacedControls.has(zh)) displacedControls.set(zh,new Map());
+                                for (const [key,s] of known) displacedControls.get(zh).set(key,s);
+                            }
+                        }
+                        for (const file of ['npcs','cards','dice','poker','shared','slots']) {
+                            const path = casino+(file === 'npcs' ? '' : 'games/')+file+'.js';
+                            if (!pending.has(path) && !convertedScripts.has(path)) continue;
+                            if (!navigationByRp.has(resource.root)) navigationByRp.set(resource.root, []);
+                            navigationByRp.get(resource.root).push({
+                                path,kind:file,help:true,actions:captions,script:pending.get(path) || await fs.readText(path)
+                            });
+                        }
+                    }
                 }
                 if (fields.length || guide.length) {
                     if (!betMenusByRp.has(resource.root)) betMenusByRp.set(resource.root, []);
@@ -4265,7 +4303,12 @@
                 return [locale, parseLang(pending.get(path) ?? entry?.raw ?? '')];
             });
             const output = navigation.length && tables.map(([locale,table]) => ({locale,table}));
-            for (const {path,kind,actions,script} of navigation) {
+            for (const {path,kind,actions,script,help} of navigation) {
+                if (help) {
+                    const routes = controlRoutes(actions,input,output,'help');
+                    if (routes.length) pending.set(path,NS.patchBtaHelp(pending.get(path) || script,kind,routes));
+                    continue;
+                }
                 const routes = controlRoutes(actions, input, output, true);
                 if (routes.length) pending.set(path, NS.patchBtaNavigation(pending.get(path) || script,kind,routes));
             }
@@ -4642,9 +4685,10 @@
                 writeSkillHud(pk, written);
                 writeWelcomeFrames(pk, written);
                 writeSingleSlotSites(pk, written);
+                // Map the paytable body before adapting its title.
+                writePaytable(pk, written);
                 writeBankHistory(pk, written);
                 writeZoneEntry(pk, written);
-                writePaytable(pk, written);
                 if (opt.fillMissing) await fillSubpackTexts(fs, pending, pk, packOf, sourceLang, opt.targetLangs, ctx);
             }
             if (written.length) await writeLanguagesJson(fs, pending, pk.root, written);
