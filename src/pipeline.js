@@ -3228,6 +3228,64 @@
                 const core = pending.get(casinoCore) || (convertedScripts.has(casinoCore) && await fs.readText(casinoCore));
                 const ui = casino+'ui.js', menu = pending.get(ui) || (convertedScripts.has(ui) && await fs.readText(ui));
                 if (NS.btaSlotBetUi(menu) && NS.btaCasinoHasLanguage(scriptInfos.get(casinoCore)?.ast,core)) {
+                    // Only inspect the marked translation of the paired 2.7.0
+                    // resource pack. Capture the dictionary after registrations.
+                    const path = casino+'npcs.js';
+                    const code = pending.get(path) || (convertedScripts.has(path) && await fs.readText(path));
+                    if (code) {
+                        // A saved translation may have its own key even
+                        // though the script now uses an entity alias. Keep
+                        // the author registration for all other languages.
+                        const pointFile = folder+'npcpoints.js', aliases = new Map();
+                        const people = casinoLang || await fs.readText(casinoDict);
+                        const en = input.get('en_US');
+                        if (en?.raw.includes(MARK)) {
+                            const ast = scriptInfos.get(pointFile)?.ast;
+                            const slots = ast && NS.btaChoiceSlots(ast,'npcpoints',input);
+                            const dictionary = scriptInfos.get(casinoDict)?.ast;
+                            // Switching from a Chinese-only import can leave a
+                            // guest, cashier or purchase label on the dealer.
+                            const prior = source => {
+                                const rows = [...en.map].filter(([k,v]) => /^script\.i18n\.str_\d+$/.test(k) && v === source);
+                                if (rows.length === 1) return received.map.get(rows[0][0]);
+                            };
+                            const casino = prior('Casino'), buy = prior('Buy'), chips = prior('Casino chips');
+                            const purchase = casino && buy && chips?.startsWith(casino) && buy+chips.slice(casino.length);
+                            const misplaced = value => value === purchase || ['customer','cashier'].some(role => {
+                                const key = 'entity.sando:npc_'+role+'.name', name = received.map.get(key);
+                                return name && name === received.map.get('item.spawn_egg.'+key) &&
+                                    (name === value || casino && name === casino+value);
+                            });
+                            for (const {source,entity,lang} of NS.btaPeopleAliases(dictionary,people)) {
+                                const shared = entity !== 'entity.sando:npc_exchange.name';
+                                const format = shared ? /^script\.npcpoints\.str_\d+$/ : /^script\.lang\.str_\d+$/;
+                                const labels = [...en.map].filter(([k,v]) => format.test(k) && v === source);
+                                if (labels.length !== 1 || !authorKeys.has(entity) ||
+                                    input.get(lang)?.map.get(entity) !== source) continue;
+                                const key = labels[0][0], value = received.map.get(key);
+                                if (shared && (!slots || ![...slots.shared].some(([i,k]) =>
+                                    k === entity && slots.labels.get(i) === source && key === 'script.npcpoints.str_'+i))) continue;
+                                if (!value?.trim() || value === source || value === received.map.get(entity) ||
+                                    !received.map.get(entity) || !uniqueBallLine(received,key) ||
+                                    !uniqueBallLine(received,entity) || !uniqueBallLine(input.get(lang),entity) ||
+                                    !ownsControl({key,source}) || !ctx.prevKeys.has(key) || ctx.referenced.has(key) ||
+                                    ctx.keyFiles.has(key) || ctx.entries.has(key) || ctx.claimed.has(key) ||
+                                    [...packLangs].some(([root,tables]) => root !== resource.root &&
+                                        [...tables.values()].some(t => t.map.has(entity)))) continue;
+                                if (source === 'Receptionist' && value === received.map.get('entity.sando:npc_exchange.name') ||
+                                    source === 'Gambler' && /^1 [^=]+ = 1 [^=]+$/.test(value) ||
+                                    !shared && misplaced(value) || !shared && /^§b[^§\r\n]+ 1 [^§\r\n]+[!！]$/.test(value)) continue;
+                                ctx.claimed.add(key);
+                                // Keep the pair in its original files only.
+                                ctx.hiddenKeys.add(key);
+                                aliases.set(source,key);
+                            }
+                        }
+                        if (!navigationByRp.has(resource.root)) navigationByRp.set(resource.root,[]);
+                        navigationByRp.get(resource.root).push({
+                            path, script:code, people,pointFile,aliases
+                        });
+                    }
                     const scripts = [];
                     for (const file of ['games/shared.js','games/dice.js','games/cards.js']) {
                         const path = casino+file;
@@ -4303,7 +4361,35 @@
                 return [locale, parseLang(pending.get(path) ?? entry?.raw ?? '')];
             });
             const output = navigation.length && tables.map(([locale,table]) => ({locale,table}));
-            for (const {path,kind,actions,script,help} of navigation) {
+            for (const {path,kind,actions,script,help,people,pointFile,aliases} of navigation) {
+                if (people) {
+                    const zh = input.get('zh_CN'), en = input.get('en_US');
+                    const out = tables.find(([l]) => l === 'zh_CN')?.[1];
+                    const sources = tables.find(([l]) => l === 'en_US')?.[1] || en?.map;
+                    if (!zh || !out || !sources) continue;
+                    const read = (key,source,missing) => {
+                        const value = zh.map.get(key);
+                        if (sources.get(key) !== source ||
+                            key.startsWith('script.') && authorKeys.has(key) ||
+                            en?.map.has(key) && (!uniqueBallLine(en,key) || en.map.get(key) !== source) ||
+                            [...packLangs].some(([root,langs]) => root !== pk.root &&
+                                [...langs.values()].some(t => t.map.has(key)))) return;
+                        if (missing && !zh.map.has(key) && en?.map.has(key) && out.get(key) === source) return source;
+                        if (value?.trim() && uniqueBallLine(zh,key) && out.get(key) === value) return value;
+                    };
+                    const word = (source,keyOnly) => {
+                        const hits = [...sources].filter(([k,s]) => /^script\.i18n\.str_\d+$/.test(k) && s === source);
+                        if (hits.length === 1) return keyOnly ? hits[0][0] : read(hits[0][0],source);
+                    };
+                    const roles = NS.btaCasinoPeople(people,read,word,aliases);
+                    if (roles) {
+                        pending.set(path,NS.patchBtaCasinoPeople(pending.get(path) || script,roles));
+                        const code = pending.get(pointFile);
+                        if (code && roles.points.length)
+                            pending.set(pointFile,NS.patchBtaPeoplePoints(code,roles.points));
+                    }
+                    continue;
+                }
                 if (help) {
                     const routes = controlRoutes(actions,input,output,'help');
                     if (routes.length) pending.set(path,NS.patchBtaHelp(pending.get(path) || script,kind,routes));

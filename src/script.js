@@ -3725,7 +3725,7 @@ function ${tag}Bar(lines, entries, sep) {
 
     // #409: "Equipo" is also the Spanish name of a team. Select by
     // merchant ID at the option button, never by shared text alone.
-    function btaEquipmentButton(ast, src) {
+    function btaEquipmentButton(ast, src, casino = false) {
         const fn = ast.body.find(n => n.type === 'FunctionDeclaration' && n.async && n.id?.name === 'editMenu');
         if (!fn || fn.params.map(n => n.name).join(',') !== 'p,b') return;
         const init = (body, name) => body.flatMap(n => n.kind === 'const' ? n.declarations : [])
@@ -3748,8 +3748,16 @@ function ${tag}Bar(lines, entries, sep) {
             if (form?.type !== 'NewExpression' || form.callee.name !== 'ActionFormData') continue;
             const loop = body.find(n => n.type === 'ForOfStatement' && n.right.name === 'opts');
             const call = loop?.body.expression;
-            if (loop?.left.kind === 'const' && loop.left.declarations[0].id.name === 'o' &&
-                call?.type === 'CallExpression' && compact(call) === 'sf.button(o[1])') return call.arguments[0];
+            if (loop?.left.kind !== 'const' || loop.left.declarations[0]?.id.name !== 'o' ||
+                call?.type !== 'CallExpression') continue;
+            if (!casino && compact(call) === 'sf.button(o[1])') return call.arguments[0];
+            if (!casino || compact(options.alternate?.alternate) !== 'CASINO.map((x)=>[x[0],T(x[1],x[2])])' ||
+                compact(call.callee) !== 'sf.button' || call.arguments.length !== 1) continue;
+            const arg = call.arguments[0], rt = /^\/\/ ---- i18n runtime \(auto-generated\) ----\r?\nconst (\w+) = /m.exec(src)?.[1];
+            if (!rt) continue;
+            if (compact(arg) === rt+'.M(o[1])' || compact(arg) ===
+                '(label=>type==="merchant"&&o[0]==="equipment"&&label==="Equipo"?{"rawtext":[{"translate":"script.npcpoints.str_9"}]}:'+
+                rt+'.M(label))(o[1])') return arg;
         }
     }
 
@@ -11949,6 +11957,297 @@ ${btaReadLocale}
                 found.set(key(94),'Paytable');
         }
         return found;
+    };
+
+    // #481. Names used in the casino dictionary and the resource pack.
+    const btaNpcRoles = [
+        ['exchange','Exchange Dealer','Dealer de Cambio'],
+        ['cashier','Cashier','Cajera','Casino Cashier'],
+        ['receptionist','Receptionist','Recepcionista'],
+        ['manager','Manager','Gerente','Casino Manager'],
+        ['guard','Guard','Guardia','Security Guard'],
+        ['gambler','Gambler','Apostador'],
+        ['customer','Guest','Cliente','Casino Guest']
+    ];
+
+    NS.btaPeopleAliases = (ast,script) => {
+        if (!ast) return [];
+        const result = [];
+        for (const [name,en,es] of btaNpcRoles) {
+            if (!['exchange','gambler','receptionist'].includes(name)) continue;
+            const fields = {dictionary:'lang.js',field:'npc.'+name,keys:[['en',null,en],['es',null,es]]};
+            if (btaSingleSlotNodes(ast,fields).length !== 2) continue;
+            const entity = 'entity.sando:npc_'+name+'.name';
+            result.push({source:en,entity,lang:'en_US'});
+            if (name === 'exchange') result.push({source:es,entity,lang:'es_ES'});
+        }
+        if (!script) return result;
+        const {pairs} = btaActionRegistrations(script) || {};
+        return result.filter(({source,entity}) => pairs?.some(([s,k]) => s === source && k === entity));
+    };
+
+    // Match the role in the casino dictionary to the author's
+    // resource name and spawn egg. Do not move npcpoints or item keys.
+    NS.btaCasinoPeople = (script, read, word, aliases = new Map()) => {
+        const {ast,pairs} = btaActionRegistrations(script) || {};
+        if (!ast) return;
+        const property = (o,name) => {
+            const rows = o?.properties?.filter(p => !p.computed && propKey(p) === name);
+            if (rows?.length === 1) return rows[0].value;
+        };
+        const exported = ast.body.flatMap(n => n.declaration?.declarations || []).find(d => d.id.name === 'L')?.init;
+        const langs = ['en','es'];
+        if (!langs.every(l => property(exported,l)?.name === l)) return;
+        const bindings = ast.body.flatMap(n => n.type === 'VariableDeclaration' ? n.declarations : []);
+        const literal = (lang,k) => {
+            const v = property(bindings.find(d => d.id.name === lang)?.init,k);
+            if (v && isStr(v)) return v.value;
+        };
+        const entry = (source,lang,k) => {
+            const rows = pairs.filter(r => r[0] === source);
+            if (rows.length !== 1) return;
+            const key = rows[0][1], text = literal(lang,k);
+            if (!text || !/^(?:script\.(?:lang|npcpoints|i18n)\.str(?:_\d+)?|entity\.sando:npc_\w+\.name)$/.test(key) ||
+                pairs.filter(r => r[1] === key).length !== 1) return;
+            const saved = read(key,source,true);
+            if (saved) return {key, text, source, saved, value:text !== source ? text : saved, baked:text !== source};
+        };
+        const npcs = {}, captions = [], dialogue = [], points = [];
+        for (const [name,en,es,title] of btaNpcRoles) {
+            const key = 'entity.sando:npc_'+name+'.name';
+            const source = title || en, item = 'item.spawn_egg.'+key;
+            const first = read(key,source,true), other = read(item,source,true);
+            const role = {name,key,en:entry(en,'en','npc.'+name),es:entry(es,'es','npc.'+name)};
+            if (first && first === other && first !== source) role.value = role.owner = first;
+            else if (first && other && (first === source || other === source))
+                role.owner = first === source ? other : first;
+            npcs[name] = role;
+        }
+        const {exchange,cashier,receptionist,manager,guard,gambler,customer} = npcs;
+        const prefix = (role,other) => {
+            if (other && role.value?.endsWith(other)) return role.value.slice(0,-other.length);
+        };
+        const left = prefix(manager,manager.es?.value);
+        const term = word('Casino');
+        const casino = term && term !== 'Casino' ? term :
+            left && left === prefix(cashier,cashier.en?.value) ? left : undefined;
+        const matches = (text,role) => !!text && (text === role.owner ||
+            casino && casino+text === role.owner);
+        const simple = s => s && !/[{}%\r\n|]|\\n|~LINEBREAK~/.test(s);
+        // An entity can be registered for both of its author names.
+        // Apply an independent saved name only to its matching language.
+        for (const [name,en,es] of btaNpcRoles) for (const [i,lang] of langs.entries()) {
+            const source = i ? es : en, key = aliases.get(source);
+            if (!key || literal(lang,'npc.'+name) !== source || !simple(read(key,source))) continue;
+            const entity = npcs[name].key, hits = pairs.filter(([s]) => s === source);
+            if (hits.length !== 1 || hits[0][1] !== entity) continue;
+            captions.push([lang,name,source,{translate:key}]);
+            if (name !== 'exchange') points.push(['sando:npc_'+name,source,key,entity]);
+        }
+        const put = (actor,lang) => {
+            const row = actor[lang], peer = actor[lang === 'en' ? 'es' : 'en'];
+            if (!row || matches(row.value,actor)) return;
+            if (lang === 'en' && ['manager','receptionist','gambler'].includes(actor.name) &&
+                row.saved === row.value && simple(actor.value))
+                points.push(['sando:npc_'+actor.name,row.source,actor.key,row.key]);
+            // Only prefer an edit over a demonstrably misplaced baked name.
+            // A missing line falls back to the registered author label.
+            if (row.baked) {
+                const normal = matches(peer?.saved,actor) && actor.value ? peer.saved : actor.value;
+                const label = row.saved !== row.text ? row.saved : normal || row.source;
+                if (simple(label)) captions.push([lang,actor.name,row.text,{text:label}]);
+            } else if (simple(actor.value)) captions.push([lang,actor.name,row.text,{translate:actor.key}]);
+        };
+        const buy = word('Buy'), chips = word('Casino chips');
+        const purchase = casino && buy && chips?.startsWith(casino) && chips !== casino && buy+chips.slice(casino.length);
+        for (const lang of langs) {
+            if (matches(manager[lang]?.value,guard)) put(manager,lang);
+            if (matches(receptionist[lang]?.value,exchange)) put(receptionist,lang);
+            const pay = cashier[lang]?.value;
+            if (matches(pay,customer) || matches(pay,guard)) put(cashier,lang);
+            if (matches(guard[lang]?.value,customer)) put(guard,lang);
+            const value = exchange[lang]?.value;
+            if (matches(value,cashier) || matches(value,customer) || purchase && value === purchase ||
+                value && /^§b[^§\r\n]+ 1 [^§\r\n]+[!！]$/.test(value) &&
+                exchange.en?.value === exchange.es?.value &&
+                pairs.some(([s]) => s === '§bYou won a FREE spin!') &&
+                pairs.some(([s]) => s === '§b¡Ganaste un giro GRATIS!')) put(exchange,lang);
+        }
+        if (/^1 [^=\r\n]+ = 1 [^=\r\n]+$/.test(gambler.en?.value) && matches(gambler.es?.value,gambler))
+            put(gambler,'en');
+        if (purchase && customer.en?.value === purchase) put(customer,'en');
+
+        // A separate casino guest should not inherit a taxi passenger
+        // label. Confirm both author languages and the taxi task itself.
+        const client = word('Customer');
+        if (client?.length >= 2 && client === word('Cliente') && simple(customer.value) &&
+            word('Pick up the passenger and drive them.')?.includes(client) &&
+            word('Recoge al pasajero y llévalo.')?.includes(client)) {
+            for (const source of ['Customer','Cliente']) {
+                const key = word(source,true);
+                if (key) points.push(['sando:npc_customer',source,customer.key,key]);
+            }
+        }
+
+        // In the affected pretranslated file, Saved contains the first
+        // speech list and the last list contains the guide's item name.
+        // Require both complete sets, speaker order and choice counts.
+        const speakers = ['exchange','reception','waiter','guard','gambler','customer'];
+        const first = [
+            ['Cash for chips?','Welcome!','Something to drink?','Everything is under','I feel lucky','What a nice place!'],
+            ['¿Efectivo por fichas?','¡Bienvenido!','¿Algo de tomar?','Todo está bajo','¡Hoy me siento','¡Qué lugar tan bonito!']
+        ];
+        const guide = read('item.sando.casino_guide.name','Casino Guide',true);
+        const blocks = langs.map((lang,i) => {
+            const saved = i ? 'Guardado.' : 'Saved.';
+            const start = pairs.findIndex(([s]) => s === saved);
+            const seq = pairs.slice(start,start+8).map(p => p[0]);
+            if (start < 0 || seq.length !== 8 || seq[7] !== (i ? 'Guía del Casino' : 'Casino Guide')) return;
+            const sizes = [3,3,3,4,4,4];
+            const rows = ['mgr.done', ...speakers.map(s => 'say.'+s)].map((k,j) => entry(seq[j],lang,k));
+            if (!rows.every(r => r?.baked) || !guide || (guide === 'Casino Guide' ?
+                rows[6].text.includes('|') : rows[6].text !== guide) ||
+                !sizes.every((n,j) => seq[j+1].startsWith(first[i][j]) && seq[j+1].split('|').length === n &&
+                    rows[j].text.split('|').length === n && rows[j].text.split('|').every(v => v.trim()))) return;
+            return rows;
+        });
+        if (blocks[0] && blocks[1] && blocks[0].every(({text,saved},i) =>
+            blocks[1][i].text === text && (text === saved || text === blocks[1][i].saved))) {
+            for (const [i,s] of speakers.entries()) {
+                for (const [j,list] of blocks.entries()) {
+                    const {text,saved} = list[i+1];
+                    const label = text === saved ? list[i].text : saved;
+                    if (label.split('|').every(simple)) dialogue.push([langs[j],'say.'+s,text,label]);
+                }
+            }
+        }
+        if (captions.length || dialogue.length || points.length) return {captions,dialogue,points};
+    };
+
+    // #481. The point editor has its own CASINO table and uses the
+    // world language. Match both the entity ID and the registered choice.
+    NS.patchBtaPeoplePoints = (script,points) => {
+        if (!points?.length || !script || script.includes('__lfmcChoice')) return script;
+        const {ast,pairs} = btaActionRegistrations(script) || {};
+        if (!ast) return script;
+        const button = btaEquipmentButton(ast,script,true);
+        if (!button) return script;
+        const choices = ast.body.flatMap(n => n.kind === 'const' ? n.declarations : [])
+            .find(d => d.id.name === 'CASINO')?.init?.elements;
+        if (!choices) return script;
+        const verified = points.filter(([id,source,,key]) => {
+            const rows = choices.filter(n => n?.elements?.[0]?.value === id);
+            const hits = pairs.filter(([s,k]) => s === source || k === key && k !== 'entity.'+id+'.name');
+            return rows.length === 1 && rows[0].elements.length === 3 &&
+                rows[0].elements.slice(1).some(n => isStr(n) && n.value === source) &&
+                hits.length === 1 && hits[0][0] === source && hits[0][1] === key;
+        });
+        if (!verified.length) return script;
+        const original = script.slice(button.start,button.end);
+        const rows = verified.map(([id,s,k]) => [id,s,k]);
+        return script.slice(0,button.start)+`(value => {
+        if (type !== "casino") return value;
+        const __lfmcChoice = ${JSON.stringify(rows)}.find(r => r[0] === o[0] && r[1] === o[1]);
+        if (!__lfmcChoice) return value;
+${btaReadLocale}
+        return !locale || locale === "zh_cn" ? {translate:__lfmcChoice[2]} : value;
+    })(${original})`+script.slice(button.end);
+    };
+
+    NS.patchBtaCasinoPeople = (script,roles) => {
+        if (!script || !roles || script.includes('__lfmcNPC')) return script;
+        let ast;
+        try { ast = parse(script); } catch { return script; }
+        if (!['t','getLang'].every(k => btaBetImport(ast,k,'./core.js')) ||
+            !btaBetImport(ast,'menu','./ui.js') || !btaBetImport(ast,'pick','./mathlib.js')) return script;
+        const find = name => ast.body.map(s => s.declaration || s).find(n =>
+            n.type === 'FunctionDeclaration' && n.id?.name === name);
+        const npc = find('npcInteract'), dealer = find('exchangeMenu'), say = find('say');
+        const read = n => script.slice(n.start,n.end);
+        if (npc?.params.map(read).join() !== 'p,ent' || !npc.body.body.some(n => read(n) === 'const id = ent.typeId;') ||
+            dealer?.params.map(read).join() !== "p,who = 'exchange'" || say?.params.map(read).join() !== 'p,ent,key') return script;
+        const edits = [], titles = new Map(), speakers = new Set();
+        let safe = true;
+        const branch = n => {
+            for (let p = n.parent; p && p !== npc; n=p,p=p.parent) {
+                if (p.type !== 'IfStatement') continue;
+                if (p.consequent !== n) return;
+                return /^id === 'sando:npc_(\w+)'(?: && .*)?$/.exec(read(p.test))?.[1];
+            }
+        };
+        for (const fn of [npc,dealer,say]) walk(fn,n => {
+            if (n.type === 'Identifier' && ['t','menu','getLang','pick','say'].includes(n.name) &&
+                n.parent.callee !== n && !(n.parent === say && say.id === n) &&
+                !(n.parent.type === 'MemberExpression' && n.parent.property === n)) safe = false;
+            if (n.type !== 'CallExpression' || n.arguments[0]?.name !== 'p') return;
+            if (fn === npc && n.callee.name === 'say') {
+                const actor = branch(n);
+                if (!actor || n.arguments[1]?.name !== 'ent' ||
+                    n.arguments[2]?.value !== 'say.'+(actor === 'receptionist' ? 'reception' : actor)) safe = false;
+                speakers.add(actor);
+            }
+            if (n.callee.name !== 'menu' || n.arguments.length < 4) return;
+            const title = n.arguments[1];
+            if (fn === dealer && read(title) === "t(p, 'npc.' + who)") {
+                if (titles.has('*')) safe = false;
+                titles.set('*',title);
+            }
+            if (fn !== npc) return;
+            const actor = branch(n);
+            if (actor && read(title) === "t(p, 'npc."+actor+"')") {
+                if (titles.has(actor)) safe = false;
+                titles.set(actor,title);
+            }
+        });
+        if (!safe) return script;
+        const {captions,dialogue} = roles;
+        for (const [actor,node] of titles) {
+            if (!captions.some(r => actor === '*' ? ['cashier','exchange'].includes(r[1]) : r[1] === actor)) continue;
+            const id = actor === '*' ? 'who' : JSON.stringify(actor);
+            edits.push([node,'__lfmcNPC(p, '+id+', '+read(node)+')']);
+        }
+        const rt = /^\/\/ ---- i18n runtime \(auto-generated\) ----\r?\nconst (\w+) = /m.exec(script)?.[1];
+        let chat = false, speaker = false;
+        if (rt && speakers.size === 6 && say.body.body.length === 3) {
+            const [a,b,c] = say.body.body;
+            const good = read(a) === "const name = t(p, 'npc.' + ent.typeId.split(':')[1].replace('npc_', ''));" &&
+                read(b) === "const lines = t(p, key).split('|');" &&
+                read(c) === "p.sendMessage({ rawtext: [{ text: `§e` }, "+rt+".T(name), { text: `§r: ` }, "+rt+".T(pick(lines))] });";
+            if (good) {
+                if (captions.some(r => r[3].text && speakers.has(r[1]))) {
+                    speaker = true;
+                    const node = c.expression.arguments[0].properties[0].value.elements[1];
+                    edits.push([node,"__lfmcNPC(p, key === 'say.reception' ? 'receptionist' : key.slice(4), name, "+read(node)+")"]);
+                }
+                if (dialogue.length) {
+                    const node = b.declarations[0].init.callee.object;
+                    edits.push([node,"__lfmcNPCSpeech(p, key, "+read(node)+")"]);
+                    chat = true;
+                }
+            }
+        }
+        if (!edits.length) return script;
+        for (const [node,value] of edits.sort((a,b)=>b[0].start-a[0].start))
+            script = script.slice(0,node.start)+value+script.slice(node.end);
+        const used = captions.filter(r => titles.has(r[1]) || titles.has('*') && ['cashier','exchange'].includes(r[1]) ||
+            speaker && speakers.has(r[1]));
+        if (used.length) script += `
+function __lfmcNPC(p, actor, value, fallback = value) {
+    const rows = ${JSON.stringify(used)};
+    const row = rows.find(r => r[1] === actor && r[2] === value && r[0] === getLang(p));
+    if (!row) return fallback;
+${btaReadLocale}
+    return row[3].text || !locale || locale === "zh_cn" ? row[3] : fallback;
+}
+`;
+        if (chat) script += `
+function __lfmcNPCSpeech(p, key, value) {
+    const rows = ${JSON.stringify(dialogue)};
+    const row = rows.find(r => r[1] === key && r[2] === value && r[0] === getLang(p));
+    return row ? row[3] : value;
+}
+`;
+        return script;
     };
 
     // #480. Only the actual rules and payout dialogs and the matching
