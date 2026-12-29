@@ -4,6 +4,12 @@ Grouped by date; each day shows the last version of that day (the current versio
 
 [简体中文](CHANGELOG.md)
 
+## 2026.12.29-271 (2026-12-29)
+
+### Fixed
+
+- Correct buy and cash-out actions, bank and vault transfers, cashier controls, amount prompts and packing notices in older BTA6 translations. Keep the matching source action for missing Chinese-only rows and preserve annotated edits without changing transactions (#486).
+
 ## 2026.12.28-270 (2026-12-28)
 
 ### Fixed

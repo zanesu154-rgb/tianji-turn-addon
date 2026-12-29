@@ -11679,6 +11679,47 @@ ${btaReadLocale}
 `;
     };
 
+    // #486. A missing current translation can swap actions before the menu
+    // is generated. Match the complete order of both author blocks, the
+    // conversion rate, receipt formats and the press denominations.
+    NS.btaCashHistory = (dict,ui,history) => {
+        const starts = [...history].filter(([k,v]) =>
+            /^script\.lang\.str_\d+$/.test(k) && /^1 [^=|]+ = 1 [^=|]+$/.test(v))
+            .map(([k]) => +k.split('_').pop()).sort((a,b) => a-b);
+        if (starts.length !== 2 || NS.btaNoBetSources(dict,ui).length !== 2) return;
+        const labels = ['ex.','bank.','vault.','press.'].flatMap(p => btaCashTerms.filter(t => t[0].startsWith(p)));
+        const table = dict.body.flatMap(n => n.declaration?.declarations || []).find(d => d.id.name === 'L')?.init;
+        const blocks = dict.body.flatMap(n => n.type === 'VariableDeclaration' ? n.declarations : []);
+        if (table?.properties?.length !== 2 || !['en','es'].every((lang,i) => {
+            if (!table.properties.some(p => !p.computed && propKey(p) === lang && p.value?.name === lang)) return false;
+            const rows = blocks.find(d => d.id.name === lang)?.init?.properties || [];
+            const first = rows.findIndex(p => propKey(p) === 'ex.body');
+            return first >= 0 && labels.every(([name,en,es],j) => {
+                const p = rows[first+j];
+                return p && !p.computed && propKey(p) === name && p.value?.value === (i ? es : en) &&
+                    rows.filter(q => !q.computed && propKey(q) === name).length === 1;
+            });
+        })) return;
+        const key = (n,i) => 'script.lang.str_'+(starts[i]+n);
+        const get = (n,i=0) => history.get(key(n,i));
+        if (starts[1]-starts[0] < labels.length || ![[4,'§a{0}'],[5,'§2{0}'],[6,'({0})'],
+            [8,'§2{0}'],[14,'§a{0}']].every(([n,s]) => get(n)?.includes(s)) ||
+            !['$50','$100','$500','$1000'].every(s => get(19)?.includes(s))) return;
+        const groups = [[1,2,3],[9,10],[11,12],[15,16,17]];
+        const fields = [], evidence = [];
+        for (const [n,row] of labels.entries()) {
+            const missing = [0,1].filter(i => !get(n,i) || get(n,i) === row[i+1]);
+            if (missing.length) {
+                const group = groups.find(g => g.includes(n));
+                if (!group || fields.length) return;
+                for (const i of missing)
+                    for (const j of group) fields.push([key(j,i),labels[j][i+1]]);
+            } else if (n !== 2 && get(n) !== get(n,1)) return;
+            evidence.push(key(n,0),key(n,1));
+        }
+        if (fields.length) return {fields,evidence,displaced:new Map()};
+    };
+
     // #484. In a Chinese-only import, omitting just the block label lets
     // its opposite claim the empty slot. Verify both languages of the
     // admin group before reserving the original pair for that language.
@@ -12313,6 +12354,352 @@ function __lfmcPickupNotice(p, key, args, value) {
 ${btaReadLocale}
     return row[4] || !locale || locale === 'zh_cn' ?
         {rawtext:[{text:PREFIX},{text:row[3]}]} : value;
+}
+`;
+        }
+        return {script,core};
+    };
+
+    const btaCashTerms = [
+        ['ex.body','1 sandollar = 1 chip value.','1 sandollar = 1 de valor en fichas.'],
+        ['ex.buy','Buy chips','Comprar fichas'],
+        ['ex.sell','Cash out chips','Cambiar fichas a sandollars'],
+        ['ex.pack','Pack my cash into bundles','Armar fajos con mi efectivo'],
+        ['ex.bought','You bought §a{0}§r in chips.','Compraste §a{0}§r en fichas.'],
+        ['ex.sold','You got §2{0}§r in sandollars.','Recibiste §2{0}§r en sandollars.'],
+        ['ex.packed','Your cash ({0}) is now packed in bundles.','Tu efectivo ({0}) ahora está en fajos.'],
+        ['bank.title','Casino Bank','Banco del Casino'],
+        ['bank.body','Bank: §2{0}','Banco: §2{0}'],
+        ['bank.deposit','Deposit sandollars','Depositar sandollars'],
+        ['bank.withdraw','Withdraw sandollars','Retirar sandollars'],
+        ['bank.deposited','Deposited §2{0}§r.','Depositaste §2{0}§r.'],
+        ['bank.withdrew','Withdrew §2{0}§r.','Retiraste §2{0}§r.'],
+        ['press.title','Money Press','Prensa de Fajos'],
+        ['press.body','Packs all your sandollars into the biggest bundles ($50, $100, $500, $1000).','Convierte todos tus sandollars en los fajos más grandes ($50, $100, $500, $1000).'],
+        ['pickup_busy','Someone is using this machine.','Alguien está usando esta máquina.'],
+        ['pickup_locked','Picking up machines is disabled by the casino admin.','El admin del casino desactivó recoger máquinas.'],
+        ['custom_amount','Or type an amount','O escribe una cantidad'],
+        ['custom_hint','example: 150','ejemplo: 150'],
+        ['need_50','Hold at least 50 sandollars to make a $50 bundle.','Sostén al menos 50 sandollars para hacer un fajo de $50.'],
+        ['packed_50','You made a §e$50 bundle§r.','Hiciste un §efajo de $50§r.'],
+        ['vault.title','Chip Vault','Bóveda de Fichas'],
+        ['vault.body','Vault: §a{0}','Bóveda: §a{0}'],
+        ['vault.deposit','Save chips','Guardar fichas'],
+        ['vault.withdraw','Take chips','Sacar fichas'],
+        ['vault.done','Done.','Listo.'],
+        ['cashier.body','How can I help you?','¿En qué te ayudo?'],
+        ['cashier.exchange','Exchange chips','Cambiar fichas'],
+        ['npc.customer','Guest','Cliente'],
+        ['npc.guard','Guard','Guardia'],
+        ['music_off','Casino music: OFF','Música del casino: APAGADA'],
+        ['rec.body','Welcome to LuckyCraft: Jackpot Empire!','¡Bienvenido a LuckyCraft: Jackpot Empire!'],
+        ['rec.guide','Get a Casino Guide','Recibir Guía del Casino']
+    ];
+    function btaReceiptGap(number,history) {
+        const id = n => 'script.lang.str_'+n;
+        const [pay,take,saved,vault,balance] = ['bank.deposit','bank.withdraw',
+            'bank.deposited','vault.title','vault.body'].map(number);
+        if (pay+1 === take && take+1 === saved && saved+2 === vault && vault+1 === balance &&
+            history.get(id(saved))?.includes('§2{0}') && history.get(id(balance))?.includes('§a{0}'))
+            return id(saved+1);
+    }
+
+    // A retained note can match an unrelated wager during the dry
+    // run. Check the separate, registered receipt before excluding it.
+    NS.btaReturnedCash = (source,history,unique) => {
+        const held = [];
+        for (const i of [1,2]) {
+            const number = field => {
+                const text = btaCashTerms.find(row => row[0] === field)[i];
+                const hits = [...source].filter(([k,v]) => /^script\.lang\.str_\d+$/.test(k) && v === text);
+                if (hits.length === 1 && unique(hits[0][0])) return +hits[0][0].split('_').pop();
+            };
+            const key = btaReceiptGap(number,history);
+            if (key && !source.has(key) && history.has(key) && number('bank.withdrew') > 0) held.push(key);
+        }
+        return held;
+    };
+
+
+    // A marked Chinese-only export can strand an annotated line
+    // in the bank, amount or cashier controls. Retain
+    // it in that file only. A gap never assigns the line to a button.
+    NS.btaCashDrafts = (script,history) => {
+        const table = btaCasinoDictionary(script), held = [];
+        if (!table) return held;
+        const id = n => 'script.lang.str_'+n;
+        for (const [i,lang] of table.langs.entries()) {
+            const number = field => {
+                const label = btaCashTerms.find(t => t[0] === field)[i+1];
+                if (table.literal(lang,field) !== label) return;
+                const rows = table.pairs.filter(r => r[0] === label);
+                const key = rows[0]?.[1];
+                if (rows.length === 1 && table.pairs.filter(r => r[1] === key).length === 1 &&
+                    /^script\.lang\.str_\d+$/.test(key)) return +key.split('_').pop();
+            };
+            const receipt = btaReceiptGap(number,history);
+            if (receipt) held.push(receipt);
+            const [busy,input,hint,need,packed] =
+                ['pickup_busy','custom_amount','custom_hint','need_50','packed_50'].map(number);
+            if (!(input > busy && input < hint && hint+1 === need && need+1 === packed &&
+                /^\D+150$/.test(history.get(id(hint))) && /50.+\$50/.test(history.get(id(need))) &&
+                history.get(id(packed))?.includes('§e$50'))) continue;
+            if (hint-busy === 3) held.push(id(input === busy+1 ? busy+2 : busy+1));
+            const [change,welcome,guide] = ['cashier.exchange','rec.body','rec.guide'].map(number);
+            if (change+1 === welcome && guide-welcome === 3)
+                held.push(id(welcome+1),id(welcome+2));
+        }
+        return held;
+    };
+
+    // #486. Verify both author dictionaries and the roles of the
+    // controls before interpreting a pretranslated money menu.
+    NS.btaCashLabels = (script,read,word,notes = new Map(),sameTitle) => {
+        const source = btaCasinoDictionary(script,read);
+        if (!source) return;
+        const {langs,entry} = source, fields = new Map();
+        for (const [field,en,es] of btaCashTerms)
+            fields.set(field,langs.map((lang,i) => {
+                const row = entry(i ? es : en,lang,field);
+                if (row && (row.baked || !notes.get(row.key)?.tail)) return row;
+            }));
+        const same = (a,b) => a && a === b ? a : undefined;
+        const paired = (a,b) => same(word(a),word(b));
+        const equal = k => same(...fields.get(k).map(r => r?.value));
+        const find = (k,test) => fields.get(k).find(r => r && test(r.value))?.value;
+        const press = read('tile.sando:money_press.name','Money Press');
+        const done = paired('§aDone.','§aHecho.')?.replace(/^§a/,'');
+        const casino = word('Casino'), bank = paired('Bank','Banco');
+        const chips = paired('Casino chips','Fichas del casino');
+        const token = casino && chips?.startsWith(casino) ? chips.slice(casino.length) : undefined;
+        const bill = paired('Cash','Efectivo'), buy = paired('Buy','Comprar');
+        const unit = same(read('item.sando:sandollars.name','Sandollars'),
+            read('item.sando.sandollars.name','Sandollars'));
+        const named = (key,name) => name && find(key,s => s === name);
+        const receipt = s => !!bill && s.includes(bill) && s.includes('({0})') && !s.includes('§');
+        const bundle = find('ex.bought',receipt) || find('ex.pack',receipt);
+        const locked = named('vault.withdraw',press);
+        const complete = named('vault.deposit',done);
+        const button = find('vault.title',s => token && s.endsWith(token) && s !== chips);
+        const action = button?.slice(0,-token.length);
+        const saving = action && unit && equal('bank.deposited')?.includes(action+' §2{0}');
+        const deposit = saving ? action+unit : equal('bank.deposit');
+        const mislabeled = named('bank.title',deposit);
+        const example = find('need_50',s => /^\D+150$/.test(s));
+        if ([bundle,locked,complete,mislabeled,example].filter(Boolean).length < 3) return;
+
+        const reliable = token && [5,10].every(n =>
+            read('item.sando.chip_'+n+'.name','Casino Chip $'+n) === chips+' $'+n);
+        const phrase = reliable && buy ? buy+token : undefined;
+        const purchase = named('npc.customer',phrase) || named('npc.guard',phrase);
+        const withdraw = find('bank.withdraw',s => unit && s.endsWith(unit) && s !== deposit);
+        const take = withdraw?.slice(0,-unit.length);
+        const wrong = s => !!(reliable && unit && s.includes(token) && s.endsWith(unit));
+        const cashout = find('ex.sell',wrong) || find('ex.buy',wrong);
+        const pack = read('item.sando.bundle_50.name','$50 Sandollar Bundle');
+        const suffix = unit && pack?.startsWith('$50 '+unit) && pack.slice(unit.length+4);
+        const packed = s => !!bill && s.includes(bill) && !!suffix && s.endsWith(suffix) && !/[{}§]/.test(s);
+        const packing = find('ex.pack',packed) || find('ex.sell',packed);
+        const keep = reliable && action && (saving || unit && deposit === action+unit) ? button : undefined;
+        const vault = equal('vault.body')?.match(/^(.+?)[^a-z0-9\s]\s*§a(?:\{0\}|%1\$s)$/i)?.[1];
+        const size = s => s.includes('$50') && s.includes('$100') && s.includes('$500') && s.includes('$1000');
+        const sizes = find('vault.done',size);
+        const dialogue = equal('rec.body');
+        const guide = equal('rec.guide');
+        const sale = equal('ex.sold');
+        const menu = s => !!token && s.endsWith(token) && s.length >= token.length+2 &&
+            [cashout,sale].some(x => x?.includes(s.slice(0,-token.length)));
+        const exchange = find('press.body',menu) || find('press.title',menu) ||
+            find('cashier.body',menu) || find('ex.pack',menu);
+        const fifty = find('packed_50',s => /50.+\$50/.test(s));
+        const success = find('music_off',s => s.includes('§e$50') && s.includes('§r'));
+        const hint = find('custom_hint',s => !/[\d§{}]/.test(s));
+        const allowed = find('custom_hint',s => /^\D+150$/.test(s));
+        const unavailable = [...fields.get('pickup_busy'),...fields.get('pickup_locked')]
+            .map(r => r?.value).filter(s => s && s.length >= 5);
+        const busy = s => unavailable.some(v => v !== s && s.endsWith(v.slice(-3)) && v.length > s.length);
+        const options = [], messages = [];
+        for (const [i,lang] of langs.entries()) {
+            const get = k => fields.get(k)[i];
+            const add = (k,match,replacement,status = false) => {
+                const r = get(k);
+                if (!r || !match || !match(r.value)) return;
+                const label = r.baked && r.text !== r.saved ? r.saved : replacement || r.source;
+                const param = r.source.includes('{0}');
+                if (param && !r.baked || !label || label === r.value ||
+                    param && label.split('{0}').length !== 2 ||
+                    /[{}%\r\n|]|\\n|~LINEBREAK~/.test(label.replace('{0}',''))) return;
+                (status ? messages : options).push([lang,k,r.text,label,r.baked,r.key]);
+            };
+            const is = name => name && (s => s === name);
+            add('ex.buy',s => packed(s) || wrong(s),purchase);
+            add('ex.sell',packed,cashout);
+            add('ex.pack',s => receipt(s) || menu(s),packing);
+            add('ex.body',s => packed(s) || token && s.startsWith(token) && !s.includes('='),null);
+            add('ex.bought',receipt,null,true);
+            add('ex.packed',s => !!bank && s.startsWith(bank) && s.includes('§2{0}'),bundle,true);
+            add('bank.title',is(deposit),casino && bank && casino+bank);
+            if (saving) add('bank.deposit',is(withdraw),deposit);
+            add('bank.withdrew',s => s.endsWith('§a{0}'),null,true);
+            add('vault.title',is(keep),vault && token+vault);
+            add('vault.deposit',s => s === done || s === press,keep);
+            add('vault.withdraw',s => s === press || s === done || size(s),keep && take && take+token);
+            add('vault.done',s => size(s) || s === press || /[?？]$/.test(s),done,true);
+            add('press.title',s => menu(s) || /[?？]$/.test(s),press);
+            add('press.body',menu,sizes);
+            add('cashier.body',s => s === dialogue || menu(s),find('press.title',s => /[?？]$/.test(s)) ||
+                find('vault.done',s => /[?？]$/.test(s)));
+            add('cashier.exchange',s => guide?.length >= 4 && s.endsWith(guide.slice(-4)),exchange);
+            add('custom_amount',busy,hint);
+            add('custom_hint',is(hint),example || allowed);
+            add('need_50',is(example),fifty,true);
+            add('packed_50',is(fifty),success,true);
+        }
+
+        // Switching a Chinese-only export to bilingual can put the pack
+        // action on the press title's key. Do not take the other key back
+        // from Doubles or change the title used by the block.
+        if (!fields.get('ex.pack')[0] && packing && press) {
+            const label = source.literal('en','ex.pack'), title = source.literal('en','press.title');
+            const registered = s => {
+                const hits = source.pairs.filter(r => r[0] === s), key = hits[0]?.[1];
+                if (hits.length === 1 && source.pairs.filter(r => r[1] === key).length === 1) return key;
+            };
+            const key = registered(label), other = registered('Doubles (x{0})');
+            const displaced = k => {
+                const text = read(k,title);
+                // With edited receipts the press title may contain the
+                // cashier question and both cashiers the welcome line.
+                return menu(text || '') || !!dialogue && equal('cashier.body') === dialogue &&
+                    menu(equal('press.body') || '') && /^[^{}§%\r\n|]+[?？]$/.test(text);
+            };
+            if (label === 'Pack my cash into bundles' && title === 'Money Press' &&
+                source.literal('es','press.title') === 'Prensa de Fajos' && !notes.get(key)?.tail &&
+                source.pairs.filter(r => r[1] === 'tile.sando:money_press.name')
+                    .map(r => r[0]).sort().join('|') === 'Money Press|Prensa de Fajos' &&
+                [key,other].every(k => /^script\.lang\.str_\d+$/.test(k)) &&
+                receipt(read(other,label) || '') && displaced(key))
+                options.push(['en','ex.pack',label,packing,false,key,!!sameTitle?.(key,title)]);
+        }
+        if (options.length || messages.length) return {options,messages};
+    };
+    NS.patchBtaCash = (script,core,labels) => {
+        if (!labels || !script || !core || script.includes('__lfmcCash') || core.includes('__lfmcCash')) return;
+        let ast, util;
+        try { ast = parse(script); util = parse(core); } catch { return; }
+        const named = (tree,id) => tree.body.map(n => n.declaration || n)
+            .find(n => n.type === 'FunctionDeclaration' && n.id?.name === id);
+        if (!['getLang','msg','t'].every(k => btaBetImport(ast,k,'./core.js')) ||
+            !['balanceLine','menu'].every(k => btaBetImport(ast,k,'./ui.js'))) return;
+        const raw = n => n && script.slice(n.start,n.end);
+        const required = [
+            ['exchangeMenu','if (v && takeCash(p, v)) { giveValue(p, CHIPS, v);',
+                'if (v && takeChips(p, v)) { giveValue(p, CASH, v);'],
+            ['bankMenu',"setNum(p, 'sando:bank', now - v); giveValue(p, CHIPS, v);",
+                "setNum(p, 'sando:bank', getNum(p, 'sando:bank') + v);"],
+            ['vaultMenu',"setNum(p, 'sando:vault', now - v); giveValue(p, CHIPS, v);",
+                "setNum(p, 'sando:vault', getNum(p, 'sando:vault') + v);"],
+            ['pressMenu','packCash(p)'],['packHeld',"if (it.amount < 50) { msg(p, 'need_50'); return; }"],
+            ['askAmount','Math.floor(Math.min(v, max) / step) * step','.textField('],
+            ['npcInteract',"if (c === 0) return exchangeMenu(p, 'cashier');"]
+        ];
+        if (!required.every(([name,...marks]) => {
+            const fn = named(ast,name);
+            return fn?.params[0]?.name === 'p' && marks.every(mark => raw(fn).includes(mark));
+        })) return;
+        const sites = {
+            exchangeMenu: ['ex.buy','ex.sell','ex.pack'],
+            bankMenu: ['bank.title','bank.deposit','ex.buy'],
+            vaultMenu: ['vault.title','vault.deposit','vault.withdraw'],
+            pressMenu: ['press.title','ex.pack'],
+            askAmount: ['custom_amount','custom_hint'],
+            npcInteract: ['cashier.exchange','bank.title','vault.title']
+        };
+        const {options,messages} = labels;
+        const needed = k => options.some(r => r[1] === k);
+        const edits = [];
+        for (const [name,keys] of Object.entries(sites)) {
+            const fn = named(ast,name);
+            walk(fn,n => {
+                if (n.type !== 'CallExpression' || n.arguments[0]?.name !== 'p') return;
+                const [,id,body] = n.arguments;
+                if (n.callee.name === 't' && n.arguments.length === 2 && keys.includes(id?.value) && needed(id.value)) {
+                    const p = n.parent;
+                    const field = p.callee?.property?.name === 'M' && p.arguments[0] === n &&
+                        p.parent?.callee?.property?.name === 'textField';
+                    const title = ['menu','askAmount'].includes(p.callee?.name) && p.arguments[1] === n;
+                    const button = p.elements?.[0] === n && p.elements.length === 2 &&
+                        p.parent?.parent?.callee?.name === 'menu';
+                    if (name === 'askAmount' ? field : title || button)
+                        edits.push([n.start,n.end,'__lfmcCashChoice(p,'+raw(id)+','+raw(n)+')']);
+                }
+                if (n.callee.name !== 'menu' || !body) return;
+                const k = {exchangeMenu:'ex.body',pressMenu:'press.body',npcInteract:'cashier.body'}[name];
+                if (!k || !needed(k) || !raw(body).startsWith("t(p, '"+k+"') + '\\n\\n' + balanceLine(p")) return;
+                const previous = n.arguments[4];
+                if (n.arguments.length === 4)
+                    edits.push([n.end-1,n.end-1,", __lfmcCashMap(p,'"+k+"')"]);
+                else if (n.arguments.length === 5 && previous.name === '__lfmcMapBalance')
+                    edits.push([previous.start,previous.end,"__lfmcCashMap(p,'"+k+"',"+previous.name+")"]);
+            });
+        }
+        for (const [a,b,v] of edits.sort((a,b) => b[0]-a[0])) script = script.slice(0,a)+v+script.slice(b);
+        if (edits.length) script += `
+function __lfmcCashRow(p, key) {
+    const rows = ${JSON.stringify(options)};
+    const row = rows.find(r => r[1] === key && r[0] === getLang(p));
+    if (!row) return;
+${btaReadLocale}
+    if (row[4] || !locale || locale === 'zh_cn') return row;
+    if (row[6]) return [...row.slice(0,3),row[2]];
+}
+function __lfmcCashChoice(p, key, value) {
+    const row = __lfmcCashRow(p,key);
+    return row && row[2] === value ? {text:row[3]} : value;
+}
+function __lfmcCashMap(p, key, balance) {
+    return value => {
+        const body = typeof balance === 'function' ? balance(value) : value;
+        const row = __lfmcCashRow(p,key);
+        if (!row) return body;
+        if (typeof body === 'string' && body.startsWith(row[2]+'\\n\\n'))
+            return row[3]+body.slice(row[2].length);
+        const first = body?.rawtext?.[0];
+        if (!first || first.translate !== row[5] && first.text !== row[2]) return body;
+        return {...body,rawtext:[{text:row[3]},...body.rawtext.slice(1)]};
+    };
+}
+`;
+        if (messages.length) {
+            const msg = named(util,'msg');
+            if (!msg) return;
+            const body = n => n && core.slice(n.start,n.end);
+            const flag = msg.body.body[0]?.block?.body?.[0];
+            const call = flag?.consequent?.expression;
+            const arg = call?.arguments?.[0];
+            const rt = /^\/\/ ---- i18n runtime \(auto-generated\) ----\r?\nconst (\w+) = /m.exec(core)?.[1];
+            const prefix = '§6[§eLuckyCraft§6]§r ';
+            const native = rt+'_playerChat(p, (PREFIX + t(p, key, ...args)), '+JSON.stringify(prefix)+')';
+            const baked = '{ rawtext: [{ text: PREFIX }, '+rt+'.T(t(p, key, ...args))] }';
+            const matches = s => body(arg) === s || body(arg) === '__lfmcPickupNotice(p, key, args, '+s+')';
+            const chat = matches(native);
+            if (chat && !util.body.some(n => n.type === 'ImportDeclaration' && n.source.value === '@minecraft/server' &&
+                n.specifiers.some(s => s.imported?.name === 'Player' && s.local.name === rt+'_ChatPlayer'))) return;
+            if (!rt || !core.includes("export const PREFIX = '"+prefix+"';") ||
+                msg.params.map(body).join() !== 'p,key,...args' ||
+                body(flag?.test) !== 'valid(p)' || body(call?.callee) !== 'p.sendMessage' ||
+                call.arguments.length !== 1 || (!chat && !matches(baked))) return;
+            core = core.slice(0,arg.start)+'__lfmcCashNotice(p, key, args, '+body(arg)+')'+core.slice(arg.end);
+            core += `
+function __lfmcCashNotice(p, key, args, value) {
+    const rows = ${JSON.stringify(messages)};
+    const row = rows.find(r => r[1] === key && r[0] === getLang(p));
+    if (!row${chat?' || !(p instanceof '+rt+'_ChatPlayer)':''}) return value;
+    if (args.length !== +row[2].includes('{0}')) return value;
+${btaReadLocale}
+    if (!row[4] && locale && locale !== 'zh_cn') return value;
+    const text = args.length ? row[3].replace('{0}',() => String(args[0])) : row[3];
+    return {rawtext:[{text:PREFIX},{text}]};
 }
 `;
         }
