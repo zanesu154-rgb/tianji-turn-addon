@@ -1436,6 +1436,22 @@
                 };
                 const options = rouletteOptions.get(casinoDictionary);
                 const english = languages.get('en_US');
+                if (opt._alignDry && english?.raw.includes(MARK) &&
+                    NS.btaCasinoHasLanguage(scriptInfos.get(folder+'casino/core.js')?.ast) &&
+                    NS.btaNoBetSources(scriptInfos.get(casinoDictionary)?.ast,
+                        scriptInfos.get(folder+'casino/ui.js')?.ast).length === 2) {
+                    const notes = NS.langNotes(zh.raw,MARK);
+                    const source = parseLang(english.raw.slice(english.raw.indexOf(MARK)));
+                    const held = NS.btaReturnedCash(source,historical,key =>
+                        !authorKeys.has(key) && uniqueBallLine(english,key));
+                    for (const key of held) {
+                        if (!notes.get(key)?.tail || !historical.get(key)?.trim() || !uniqueBallLine(zh,key) ||
+                            authorKeys.has(key) || ctx.referenced.has(key) ||
+                            [...packLangs.values()].some(tables => [...tables.values()].some(t =>
+                                t !== zh && t.map.has(key)))) continue;
+                        ctx.referenced.set(key,casinoDictionary);
+                    }
+                }
                 if (options?.tickets && english?.raw.includes(MARK) && scriptInfos.has(folder+'casino/ui.js') &&
                     NS.btaCasinoHasLanguage(scriptInfos.get(folder+'casino/core.js')?.ast) &&
                     NS.btaWagerMenu(await fs.readText(folder+'casino/ui.js'))) {
@@ -1490,9 +1506,12 @@
                     }
                 } else protect(casinoDictionary,numbers);
                 protect(bankDictionary, NS.btaNavigationHistory(scriptInfos.get(bankDictionary)?.ast, historical));
-                if (opt.injectRuntime && NS.btaCasinoHasLanguage(scriptInfos.get(folder+'casino/core.js')?.ast))
+                if (opt.injectRuntime && NS.btaCasinoHasLanguage(scriptInfos.get(folder+'casino/core.js')?.ast)) {
                     protect(casinoDictionary, NS.btaPickupHistory(scriptInfos.get(casinoDictionary)?.ast,
                         scriptInfos.get(folder+'casino/ui.js')?.ast, historical));
+                    protect(casinoDictionary, NS.btaCashHistory(scriptInfos.get(casinoDictionary)?.ast,
+                        scriptInfos.get(folder+'casino/ui.js')?.ast, historical));
+                }
                 protect(casinoDictionary, NS.btaCasinoControlHistory(scriptInfos.get(casinoDictionary)?.ast,
                     scriptInfos.get(folder+'casino/ui.js')?.ast, historical));
             }
@@ -3241,6 +3260,17 @@
                         // the author registration for all other languages.
                         const pointFile = folder+'npcpoints.js', aliases = new Map();
                         const people = casinoLang || await fs.readText(casinoDict);
+                        const notes = NS.langNotes(received.raw, MARK);
+                        for (const key of NS.btaCashDrafts(people,received.map)) {
+                            if (!notes.get(key)?.tail || !received.map.get(key)?.trim() ||
+                                !ctx.prevKeys.has(key) || !uniqueBallLine(received,key) ||
+                                authorKeys.has(key) || ctx.claimed.has(key) || ctx.referenced.has(key) ||
+                                ctx.keyFiles.has(key) || ctx.entries.has(key) ||
+                                [...packLangs.values()].some(langs => [...langs.values()].some(t =>
+                                    t !== received && t.map.has(key)))) continue;
+                            ctx.claimed.add(key);
+                            ctx.hiddenKeys.add(key);
+                        }
                         const en = input.get('en_US');
                         if (en?.raw.includes(MARK)) {
                             const ast = scriptInfos.get(pointFile)?.ast;
@@ -4382,7 +4412,9 @@
                         if (uniqueBallLine(zh,key)) return value;
                         // A duplicated, byte-identical old label still reverses
                         // the setting. Never choose among conflicting edits.
-                        if (source === 'Block survival pickup' || source === 'Bloquear recoger en supervivencia') {
+                        if (source === 'Block survival pickup' || source === 'Bloquear recoger en supervivencia' ||
+                            source === 'Buy chips' || source === 'Comprar fichas' ||
+                            source === '1 sandollar = 1 chip value.' || source === '1 sandollar = 1 de valor en fichas.') {
                             const copies = zh.raw.split(/\r?\n/).filter(s => s.includes('=') &&
                                 s.slice(0,s.indexOf('=')).trim() === key);
                             if (copies.length > 1 && copies.every(s => s === key+'='+value)) return value;
@@ -4398,6 +4430,15 @@
                     if (result) {
                         pending.set(path,result.script);
                         pending.set(casinoCore,result.core);
+                    }
+                    const cashLabels = NS.btaCashLabels(people,read,word,NS.langNotes(zh.raw,MARK),
+                        (key,title) => tables.every(([locale,map]) =>
+                            locale === 'zh_CN' || !map.has(key) || map.get(key) === title));
+                    const cashScripts = cashLabels && NS.patchBtaCash(pending.get(path) || script,
+                        pending.get(casinoCore) || core,cashLabels);
+                    if (cashScripts) {
+                        pending.set(path,cashScripts.script);
+                        pending.set(casinoCore,cashScripts.core);
                     }
                     const roles = NS.btaCasinoPeople(people,read,word,aliases);
                     if (roles) {
