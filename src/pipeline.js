@@ -4281,6 +4281,33 @@
                 const zh = input.get('zh_CN'), entry = output.find(t => t.locale === 'zh_CN');
                 if (!entry) continue;
                 const clean = s => s?.replace(/\\n/g,'\n').replace(/%([12])\$s/g,(_,n) => '{'+(n-1)+'}');
+                const dice = scripts.find(s => s.file === 'games/dice.js');
+                const english = input.get('en_US');
+                if (convertedScripts.has(casinoDict) && dice && convertedScripts.has(dice.path) &&
+                    english?.raw.includes(MARK)) {
+                    const code = pending.get(casinoDict) || dictionary;
+                    const patched = NS.patchBtaBakedResults(code,dice.before,(key,source) => {
+                        if (ctx.entries.has(key) || !ownsControl({key,source})) return;
+                        if (!english.map.has(key)) {
+                            // A missing English line can be confirmed by the
+                            // two separate source copies in the Spanish files.
+                            if (!['es_ES','es_MX'].every(locale => {
+                                const t = input.get(locale);
+                                return t?.raw.includes(MARK) && uniqueBallLine(t,key) && t.map.get(key) === source;
+                            })) return;
+                        }
+                        if (!zh.map.has(key)) return source;
+                        const saved = zh.map.get(key);
+                        if (entry.table.get(key) !== saved) return;
+                        if (!uniqueBallLine(zh,key)) {
+                            const copies = zh.raw.split(/\r?\n/).filter(s => s.includes('=') &&
+                                s.slice(0,s.indexOf('=')).trim() === key);
+                            if (copies.length < 2 || copies.some(s => s !== key+'='+saved)) return;
+                        }
+                        return clean(saved) || source;
+                    });
+                    if (patched !== code) pending.set(casinoDict,patched);
+                }
                 const actions = NS.btaQuickPrompts(dictionary,key => {
                     const v = clean(zh.map.get(key));
                     if (v && uniqueBallLine(zh,key) && v === clean(entry.table.get(key))) return v;
