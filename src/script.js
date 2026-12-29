@@ -12072,9 +12072,13 @@ ${btaReadLocale}
         const langs = ['en','es'];
         if (!langs.every(l => property(exported,l)?.name === l)) return;
         const bindings = ast.body.flatMap(n => n.type === 'VariableDeclaration' ? n.declarations : []);
+        const dict = lang => bindings.find(d => d.id.name === lang)?.init;
+        const node = (lang,k) => property(dict(lang),k);
+        const plain = () => [exported,...langs.map(dict)].every(o =>
+            o?.type === 'ObjectExpression' && o.properties.every(p => p.kind === 'init' && !p.computed));
         const literal = (lang,k) => {
-            const v = property(bindings.find(d => d.id.name === lang)?.init,k);
-            if (v && isStr(v)) return v.value;
+            const v = node(lang,k);
+            if (isStr(v)) return v.value;
         };
         const entry = (source,lang,k) => {
             const rows = pairs.filter(r => r[0] === source);
@@ -12085,8 +12089,64 @@ ${btaReadLocale}
             const saved = read(key,source,true);
             if (saved) return {key, text, source, saved, value:text !== source ? text : saved, baked:text !== source};
         };
-        return {pairs,langs,entry,literal};
+        return {pairs,langs,entry,literal,node,plain};
     }
+
+    // #488. The older baked casino dictionary repeats the win
+    // message for a loss, and the first two Lucky Dice choices for
+    // the last two. Only replace the confirmed string literals.
+    NS.patchBtaBakedResults = (script,dice,read) => {
+        if (!dice?.includes(btaCoinOutcome)) return script;
+        let ast;
+        try { ast = parse(dice); } catch { return script; }
+        if (!['t','fmt'].every(k => btaBetImport(ast,k,'../core.js')) ||
+            !ast.body.some(n => n.type === 'VariableDeclaration' &&
+                dice.slice(n.start,n.end) === btaCoinOutcome)) return script;
+        const game = ast.body.find(n => n.type === 'ExportNamedDeclaration' &&
+            n.declaration?.id?.name === 'playLuckyDice');
+        const fn = game && dice.slice(game.start,game.end);
+        if (!fn?.startsWith('export async function playLuckyDice(p, ent) {')) return script;
+        const table = btaCasinoDictionary(script,read);
+        if (!table?.plain()) return script;
+        const wagers = fn.includes("[t(p, 'ld.over', D.over), t(p, 'ld.under', D.under), " +
+            "t(p, 'ld.seven', D.seven), t(p, 'ld.doubles', D.doubles)]") &&
+            fn.includes('const wins = [sum > 7, sum < 7, sum === 7, x === y];') &&
+            fn.includes("const names = ['ld.over', 'ld.under', 'ld.seven', 'ld.doubles'];");
+        const edits = [];
+        for (const lang of table.langs) {
+            const baked = (k,en,es) => {
+                const row = table.entry(lang === 'en' ? en : es,lang,k);
+                if (row?.baked && /^script\.lang\.str_\d+$/.test(row.key)) return row;
+            };
+            const fix = (k,row,blocked) => {
+                const saved = row.saved, rest = saved.replace('{0}','');
+                const valid = saved !== rest && rest.trim() && !/[{}%\r\n|]|\\n|~LINEBREAK~/.test(rest);
+                const label = valid && !blocked(saved) ? saved : row.source;
+                if (label !== row.text) edits.push([table.node(lang,k),JSON.stringify(label)]);
+            };
+            const win = baked('you_win','§a§lYOU WIN {0}!','§a§l¡GANAS {0}!')?.text;
+            const loss = baked('you_lose','§cYou lost {0}.','§cPerdiste {0}.');
+            if (win?.startsWith('§a§l') && win.includes('{0}') && win === loss?.text) {
+                fix('you_lose',loss,s => s.startsWith('§a') || s.startsWith('§e'));
+                const back = baked('returned','§eBet returned: {0}.','§eApuesta devuelta: {0}.');
+                if (back?.text.startsWith('§c') && back.text.includes('{0}') &&
+                    back.text !== back.saved && table.langs.every(l => table.literal(l,'returned') === back.text))
+                    fix('returned',back,s => s.startsWith('§a') || s.startsWith('§c'));
+            }
+            if (!wagers) continue;
+            const over = baked('ld.over','Over 7 (x{0})','Más de 7 (x{0})')?.text;
+            const under = baked('ld.under','Under 7 (x{0})','Menos de 7 (x{0})')?.text;
+            if (!over?.endsWith(' (x{0})') || !under?.endsWith(' (x{0})') || over === under) continue;
+            const seven = baked('ld.seven','Exactly 7 (x{0})','Exacto 7 (x{0})');
+            const pair = baked('ld.doubles','Doubles (x{0})','Dobles (x{0})');
+            const reused = s => s === over || s === under;
+            if (seven?.text === over) fix('ld.seven',seven,reused);
+            if (pair?.text === under) fix('ld.doubles',pair,reused);
+        }
+        for (const [n,v] of edits.sort((a,b) => b[0].start - a[0].start))
+            script = script.slice(0,n.start)+v+script.slice(n.end);
+        return script;
+    };
 
     // Match the role in the casino dictionary to the author's
     // resource name and spawn egg. Do not move npcpoints or item keys.
