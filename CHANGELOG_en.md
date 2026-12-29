@@ -4,6 +4,12 @@ Grouped by date; each day shows the last version of that day (the current versio
 
 [简体中文](CHANGELOG.md)
 
+## 2026.12.30-273 (2026-12-30)
+
+### Fixed
+
+- Keep player names literal on the BTA6 top winners board, including names that match items, colors or menu labels. Preserve game labels, amounts, ranks and saved data (#493).
+
 ## 2026.12.29-272 (2026-12-29)
 
 ### Fixed

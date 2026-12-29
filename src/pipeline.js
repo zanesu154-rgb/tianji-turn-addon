@@ -3188,6 +3188,10 @@
             const slotScript = pending.get(slots), casinoLang = pending.get(casinoDict), casinoAst = scriptInfos.get(casinoDict)?.ast;
             const ownsCasinoKey = ({ key }) => ctx.keyFiles.get(key)?.size === 1 && ctx.keyFiles.get(key).has(casinoDict);
             if (opt.injectRuntime && (casinoLang || convertedScripts.has(casinoDict))) {
+                const stats = casino+'stats.js';
+                const board = pending.get(stats) || (convertedScripts.has(stats) && await fs.readText(stats));
+                const ranked = NS.patchBtaLeaderNames(board);
+                if (ranked !== board) pending.set(stats,ranked);
                 const sources = casinoLang ? NS.btaNoBetSources(casinoAst, scriptInfos.get(casino + 'ui.js')?.ast) : [];
                 const fields = [];
                 for (const source of sources) {

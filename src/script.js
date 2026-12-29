@@ -14160,6 +14160,66 @@ ${btaReadLocale}
       });`);
     };
 
+    // #493. The BTA6 leaderboard passes a whole multiline string
+    // through the lookup table. Keep translated game names and the
+    // heading, but restore the literal rank and player before the amount.
+    NS.patchBtaLeaderNames = script => {
+        if (!script || script.includes('__lfmcRankNames')) return script;
+        const rt = /^\/\/ ---- i18n runtime \(auto-generated\) ----\r?\nconst (\w+) = /m.exec(script)?.[1];
+        if (!rt) return script;
+        let ast;
+        try { ast = parse(script); } catch { return script; }
+        const fn = name => ast.body.find(n => n.type === 'ExportNamedDeclaration' &&
+            n.declaration?.type === 'FunctionDeclaration' && n.declaration.id?.name === name)?.declaration;
+        const stats = fn('record'), board = fn('showTop');
+        if (!stats || !board || !['t','fmt','show'].every(k => btaBetImport(ast,k,'./core.js')) ||
+            !btaBetImport(ast,'ActionFormData','@minecraft/server-ui')) return script;
+        const raw = n => n && script.slice(n.start,n.end);
+        if (!raw(stats).includes('g.top.push({ n: p.name, v: ret - bet, g: game });')) return script;
+        const [load,lines,players,empty,render] = board.body.body;
+        if (!board.async || board.body.body.length !== 5 || board.params.length !== 1 || board.params[0].name !== 'p' ||
+            raw(load) !== 'const g = gload();' || raw(lines) !== "const lines = [t(p, 'top.body')];" ||
+            raw(players) !== "(g.top ?? []).forEach((e, i) => lines.push(`§e${i + 1}. §f${e.n} §a+${fmt(e.v)} §7(${t(p, 'game.' + e.g)})`));" ||
+            raw(empty) !== "if (!(g.top ?? []).length) lines.push(t(p, 'top.empty'));") return script;
+        const show = render?.expression?.argument;
+        if (show?.callee?.name !== 'show' || show.arguments[0]?.name !== 'p' || show.arguments.length !== 2) return script;
+        const result = show.arguments[1];
+        const body = result?.callee?.object;
+        const mapped = body?.arguments?.[0];
+        if (propName(result?.callee) !== 'button' || propName(body?.callee) !== 'body' || body.arguments.length !== 1 ||
+            raw(mapped) !== rt+".M(lines.join('\\n'))" ||
+            raw(body.callee.object) !== "new ActionFormData().title("+rt+".M(t(p, 'top.title')))") return script;
+        return script.slice(0,mapped.start)+'__lfmcRankNames('+raw(mapped)+', g.top)'+script.slice(mapped.end)+`
+function __lfmcRankNames(value, top) {
+    if (!Array.isArray(value?.rawtext) || !Array.isArray(top) || !top.length) return value;
+    const out = [], parts = value.rawtext;
+    let start = 0, rank = 0;
+    for (let i = 0; i <= parts.length; i++) {
+        if (i < parts.length && parts[i].text !== '\\n') continue;
+        const row = parts.slice(start,i);
+        const entry = top[rank-1];
+        if (entry && typeof entry.n === 'string') {
+            const prefix = '§e'+rank+'. §f';
+            const view = row.map(o => o.text ?? '\\u0000').join('');
+            const end = view.indexOf(' §a+',prefix.length);
+            if (view.startsWith(prefix) && end >= prefix.length && view.slice(prefix.length,end).includes('\\u0000')) {
+                let j = 0, offset = end;
+                while (j < row.length && offset >= (row[j].text?.length ?? 1)) {
+                    offset -= row[j++].text?.length ?? 1;
+                }
+                if (row[j]?.text) row.splice(0,j+1,{text:prefix+entry.n+row[j].text.slice(offset)});
+            }
+        }
+        out.push(...row);
+        if (i < parts.length) out.push(parts[i]);
+        start = i+1;
+        rank++;
+    }
+    return {...value, rawtext:out};
+}
+`;
+    };
+
     NS.patchBtaCasinoStats = (script, fields) => {
         const routes = {};
         for (const [site, entries] of fields) {
