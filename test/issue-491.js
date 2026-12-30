@@ -129,14 +129,15 @@ async function convert(NS,MemFS,input={},opts={}) {
         ['BP/scripts/bta/i18n.js','export const data='+JSON.stringify([...words.map(row=>row[0]),table[13][2]])+';'],
         ['BP/scripts/other.js','export class Log { sendMessage(v) { this.text = v; } }'],
         [bp+'ui.js',ui],[bp+'core.js',input.core||(input.baked?bakedCore:core)],
-        [bp+'lang.js',input.lang||dict(input.baked)],[bp+'npcs.js',input.actor||actor],[bp+'stats.js',input.stats||stats],
+        [bp+'lang.js',input.lang||dict(input.baked)],[bp+'npcs.js',input.actor||actor],
+        ...(input.noStats?[]:[[bp+'stats.js',input.stats??stats]]),
         [rp+'en_US.lang',input.en||lines(1,source)],...(input.noChinese?[]:[[rp+'zh_CN.lang',input.zh||lines(2,translation)]]),
         ...(input.extra||[])
     ]);
     await NS.runPipeline(fs,{targetLangs:['en_US','zh_CN'],injectRuntime:true,...opts});
     const read=k=>fs.files.get(k);
     const scripts=['core','lang','npcs','ui','stats'].map(k=>read(bp+k+'.js'));
-    for (const s of scripts) acorn.parse(s,{sourceType:'module',ecmaVersion:'latest'});
+    for (const s of input.noStats?scripts.slice(0,4):scripts) acorn.parse(s,{sourceType:'module',ecmaVersion:'latest'});
     return {scripts,en:read(rp+'en_US.lang'),zh:read(rp+'zh_CN.lang')};
 }
 function render(v,book) {
@@ -279,6 +280,16 @@ module.exports=async(NS,MemFS,check)=>{
         check('#491 conflicting source',!selected(await convert(NS,MemFS,{en:lines(1,source)+k+'=Other\n'})));
         const other=await convert(NS,MemFS,{stats:stats.replace('top.empty','top.empty2')});
         check('#491 unrelated leaderboard',!other.scripts[4].includes('__lfmcGuideTop'));
+        for (const [name,input] of [
+            ['missing',{noStats:true}],['empty',{stats:''}],
+            ['no strings',{stats:'export async function showTop(p) { return p.show(); }'}]
+        ]) {
+            const label='#491 preserve leaderboard '+name;
+            try {
+                const result=await convert(NS,MemFS,input);
+                check(label,result.scripts[4]===input.stats);
+            } catch (e) { check(label+' '+e.message,false); }
+        }
         const out=await convert(NS,MemFS,{lang:dict(true,[...pairs,pairs[11]])});
         check('#491 ambiguous registration',!out.scripts[2].includes('["en","guide.music_off",'));
     }

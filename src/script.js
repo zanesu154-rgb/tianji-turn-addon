@@ -13016,7 +13016,7 @@ ${btaReadLocale}
     // Change only the heading rows. Never scan through player names.
     NS.patchBtaGuideTop = (script,guide) => {
         const rows = guide?.options.filter(r => r[1].startsWith('top.'));
-        if (!rows?.length || !script?.includes('function __lfmcRankNames(') || script.includes('__lfmcGuide')) return script;
+        if (!rows?.length || typeof script !== 'string' || !script.includes('function __lfmcRankNames(') || script.includes('__lfmcGuide')) return script;
         const rt = /^\/\/ ---- i18n runtime \(auto-generated\) ----\r?\nconst (\w+) = /m.exec(script)?.[1];
         let ast;
         try { ast = parse(script); } catch { return script; }
