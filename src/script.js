@@ -12080,14 +12080,14 @@ ${btaReadLocale}
             const v = node(lang,k);
             if (isStr(v)) return v.value;
         };
-        const entry = (source,lang,k) => {
+        const entry = (source,lang,k,empty) => {
             const rows = pairs.filter(r => r[0] === source);
             if (rows.length !== 1) return;
             const key = rows[0][1], text = literal(lang,k);
             if (!text || !/^(?:script\.(?:lang|npcpoints|i18n)\.str(?:_\d+)?|entity\.sando:npc_\w+\.name)$/.test(key) ||
                 pairs.filter(r => r[1] === key).length !== 1) return;
             const saved = read(key,source,true);
-            if (saved) return {key, text, source, saved, value:text !== source ? text : saved, baked:text !== source};
+            if (saved || empty && saved === '') return {key, text, source, saved, value:text !== source ? text : saved, baked:text !== source};
         };
         return {pairs,langs,entry,literal,node,plain};
     }
@@ -12643,8 +12643,428 @@ ${btaReadLocale}
         }
         if (options.length || messages.length) return {options,messages};
     };
-    NS.patchBtaCash = (script,core,labels) => {
-        if (!labels || !script || !core || script.includes('__lfmcCash') || core.includes('__lfmcCash')) return;
+    // #491. These older pairs displaced the guide and the two music
+    // notifications together. Look up each owner independently.
+    const btaGuideTerms = [
+        ['st.by_game','§6Games:','§6Juegos:'],
+        ['guide.title','Casino Guide','Guía del Casino'],
+        ['guide.body','Your casino menu.','Tu menú del casino.'],
+        ['guide.games','Games and rules','Juegos y reglas'],
+        ['top.title','Top winners','Mejores ganadores'],
+        ['guide.economy','How money works','Cómo funciona el dinero'],
+        ['guide.music_off','Turn music OFF','Apagar música'],
+        ['guide.music_on','Turn music ON','Encender música'],
+        ['guide.lang','Language / Idioma','Idioma / Language'],
+        ['guide.games_body','Pick a game to read its rules.','Elige un juego para leer sus reglas.'],
+        ['music_off','Casino music: OFF','Música del casino: APAGADA'],
+        ['music_on','Casino music: ON','Música del casino: ENCENDIDA'],
+        ['game.slot_classic','Classic Slots','Tragamonedas Clásica'],
+        ['top.body','§6Biggest wins in this world:','§6Los premios más grandes de este mundo:'],
+        ['top.empty','§7No big wins yet.','§7Aún no hay grandes premios.']
+    ];
+    // The radio and the guide have an identical language caption. On
+    // Chinese-only reimport the earlier radio must not consume a new
+    // fallback written by the casino in a later extraction section.
+    NS.btaGuideFallback = (ast,history,raw,mark) => {
+        if (!ast) return;
+        const list = [...history].filter(([k]) => /^script\.lang\.str_\d+$/.test(k));
+        const controls = list.filter(([,v]) => v === 'Language / Idioma');
+        if (controls.length !== 1) return;
+        const at = list.indexOf(controls[0]);
+        const en = ast.body.flatMap(n => n.type === 'VariableDeclaration' ? n.declarations : [])
+            .find(d => d.id.name === 'en')?.init;
+        const ids = ['press.body','mgr.pickup_on','guide.lang'];
+        const block = raw.split(mark).slice(2).filter(s => s.startsWith(' 自动提取（源语言 en_US，待翻译）'))
+            .map(s => new Set(s.split(/\r?\n/))).find(lines => lines.has(controls[0].join('=')));
+        if (!block) return;
+        if (!ids.every((id,i) => {
+            const props = en?.properties?.filter(p => !p.computed && propKey(p) === id);
+            const [key,value] = list[at+i-2] || [];
+            return props?.length === 1 && isStr(props[0].value) && value && block.has(key+'='+value) &&
+                NS.toLangValue(props[0].value.value) === value;
+        })) return;
+        return controls[0];
+    };
+
+    // A Chinese-only file may contain a manual edit on a displaced
+    // guide entry. Recover the two author sequences only with matching
+    // context on both sides. Never use neighboring key numbers.
+    NS.btaGuideNotes = (ast,history,names,notes,source) => {
+        if (!ast) return [];
+        const vars = ast.body.flatMap(n => n.type === 'VariableDeclaration' ? n.declarations : []);
+        const table = ast.body.flatMap(n => n.declaration?.declarations || []).find(d => d.id.name === 'L')?.init;
+        const dicts = ['en','es'].map(l => vars.find(d => d.id.name === l)?.init?.properties);
+        if (table?.properties?.length !== 2 || !['en','es'].every((lang,i) => {
+            const props = dicts[i];
+            return props?.every(p => p.kind === 'init' && !p.computed) &&
+                table.properties.some(p => p.kind === 'init' && !p.computed && propKey(p) === lang && p.value?.name === lang) &&
+                btaGuideTerms.every(([id,a,b]) => {
+                    const matches = props.filter(p => !p.computed && propKey(p) === id);
+                    return matches.length === 1 && matches[0].value.value === (i ? b : a);
+                });
+        })) return [];
+        const list = [...history].filter(([k]) => /^script\.lang\.str_\d+$/.test(k));
+        const value = i => list[i]?.[1] ?? '';
+        const edited = new Set();
+        const claim = i => (edited.has(i) || notes.get(list[i]?.[0])?.tail) && value(i).trim();
+        const both = test => list.map((_,i) => i).filter(test);
+        const money = s => s.startsWith('§6') && s.includes('$50') && s.includes('$100') && /\\n|\n/.test(s);
+        const slot = names.get('entity.sando:slot_classic.name');
+        const item = names.get('item.sando.casino_guide.name');
+        const turn = both(i => /[：:]150$/.test(value(i)) && /50.+\$50/.test(value(i+1)));
+        const best = both(i => /§a(?:\{0\}|%1\$s)$/.test(value(i)) && /^§6[^§]+[：:]$/.test(value(i+1)) &&
+            /\((?:\{0\}|%1\$s)\)/.test(value(i+(/[!！]$/.test(value(i+5)) ? 6 : 5))));
+        const menu = both(i => value(i-1).includes('|') && value(i-2).includes('|') && !value(i).includes('|') &&
+            [6,7,8,9].some(j => money(value(i+j))));
+        if (!item || !slot || names.get('item.spawn_egg.entity.sando:slot_classic.name') !== slot ||
+            [turn,best,menu].some(a => a.length !== 2) ||
+            !(turn[0] < best[0] && best[0] < menu[0] && menu[0] < turn[1] && turn[1] < best[1] && best[1] < menu[1])) return [];
+        const classic = i => value(i) === slot || !!claim(i);
+        const fresh = menu.every((i,j) => value(i+(j ? 7 : 8)).startsWith('§6Sandollars§r'));
+        // A replacement need not include a comment. Require both legacy
+        // blocks, then compare the price, control and status formats.
+        if (!fresh && !source && best.some(i => value(i+1) === value(i+2))) {
+            const detect = (indexes,test) => {
+                const matches = indexes.filter(i => test(value(i)));
+                if (matches.length === 1) for (const i of indexes)
+                    if (!matches.includes(i) && value(i) && !value(i).includes('|')) edited.add(i);
+            };
+            const heads = menu.map(i => i+(value(i) === item ? 1 : 0));
+            const close = names.get('sando.ui.btn.close');
+            const label = s => s && !/[§{}%|]/.test(s);
+            const cost = turn.map(i => i+2);
+            const controls = heads.map(i => value(i+3)).filter(s => close && s.startsWith(close));
+            const status = s => /[：:].$/.test(s);
+            const stopped = s => status(s) && close?.startsWith(s.slice(-1));
+            if (turn.every(i => classic(i+5) || classic(i+4) && !status(value(i+2)) &&
+                (!status(value(i+3)) || stopped(value(i+3))))) {
+                detect(cost,s => s.includes('§e$50') && s.includes('§r'));
+                detect(turn.map(i => i+3),stopped);
+            }
+            detect(best.map(i => i+2),s => s === value(best[0]+1) && s === value(best[1]+1));
+            if (best.every(i => !/[!！]$/.test(value(i+4))))
+                detect(best.map(i => i+4),s => /^§6[^§]+[：:]$/.test(s));
+            if (controls.length && menu.every((i,j) => money(value(heads[j]+(j ? 7 : 8))) ||
+                money(value(heads[j]+(j ? 6 : 7))))) {
+                detect(heads,s => label(s) && /[。.]$/.test(s));
+                detect(heads.map(i => i+4),s => label(s) && s.length === controls[0].length &&
+                    s.endsWith(controls[0].slice(close.length)) && s !== controls[0]);
+                detect(heads.map(i => i+5),s => s.endsWith(' / Idioma'));
+                detect(heads.map((i,j) => i+(j ? 6 : 7)),money);
+            }
+        }
+        const legacy = !fresh && classic(turn[0]+5) && (classic(turn[1]+5) || classic(turn[1]+4)) &&
+            menu.every((i,j) => value(i) === item && money(value(i+(j ? 8 : 9)))) &&
+            best.every(i => value(i+1) === value(i+2) || claim(i+2));
+        const replay = !fresh && !legacy && !source && turn.every(i => classic(i+4) || classic(i+5)) &&
+            menu.every((i,j) => value(i) !== item && [0,1].some(d => money(value(i+(j ? 7 : 8)-d)))) &&
+            best.every(i => value(i+1) === value(i+2) || claim(i+2)) &&
+            menu.some((i,j) => claim(i) || claim(i+(j ? 6 : 7)));
+        const current = fresh && turn.every(i => classic(i+5)) &&
+            best.every(i => /^§7/.test(value(i+4)) || claim(i+4));
+        if (!legacy && !replay && !current) return [];
+        const fields = [];
+        const group = (starts,ids) => {
+            const pairs = [];
+            for (const lang of [0,1]) {
+                const props = dicts[lang], start = props.findIndex(p => propKey(p) === ids[0]);
+                if (start < 0 || !ids.every((id,i) => props[start+i] && propKey(props[start+i]) === id)) return;
+                let index = starts[lang];
+                for (const id of ids) {
+                    if (lang && id === 'guide.lang') continue;
+                    const k = list[index]?.[0];
+                    const label = btaGuideTerms.find(r => r[0] === id)[lang+1];
+                    const peer = lang && pairs.find(row => row.id === id);
+                    if (!k || !value(index) || source?.has(k) && source.get(k) !== label ||
+                        peer && !claim(index) && !claim(peer.at) && value(index) !== value(peer.at) &&
+                            (source || edited.size < 4 || ids[0] === 'music_off')) return;
+                    pairs.push({id,k,label,at:index++});
+                }
+            }
+            if (source && pairs.filter(p => source.has(p.k)).length < pairs.length-2) return;
+            const claimed = pairs.filter(p => claim(p.at));
+            // Keep the verified block together when a second pass would otherwise
+            // drop the intermediate labels and shift the remaining edits.
+            const paired = (claimed.length >= 2 || claimed.length && edited.size >= 4) && ids[0] === 'top.title' ||
+                claimed.length >= 3 && ids[0] === 'guide.title';
+            for (const {k,label,at,id} of pairs)
+                if (source ? !source.has(k) : claim(at) || paired && id !== 'guide.games_body')
+                    fields.push([k,label]);
+        };
+        if (legacy || replay) {
+            group(menu.map(i => legacy ? i+1 : i),['guide.title','guide.body','guide.games','guide.economy',
+                'guide.music_off','guide.music_on','guide.lang','guide.games_body']);
+            group(turn.map(i => i+2),['music_off','music_on']);
+        }
+        group(best.map(i => i+2),['top.title','top.body','top.empty']);
+        return fields;
+    };
+
+    NS.btaGuideLabels = (script,read,word,notes) => {
+        const table = btaCasinoDictionary(script,read);
+        if (!table?.plain()) return;
+        const rows = new Map();
+        for (const [key,en,es] of btaGuideTerms) {
+            rows.set(key,table.langs.map((lang,i) => {
+                return table.entry(i ? es : en,lang,key,true);
+            }));
+        }
+        for (const [key,pair] of rows) {
+            if (pair[0]?.value !== pair[1]?.value) rows.set(key,pair.map((r,i) => {
+                if (!r || r.baked || !notes.get(r.key)?.tail) return r;
+                const other = pair[1-i];
+                if (!other || other.value === other.source) return r;
+                if (key === 'guide.lang' && /[.。]$/.test(r.value)) return r;
+                if (key === 'guide.music_off' && r.value === rows.get('guide.music_on')?.[1-i]?.value) return r;
+                if (key === 'music_off' && r.value.includes('§e$50') && r.value.includes('§r')) return r;
+                if (key === 'music_on' && (/[:：].$/.test(r.value) || r.value === rows.get('music_off')[1-i]?.value)) return r;
+                if (key === 'top.title' && r.value === rows.get('st.by_game')[i]?.value) return r;
+            }));
+        }
+        const same = (a,b) => a && a === b ? a : undefined;
+        const usable = s => s && !/[{}%|\r\n]|\\n|~LINEBREAK~/.test(s);
+        const close = read('sando.ui.btn.close','Close');
+        const value = (k,i) => rows.get(k)[i]?.value;
+        const single = k => {
+            const candidates = rows.get(k).filter(r => r?.value && r.value !== r.source).map(r => r.value);
+            if (new Set(candidates).size === 1) return candidates[0];
+        };
+        const lang = same(word('Language'),word('Idioma'));
+        const locate = (k,pred) => rows.get(k).find(r => r && r.value !== r.source && pred(r.value))?.value;
+        const casino = word('Casino');
+        const item = read('item.sando.casino_guide.name','Casino Guide');
+        const title = single('guide.title') || locate('guide.title',s =>
+            casino && s.includes(casino) && /[.。]$/.test(s));
+        const body = single('guide.body');
+        const games = single('guide.games'), money = single('guide.economy') ||
+            locate('guide.economy',s => close && s.startsWith(close) && s.length > close.length);
+        const period = s => usable(s) && !s.includes('§') && /[.。]$/.test(s);
+        const off = single('guide.music_off') || locate('guide.music_off',s =>
+            usable(money) && money.startsWith(close) && s.length === money.length && s.slice(-2) === money.slice(-2));
+        const on = single('guide.music_on') || locate('guide.music_on',s => lang && s === lang+' / Idioma');
+        const selection = locate('guide.lang',period);
+        const help = single('guide.games_body') || locate('guide.games_body',s => s.includes('§e$50') && s.includes('$100'));
+        const price = s => !!s && s.includes('§e$50') && s.includes('§r');
+        const packed = locate('music_off',price);
+        const swap = lang && on === lang+' / Idioma';
+        const long = price(help) && help.includes('$100') && /\\n|\n/.test(help);
+        const receipt = price(packed) && usable(packed);
+        const notice = s => casino && s.startsWith(casino) && /[：:].$/.test(s);
+        const stopped = locate('music_on',s => notice(s) && close?.startsWith(s.slice(-1)));
+        const prefix = stopped?.slice(0,-1);
+        const heading = single('top.title') || locate('top.title',s => s === single('st.by_game'));
+        const name = single('top.body');
+        const line = single('top.empty') || locate('top.empty',s => /^§6[^§]+[：:]$/.test(s));
+        const section = single('st.by_game');
+        const displaced = section && heading === section && /^§6[^§]+[：:]$/.test(heading);
+        const paired = close && usable(off) && usable(money) && money.startsWith(close) &&
+            off.length >= 4 && money.length === off.length &&
+            money !== off && money.slice(-2) === off.slice(-2);
+        const intro = casino && title?.includes(casino) && period(title) && title !== item;
+        const shifted = [swap,long,receipt,prefix && paired,displaced].filter(Boolean).length >= 3 ||
+            swap && paired && intro;
+        const slot = read('entity.sando:slot_classic.name','Classic Slot Machine');
+        const classic = same(slot,read('item.spawn_egg.entity.sando:slot_classic.name','Classic Slot Machine'));
+        const options = [], messages = [];
+        const offer = (k,from,to,chat = false) => {
+            if (from == null) return;
+            for (const [i,r] of rows.get(k).entries()) {
+                if (!r || r.value !== from || r.value === r.source) continue;
+                const target = usable(to) ? to : r.source;
+                const saved = r.baked && r.saved !== r.text && r.saved !== r.source && usable(r.saved);
+                const label = saved ? r.saved : target;
+                const out = chat ? messages : options;
+                if (label !== r.value && !out.some(row => row[0] === table.langs[i] && row[1] === k))
+                    out.push([table.langs[i],k,r.text,label,r.baked,r.key]);
+            }
+        };
+        for (const [key] of btaGuideTerms) {
+            if (key !== 'game.slot_classic' && key !== 'st.by_game')
+                offer(key,'',null,['music_on','music_off'].includes(key));
+        }
+        if (shifted) {
+            if (long) offer('guide.games_body',help,selection);
+            if (long || swap) offer('guide.lang',selection,swap && on);
+            if (swap) offer('guide.music_on',on,paired && off);
+            if (paired) {
+                offer('guide.music_off',off,money);
+                offer('guide.economy',money,usable(games) && games);
+            }
+            if (item && intro) {
+                offer('guide.title',title,item);
+                if (usable(body) && usable(games) && new Set([item,title,body,games]).size === 4) {
+                    offer('guide.body',body,title);
+                    offer('guide.games',games,body);
+                }
+            }
+        }
+        // A single-language history can transpose just the Spanish
+        // prompt. Either matching peer corroborates the remaining half.
+        const select = value('guide.lang',0), explain = value('guide.games_body',0);
+        const other = value('guide.games_body',1);
+        const caption = lang && lang+' / Idioma';
+        const prompt = value('guide.lang',1);
+        if (caption && (other === caption || select === caption && explain === prompt ||
+            explain === prompt && (select == null || select === rows.get('guide.lang')[0]?.source))) {
+            if (period(prompt)) offer('guide.lang',prompt,caption);
+            const known = period(explain) && explain !== rows.get('guide.games_body')[0]?.source;
+            offer('guide.games_body',caption,known ? explain : period(prompt) && prompt);
+        }
+        const playing = prefix && locate('game.slot_classic',s =>
+            s.startsWith(prefix) && s.length === stopped.length && s !== stopped);
+        const confirmed = locate('music_off',s => notice(s) && close?.startsWith(s.slice(-1)));
+        const otherOn = locate('music_on',s => prefix && s.startsWith(prefix) && s.length === stopped.length && s !== stopped);
+        if (receipt && confirmed) offer('music_off',packed,confirmed,true);
+        if (prefix && otherOn && receipt) offer('music_on',stopped,otherOn,true);
+        if (receipt && (shifted || prefix || displaced)) offer('music_off',packed,stopped,true);
+        if (prefix && (shifted || playing || receipt || section && name === section))
+            offer('music_on',stopped,playing,true);
+        if (classic && classic !== 'Classic Slot Machine' && notice(value('music_off',0) || ''))
+            offer('music_on',classic,null,true);
+        const record = /^§6[^§]+[：:]$/.test(line);
+        if ((displaced || record && (shifted || section)) && usable(name) && !name.startsWith('§')) {
+            if (displaced) offer('top.title',heading,name);
+            offer('top.body',name,record && line);
+            if (record) offer('top.empty',line);
+        }
+        if (shifted && record) offer('top.empty',line);
+        if (section && /^§6[^§]+[：:]$/.test(section)) {
+            offer('top.body',section);
+            offer('top.title',section);
+        }
+        // After a partial import a single label may have crossed over.
+        // Require the opposite action, its owner and the missing entry.
+        if (!shifted && item && lang && casino && close) {
+            const absent = (k,i) => {
+                const row = rows.get(k)[i];
+                return !row || row.value === row.source;
+            };
+            const active = (a,b) => a?.startsWith(close) && a.length > close.length &&
+                b?.endsWith(a.slice(close.length)) && a !== b;
+            for (const i of [0,1]) {
+                const mine = k => value(k,i), peer = k => value(k,1-i);
+                const disable = mine('guide.music_off'), enable = mine('guide.music_on');
+                const opposite = peer('guide.music_off'), start = peer('guide.music_on');
+                if (title === item && active(opposite,start) && disable === peer('guide.economy')) {
+                    offer('guide.music_off',disable,opposite);
+                    if (enable === opposite) offer('guide.music_on',enable,start);
+                }
+                if (title === item && mine('guide.games') === peer('guide.economy') &&
+                    period(peer('guide.body')) && usable(peer('guide.games')) && absent('guide.economy',i)) {
+                    offer('guide.games',peer('guide.economy'),peer('guide.games'));
+                    if (mine('guide.body') === peer('guide.games'))
+                        offer('guide.body',peer('guide.games'),peer('guide.body'));
+                }
+                if (active(opposite,start) && disable === start && absent('guide.music_on',i))
+                    offer('guide.music_off',disable,opposite);
+                if (active(enable,opposite) && absent('guide.music_off',i) && absent('guide.music_on',1-i)) {
+                    offer('guide.music_on',enable,opposite);
+                    offer('guide.music_off',opposite,enable);
+                }
+                if (disable === item && absent('guide.title',i)) offer('guide.music_off',disable);
+                if (mine('guide.body') === item && absent('guide.title',i) &&
+                    active(start,mine('guide.lang')) && absent('guide.music_off',1-i)) {
+                    offer('guide.body',item);
+                    if (period(peer('guide.games'))) offer('guide.games',peer('guide.games'));
+                    offer('guide.music_off',disable);
+                    offer('guide.lang',mine('guide.lang'),caption);
+                    offer('guide.music_on',start);
+                }
+                if (mine('guide.games_body') === caption) offer('guide.games_body',caption);
+                const a = mine('music_off'), b = mine('music_on');
+                const offNote = peer('music_off'), onNote = peer('music_on');
+                if (a && a === rows.get('music_on')[i]?.source && notice(b || ''))
+                    offer('music_off',a,null,true);
+                if (notice(offNote || '') && close.startsWith(offNote.slice(-1))) {
+                    if (title === item && notice(onNote || '') && onNote.startsWith(offNote.slice(0,-1)) &&
+                        a === onNote && onNote !== offNote) offer('music_off',onNote,offNote,true);
+                    if (notice(onNote || '') && b === offNote && onNote.startsWith(offNote.slice(0,-1)) && b !== onNote)
+                        offer('music_on',b,onNote,true);
+                    if (notice(a || '') && a !== offNote && a.startsWith(offNote.slice(0,-1)) && absent('music_on',i))
+                        offer('music_off',a,offNote,true);
+                }
+                if (classic && section && peer('top.body') === section && mine('guide.games_body') === caption &&
+                    absent('guide.economy',i) && absent('guide.economy',1-i) && classic === peer('music_on'))
+                    offer('guide.games',mine('guide.games'));
+            }
+        }
+        // An annotated legacy entry can still contain the other phrase.
+        // Carry it only when the other author's corresponding field
+        // independently supplies exactly the same translation.
+        const keep = [];
+        const preserve = (id,owner,match) => {
+            const pair = table.langs.map(lang => {
+                const source = table.literal(lang,id);
+                if (source && match(source)) return table.entry(source,lang,id);
+            });
+            for (const [i,row] of pair.entries()) {
+                const peer = pair[1-i], anchor = rows.get(owner)[i];
+                if (!row || !peer || !anchor || row.baked || peer.baked || anchor.baked ||
+                    !notes.get(anchor.key)?.tail || !anchor.saved || anchor.saved !== peer.saved ||
+                    row.saved !== NS.toLangValue(row.source) || /[\r\n]/.test(anchor.saved)) continue;
+                if (id === 'packed_50' ? price(anchor.saved) && usable(anchor.saved) :
+                    price(anchor.saved) && anchor.saved.startsWith('§6') && anchor.saved.includes('$100'))
+                    keep.push([anchor.key,row.key,row.saved,anchor.saved]);
+            }
+        };
+        preserve('packed_50','music_off',s => s.includes('$50') && s.includes('§e') && s.includes('§r'));
+        preserve('guide.economy_body','guide.games_body',s => s.includes('§6Sandollars§r') &&
+            s.includes('$50') && s.includes('$100') && s.includes('\n'));
+        if (options.length || messages.length || keep.length) return {options,messages,keep};
+    };
+
+    // Change only the heading rows. Never scan through player names.
+    NS.patchBtaGuideTop = (script,guide) => {
+        const rows = guide?.options.filter(r => r[1].startsWith('top.'));
+        if (!rows?.length || !script?.includes('function __lfmcRankNames(') || script.includes('__lfmcGuide')) return script;
+        const rt = /^\/\/ ---- i18n runtime \(auto-generated\) ----\r?\nconst (\w+) = /m.exec(script)?.[1];
+        let ast;
+        try { ast = parse(script); } catch { return script; }
+        const fn = ast.body.find(n => n.type === 'ExportNamedDeclaration' &&
+            n.declaration?.type === 'FunctionDeclaration' && n.declaration.id.name === 'showTop')?.declaration;
+        if (!fn?.async || fn.params[0]?.name !== 'p' || !rt || !btaBetImport(ast,'t','./core.js') ||
+            !btaBetImport(ast,'ActionFormData','@minecraft/server-ui')) return script;
+        const title = rt+".M(t(p, 'top.title'))", body = "__lfmcRankNames("+rt+".M(lines.join('\\n')), g.top)";
+        const view = "new ActionFormData().title("+title+").body("+body+").button(";
+        const head = script.slice(fn.start,fn.end);
+        if (!head.includes("const lines = [t(p, 'top.body')];") ||
+            !head.includes("if (!(g.top ?? []).length) lines.push(t(p, 'top.empty'));") ||
+            head.split(view).length !== 2) return script;
+        const at = fn.start+head.indexOf(view);
+        return script.slice(0,at)+"new ActionFormData().title(__lfmcGuideTop(p,"+title+
+            ")).body(__lfmcGuideTop(p,"+body+",g.top)).button("+script.slice(at+view.length)+`
+import {getLang as __lfmcGuideLang} from "./core.js";
+function __lfmcGuideTop(p, value, top) {
+    const rows = ${JSON.stringify(rows)};
+    const lang = __lfmcGuideLang(p);
+${btaReadLocale}
+    const adjust = (key, part) => {
+        const r = rows.find(o => o[0] === lang && o[1] === key);
+        if (!r || !r[4] && locale && locale !== 'zh_cn') return part;
+        if (typeof part === 'string') return r[2] === part ? r[3] : part;
+        if (part?.translate === r[5] || part?.text === r[2]) return {text:r[3]};
+        return part;
+    };
+    const title = arguments.length === 2;
+    const key = title ? 'top.title' : 'top.body';
+    if (typeof value === 'string') {
+        const lines = value.split('\\n');
+        lines[0] = adjust(key,lines[0]);
+        if (!title && !top?.length && lines.length === 2) lines[1] = adjust('top.empty',lines[1]);
+        return lines.join('\\n');
+    }
+    if (!Array.isArray(value?.rawtext)) return adjust(key,value);
+    const rawtext = value.rawtext.slice();
+    if (rawtext.length) rawtext[0] = adjust(key,rawtext[0]);
+    if (!title && !top?.length && rawtext.length === 3 && rawtext[1].text === '\\n')
+        rawtext[2] = adjust('top.empty',rawtext[2]);
+    return {...value, rawtext};
+}
+`;
+    };
+
+    NS.patchBtaCash = (script,core,labels,guide) => {
+        if (!labels && !guide || !script || !core || script.includes('__lfmcCash') || core.includes('__lfmcCash')) return;
         let ast, util;
         try { ast = parse(script); util = parse(core); } catch { return; }
         const named = (tree,id) => tree.body.map(n => n.declaration || n)
@@ -12675,7 +13095,30 @@ ${btaReadLocale}
             askAmount: ['custom_amount','custom_hint'],
             npcInteract: ['cashier.exchange','bank.title','vault.title']
         };
-        const {options,messages} = labels;
+        const guideMenu = named(ast,'guideMenu');
+        const language = named(ast,'chooseLanguage');
+        const games = named(ast,'gamesInfo');
+        const match = (fn,marks) => fn?.params[0]?.name === 'p' && marks.every(w => raw(fn).includes(w));
+        if (guide && (!match(guideMenu,[
+            "const music = p.getDynamicProperty('sando:music') !== false;",
+            "t(p, music ? 'guide.music_off' : 'guide.music_on'), ICON.music",
+            "if (c === 0) await gamesInfo(p);","if (c === 2) await showTop(p);",
+            "if (c === 3) await info(p, t(p, 'guide.economy'), t(p, 'guide.economy_body'));",
+            "if (c === 4) { p.setDynamicProperty('sando:music', !music); if (music) stopMusic(p); " +
+                "else startMusic(p); msg(p, music ? 'music_off' : 'music_on'); }",
+            "if (c === 5) await chooseLanguage(p);"
+        ]) || !match(games,["r.selection >= GAMES.length","'guide.games_body'"]) ||
+            !match(language,["p.setDynamicProperty('sando:lang', r.selection === 0 ? 'es' : 'en');"]) ||
+            !['stopMusic','startMusic'].every(k => btaBetImport(ast,k,'./life.js')) ||
+            !btaBetImport(ast,'showTop','./stats.js') || !btaBetImport(ast,'info','./core.js'))) guide = null;
+        if (!guide && !labels) return;
+        const options = [...labels?.options || [],...guide?.options || []];
+        const messages = [...labels?.messages || [],...guide?.messages || []];
+        if (guide) {
+            sites.guideMenu = ['guide.title','guide.games','guide.economy','top.title','guide.lang'];
+            sites.gamesInfo = ['guide.games','guide.games_body'];
+            sites.npcInteract.push('guide.lang','guide.games','top.title');
+        }
         const needed = k => options.some(r => r[1] === k);
         const edits = [];
         for (const [name,keys] of Object.entries(sites)) {
@@ -12683,6 +13126,10 @@ ${btaReadLocale}
             walk(fn,n => {
                 if (n.type !== 'CallExpression' || n.arguments[0]?.name !== 'p') return;
                 const [,id,body] = n.arguments;
+                if (guide && name === 'guideMenu' && n.callee.name === 't' &&
+                    raw(id) === "music ? 'guide.music_off' : 'guide.music_on'" && n.arguments.length === 2 &&
+                    n.parent.elements?.[0] === n && (needed('guide.music_off') || needed('guide.music_on')))
+                    edits.push([n.start,n.end,'__lfmcCashChoice(p,'+raw(id)+','+raw(n)+')']);
                 if (n.callee.name === 't' && n.arguments.length === 2 && keys.includes(id?.value) && needed(id.value)) {
                     const p = n.parent;
                     const field = p.callee?.property?.name === 'M' && p.arguments[0] === n &&
@@ -12690,11 +13137,16 @@ ${btaReadLocale}
                     const title = ['menu','askAmount'].includes(p.callee?.name) && p.arguments[1] === n;
                     const button = p.elements?.[0] === n && p.elements.length === 2 &&
                         p.parent?.parent?.callee?.name === 'menu';
-                    if (name === 'askAmount' ? field : title || button)
+                    const gamesField = name === 'gamesInfo' && propName(p.callee) === 'M' && p.arguments[0] === n &&
+                        ['title','body'].includes(propName(p.parent?.callee));
+                    const guideField = guide && name === 'guideMenu' && p.callee?.name === 'info' && p.arguments[1] === n;
+                    const manager = name === 'npcInteract' && ['top.title','guide.games'].includes(id.value) &&
+                        p.elements?.[0] === n && p.parent?.parent?.id?.name === 'btn';
+                    if (name === 'askAmount' ? field : title || button || gamesField || guideField || manager)
                         edits.push([n.start,n.end,'__lfmcCashChoice(p,'+raw(id)+','+raw(n)+')']);
                 }
                 if (n.callee.name !== 'menu' || !body) return;
-                const k = {exchangeMenu:'ex.body',pressMenu:'press.body',npcInteract:'cashier.body'}[name];
+                const k = {exchangeMenu:'ex.body',pressMenu:'press.body',npcInteract:'cashier.body',guideMenu:'guide.body'}[name];
                 if (!k || !needed(k) || !raw(body).startsWith("t(p, '"+k+"') + '\\n\\n' + balanceLine(p")) return;
                 const previous = n.arguments[4];
                 if (n.arguments.length === 4)
@@ -12703,6 +13155,17 @@ ${btaReadLocale}
                     edits.push([previous.start,previous.end,"__lfmcCashMap(p,'"+k+"',"+previous.name+")"]);
             });
         }
+        const choice = guide?.options.find(r => r[0] === 'es' && r[1] === 'guide.lang' &&
+            /^script\.i18n\.str_\d+$/.test(r[5]));
+        if (choice) walk(language,n => {
+            if (n.type !== 'CallExpression' || propName(n.callee) !== 'title' || n.arguments.length !== 1) return;
+            const arg = n.arguments[0];
+            if (raw(arg) !== JSON.stringify({rawtext:[{translate:choice[5]}]})) return;
+            edits.push([arg.start,arg.end,`(() => {
+${btaReadLocale}
+    return !locale || locale === 'zh_cn' ? {text:${JSON.stringify(choice[3])}} : ${raw(arg)};
+})()`]);
+        });
         for (const [a,b,v] of edits.sort((a,b) => b[0]-a[0])) script = script.slice(0,a)+v+script.slice(b);
         if (edits.length) script += `
 function __lfmcCashRow(p, key) {
@@ -12763,7 +13226,7 @@ ${btaReadLocale}
 }
 `;
         }
-        return {script,core};
+        return {script,core,guide};
     };
 
     // #481. The point editor has its own CASINO table and uses the

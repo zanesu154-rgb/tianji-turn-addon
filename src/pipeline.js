@@ -1570,6 +1570,20 @@
                     reserve(casinoDictionary, names.controls);
                 }
             }
+            if (bta && opt.injectRuntime && !opt.splitNewlines && !String(opt.scriptLangFields || '').trim() &&
+                NS.btaCasinoHasLanguage(scriptInfos.get(folder+'casino/core.js')?.ast)) {
+                const en = languages.get('en_US');
+                const source = en?.raw.includes(MARK) ? parseLang(en.raw.slice(en.raw.indexOf(MARK))) : null;
+                const ast = scriptInfos.get(casinoDictionary)?.ast;
+                const caption = !source && scriptInfos.has(sandoLang) && NS.btaGuideFallback(ast,historical,zh.raw,MARK);
+                const edits = opt._alignDry ? [] : NS.btaGuideNotes(ast,historical,zh.map,NS.langNotes(zh.raw,MARK),source);
+                if (caption) edits.push(caption);
+                const verified = edits.filter(([k,v]) => uniqueBallLine(zh,k) && !authorKeys.has(k) &&
+                    !ctx.referenced.has(k) && !ctx.btaPinnedScriptKeys?.has(k) &&
+                    [...languages.values()].every(t => t === zh || !t.map.has(k) ||
+                        uniqueBallLine(t,k) && t.map.get(k) === v));
+                if (verified.length) reserve(casinoDictionary,verified);
+            }
             // #315: missing menu amounts can be assigned to other labels (e.g.
             // the neighbouring fold action). Pin only verified partial pairs.
             const buttons = menuAmountSites.get(folder + 'casino/');
@@ -3256,6 +3270,10 @@
                 if (NS.btaSlotBetUi(menu) && NS.btaCasinoHasLanguage(scriptInfos.get(casinoCore)?.ast,core)) {
                     // Only inspect the marked translation of the paired 2.7.0
                     // resource pack. Capture the dictionary after registrations.
+                    const peers = packs.filter(p => p.type === 'RP');
+                    const linked = peers.filter(p => depsOf(pack).includes(uuidOf(p)));
+                    const guidePair = linked.length === 1 ? linked[0] === resource :
+                        !linked.length && peers.length === 1 && packs.filter(p => p.type === 'BP').length === 1;
                     const path = casino+'npcs.js';
                     const code = pending.get(path) || (convertedScripts.has(path) && await fs.readText(path));
                     if (code) {
@@ -3320,7 +3338,8 @@
                         }
                         if (!navigationByRp.has(resource.root)) navigationByRp.set(resource.root,[]);
                         navigationByRp.get(resource.root).push({
-                            path, script:code, people,pointFile,aliases,casinoCore,core
+                            path, script:code, people,pointFile,aliases,casinoCore,core,ui,menu,
+                            paired:guidePair,stats:casino+'stats.js',board:convertedScripts.has(casino+'stats.js') && await fs.readText(casino+'stats.js')
                         });
                     }
                     const scripts = [];
@@ -4425,26 +4444,28 @@
                 return [locale, parseLang(pending.get(path) ?? entry?.raw ?? '')];
             });
             const output = navigation.length && tables.map(([locale,table]) => ({locale,table}));
-            for (const {path,kind,actions,script,help,people,pointFile,aliases,casinoCore,core} of navigation) {
+            for (const {path,kind,actions,script,help,people,pointFile,aliases,casinoCore,core,paired,stats,board,ui,menu} of navigation) {
                 if (people) {
                     const zh = input.get('zh_CN'), en = input.get('en_US');
                     const out = tables.find(([l]) => l === 'zh_CN')?.[1];
                     const sources = tables.find(([l]) => l === 'en_US')?.[1] || en?.map;
                     if (!zh || !out || !sources) continue;
-                    const read = (key,source,missing) => {
+                    const read = (key,source,missing,guide) => {
                         const value = zh.map.get(key);
                         if (sources.get(key) !== source ||
                             key.startsWith('script.') && authorKeys.has(key) ||
                             en?.map.has(key) && (!uniqueBallLine(en,key) || en.map.get(key) !== source) ||
                             [...packLangs].some(([root,langs]) => root !== pk.root &&
                                 [...langs.values()].some(t => t.map.has(key)))) return;
-                        if (missing && !zh.map.has(key) && en?.map.has(key) && out.get(key) === source) return source;
+                        if (missing && !zh.map.has(key) && (guide || en?.map.has(key)) && out.get(key) === source) return source;
+                        if (guide && value === '' && uniqueBallLine(zh,key) &&
+                            out.get(key) === '') return value;
                         if (!value?.trim() || out.get(key) !== value) return;
                         if (uniqueBallLine(zh,key)) return value;
                         // A duplicated, byte-identical old label still reverses
                         // the setting. Never choose among conflicting edits.
                         if (source === 'Block survival pickup' || source === 'Bloquear recoger en supervivencia' ||
-                            source === 'Buy chips' || source === 'Comprar fichas' ||
+                            guide || source === 'Buy chips' || source === 'Comprar fichas' ||
                             source === '1 sandollar = 1 chip value.' || source === '1 sandollar = 1 de valor en fichas.') {
                             const copies = zh.raw.split(/\r?\n/).filter(s => s.includes('=') &&
                                 s.slice(0,s.indexOf('=')).trim() === key);
@@ -4465,11 +4486,35 @@
                     const cashLabels = NS.btaCashLabels(people,read,word,NS.langNotes(zh.raw,MARK),
                         (key,title) => tables.every(([locale,map]) =>
                             locale === 'zh_CN' || !map.has(key) || map.get(key) === title));
-                    const cashScripts = cashLabels && NS.patchBtaCash(pending.get(path) || script,
-                        pending.get(casinoCore) || core,cashLabels);
+                    const guideLabels = paired && NS.btaGuideLabels(people,
+                        (k,s,m) => read(k,toLangValue(s),m,true),word,NS.langNotes(zh.raw,MARK));
+                    const cashScripts = (cashLabels || guideLabels) && NS.patchBtaCash(pending.get(path) || script,
+                        pending.get(casinoCore) || core,cashLabels,guideLabels);
                     if (cashScripts) {
                         pending.set(path,cashScripts.script);
                         pending.set(casinoCore,cashScripts.core);
+                        if (cashScripts.guide?.options.some(row => row[1] === 'guide.body'))
+                            pending.set(ui,NS.patchBtaCasinoMenuBody(pending.get(ui) || menu));
+                        const current = pending.get(stats) || board;
+                        const top = NS.patchBtaGuideTop(current,cashScripts.guide);
+                        if (top !== current) pending.set(stats,top);
+                        for (const [anchor,key,source,saved] of cashScripts.guide?.keep || []) {
+                            const owner = ctx.btaPinnedScriptKeys?.get(anchor);
+                            const file = path.replace(/npcs\.js$/,'lang.js');
+                            // A later bilingual import can allocate a new key for the
+                            // same multiline source. Verify its previous pair as well.
+                            const prior = en && [...en.map].filter(([k,v]) => /^script\.lang\.str_\d+$/.test(k) &&
+                                v === source && zh.map.get(k) === saved && uniqueBallLine(zh,k) && uniqueBallLine(en,k));
+                            if (owner?.file !== file && prior?.length !== 1 ||
+                                ctx.keyFiles.get(key)?.size !== 1 || !ctx.keyFiles.get(key).has(file) ||
+                                zh.map.has(key) || out.get(key) !== source) continue;
+                            const raw = pending.get(zh.path);
+                            const marker = raw?.indexOf(MARK);
+                            if (!(marker >= 0)) continue;
+                            const next = raw.replace(/^(script\.lang\.str_\d+)=([^\r\n]*)$/gm, (line,k,v,at) =>
+                                at > marker && k === key && v === source ? k+'='+saved : line);
+                            if (next !== raw) pending.set(zh.path,next);
+                        }
                     }
                     const roles = NS.btaCasinoPeople(people,read,word,aliases);
                     if (roles) {
