@@ -7228,6 +7228,14 @@ function ${tag}Bar(lines, entries, sep) {
                 overrides.set(e, () => `${RT}_rows(${renderOrig(e)},"book")`);
                 return;
             }
+            if (e === opts.guideBody) {
+                // #499：作者的解析器已将 #键 和正文分开。只拆纯文本，保留每个空行和缩进。
+                const lines = 'x => x && typeof x.text === "string" && Object.keys(x).length === 1 && x.text.includes("\\n")' +
+                    ' ? x.text.split(/(\\r?\\n|^[ \\t]+|[ \\t]+$)/m).filter(Boolean).map(text => ({text})) : [x]';
+                const split = m => `(v => v && Array.isArray(v.rawtext) ? {...v, rawtext:v.rawtext.flatMap(${lines})} : v)(${m})`;
+                overrides.set(e, () => `${RT}.M(${split(renderOrig(e))})`);
+                return;
+            }
             if (e === btaHudTitle) {
                 overrides.set(e, () => `${RT}.panelTitle(${renderOrig(e)})`);
                 return;
@@ -7888,7 +7896,7 @@ function ${tag}Bar(lines, entries, sep) {
             return false;
         };
         // #435：两表共用的语言选择提示始终包含三种语言。保留已标记稿的整段或拆行布局。
-        let splitLiterals = ctx.splitNewlines && !keepCamera;
+        let splitLiterals = (ctx.gearGuide?.file === file ? ctx.gearGuide.split : ctx.splitNewlines) && !keepCamera;
         if (ctx.bookTables?.has(file) && ctx.prevKeys.size) {
             const field = (o,k) => o?.properties?.find(p => propKey(p) === k)?.value;
             const data = ast.body.find(n => ['ACK','GUIDE'].includes(n.declaration?.declarations?.[0]?.id.name));
@@ -9443,6 +9451,17 @@ ${feedbackAdapter}        read(text,rules) {
         if (injectRuntime && opts.bakeOf && src.includes('registerCommand')) {
             bakeCommandStrings(ast, exact, patterns, opts.bakeOf, overrides, render);
         }
+        // #499：正文里的分号可作列举标点。保留代码过滤，在已有序列末尾增补缺行。
+        for (const node of opts.guideLines || []) {
+            if (NS.hasKeyRefs(node.value)) continue;
+            for (const line of node.value.split(/\r?\n/)) {
+                const t = line.trim(), prose = t.slice(0, -1);
+                if (!t.endsWith(';') || !/\p{L}\s+\p{L}/u.test(prose) || !looksLikeText(prose, 'strict') ||
+                    /[(){}=<>#\x60[\]$;\\]|^\/|^(?:return|var|const|let|throw|import|export)\s/.test(prose) ||
+                    isCodeNoise(t) || ctx.isKey(t) || exact.some(([s]) => s === t)) continue;
+                exact.push([t,ctx.alloc(keyBase('str'),t,meta('str'))]);
+            }
+        }
         const kg = ctx.kingdomGroups?.get(file);
         if (kg) groupKingdomTemplates(ctx,file,kg,exact,patterns,expandChoices);
         if (!usesGL) srcPats.length = 0;
@@ -9765,7 +9784,7 @@ const ${RT}_wantedUp = (p, level, reason) => {
             propName(init('pages')) !== 'pages' || init('pages').object.name !== 'content' || !init('processText')) return;
         const show = main.body.find(n => n.type === 'FunctionDeclaration' && n.id.name === 'showGuidebookPage');
         if (!show) return;
-        let form = false;
+        let form = false, bodyCall;
         const fields = new Set();
         walk(show, n => {
             if (n.type === 'VariableDeclarator' && n.id.name === 'form' && n.init?.type === 'NewExpression' &&
@@ -9775,14 +9794,17 @@ const ${RT}_wantedUp = (p, level, reason) => {
             if (arg?.callee?.name !== 'processText' || arg.arguments.length !== 1) return;
             const value = arg.arguments[0];
             if (key === 'button' ? propName(value) === 'text' && value.object.name === 'button' :
-                propName(value) === 'content' && propName(value.object) === key && value.object.object?.name === 'page') fields.add(key);
+                propName(value) === 'content' && propName(value.object) === key && value.object.object?.name === 'page') {
+                fields.add(key);
+                if (key === 'body') bodyCall = arg;
+            }
         });
         if (!form || !['title','body','button'].every(k => fields.has(k))) return;
         const field = (o,k) => o?.properties?.find(p => propKey(p) === k)?.value;
         const book = data.body[0].declaration, pages = field(book,'pages');
         const home = field(book,'home_page'), pack = field(book,'pack_id');
         if (pages?.type !== 'ObjectExpression' || !isStr(home) || !isStr(pack) || !/^[a-z0-9_.-]+$/.test(pack.value)) return;
-        const ids = new Set(pages.properties.map(propKey)), names = new Set();
+        const ids = new Set(pages.properties.map(propKey)), names = new Set(), bodies = new Set();
         if (!ids.has(home.value) || ids.size !== pages.properties.length) return;
         for (const p of pages.properties) {
             const page = p.value, id = field(page,'id'), buttons = field(page,'buttons'), title = field(field(page,'title'),'content');
@@ -9790,18 +9812,19 @@ const ${RT}_wantedUp = (p, level, reason) => {
                 buttons?.type !== 'ArrayExpression' || !buttons.elements.every(b => isStr(field(b,'text')) &&
                     isStr(field(b,'destination')) && ids.has(field(b,'destination').value))) return;
             names.add(title.value);
+            bodies.add(field(field(page,'body'),'content'));
         }
-        return {pack:pack.value, names};
+        return {pack:pack.value, names, bodies, bodyCall};
     };
 
     // 只重放本表，不改动本次转换的分配。两种导出都可能包含相同的标题和单行说明。
-    NS.gearGuideFits = (source, file, info, ctx, author, original, splitNewlines) => {
+    NS.gearGuideFits = (source, file, info, ctx, author, original, splitNewlines, bodies) => {
         const series = /^script\.data\.str(?:_\d+)?$/;
         const previous = [...ctx.knownKeys].filter(k => series.test(k));
         if (!previous.length || previous.some(k => !ctx.prevKeys.has(k) || author.has(k) || ctx.referenced.has(k))) return;
         const collect = split => {
             const probe = new NS.ExtractContext({splitNewlines:split});
-            processScript(source, file, probe, {info, injectRuntime:true});
+            processScript(source, file, probe, {info, injectRuntime:true, guideLines:split ? bodies : null});
             const slots = new Map();
             for (const [k, row] of probe.entries) if (series.test(k)) slots.set(k, NS.toLangValue(row.value));
             return slots;
@@ -9824,9 +9847,10 @@ const ${RT}_wantedUp = (p, level, reason) => {
         }
         // 散缺的整段稿还须能验证整本书的分段特征。没有此证据时沿用原覆盖率门槛。
         if (previous.length < slots.size * 0.8 && (paragraphs < 3 || matching < paragraphs * 0.8 || splitNewlines)) return;
-        if (!multiline || kept) return slots;
+        const weakParagraphs = !splitNewlines && previous.length < slots.size && matching < paragraphs * 0.8;
+        if (!multiline || kept) return {slots, weakParagraphs};
         // 完整手稿可以把每段压成一句。仍须有足够的键来排除拆行版本。
-        if (!splitNewlines && previous.length === slots.size && collect(true).size < previous.length) return slots;
+        if (!splitNewlines && previous.length === slots.size && collect(true).size < previous.length) return {slots};
     };
 
     // #227: recognize paired dialogue translators first. An unimported filename
