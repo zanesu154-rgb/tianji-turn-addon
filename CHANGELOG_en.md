@@ -4,10 +4,11 @@ Grouped by date; each day shows the last version of that day (the current versio
 
 [简体中文](CHANGELOG.md)
 
-## 2026.12.31-281 (2026-12-31)
+## 2026.12.31-282 (2026-12-31)
 
 ### Fixed
 
+- Fix BTA6 leaderboard game names sometimes staying untranslated depending on the player name. Use the registered game label for each entry, preserving nicknames, amounts and ranks (#508).
 - Correct the titles of 17 games in BTA6 legacy FULL worlds and imports. Menus, rules and statistics now identify the game being played. Keep verified edits and comments without changing bets or accounting (#489).
 - BTA6 tactical radio and football confirmations now name the player’s choice of English or Español. Correct old FULL language buttons and titles that showed the game rules prompt, preserving verified edits (#495).
 - Keep the selected book language in The Acknowledgment for categories and confirmation messages. Preserve verified manual translations and the layout of the opening prompt on reimport (#503).

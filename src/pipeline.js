@@ -4673,6 +4673,12 @@
                         const next = NS.patchBtaGameTitles(current,file,titles);
                         if (next !== current) pending.set(target,next);
                     }
+                    if (games.length && (board || pending.has(stats))) {
+                        const current = pending.get(stats) || board;
+                        const next = NS.patchBtaRankTitles(current,people,
+                            (key,source,missing) => read(key,source,missing,false,true),titles);
+                        if (next !== current) pending.set(stats,next);
+                    }
                     const roles = NS.btaCasinoPeople(people,read,word,aliases);
                     if (roles) {
                         pending.set(path,NS.patchBtaCasinoPeople(pending.get(path) || script,roles));

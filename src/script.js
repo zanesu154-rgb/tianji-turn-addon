@@ -15196,7 +15196,10 @@ ${btaReadLocale}
         if (propName(result?.callee) !== 'button' || propName(body?.callee) !== 'body' || body.arguments.length !== 1 ||
             raw(mapped) !== rt+".M(lines.join('\\n'))" ||
             raw(body.callee.object) !== "new ActionFormData().title("+rt+".M(t(p, 'top.title')))") return script;
-        return script.slice(0,mapped.start)+'__lfmcRankNames('+raw(mapped)+', g.top)'+script.slice(mapped.end)+`
+        return script.slice(0,mapped.start)+'__lfmcRankNames('+raw(mapped)+', g.top)'+script.slice(mapped.end)+btaRankNames;
+    };
+
+    const btaRankNames = `
 function __lfmcRankNames(value, top) {
     if (!Array.isArray(value?.rawtext) || !Array.isArray(top) || !top.length) return value;
     const out = [], parts = value.rawtext;
@@ -15225,6 +15228,49 @@ function __lfmcRankNames(value, top) {
     return {...value, rawtext:out};
 }
 `;
+
+    // #508. A name such as a colour can make the runtime split a board
+    // row, while a plain name leaves the whole row untranslated. Resolve
+    // only a literal game suffix covered by its own registration.
+    NS.patchBtaRankTitles = (script,dictionary,read,titles) => {
+        if (!script || !script.includes(btaRankNames)) return script;
+        const rt = /^\/\/ ---- i18n runtime \(auto-generated\) ----\r?\nconst (\w+) = /m.exec(script)?.[1];
+        if (!rt || !script.includes("__lfmcRankNames("+rt+".M(lines.join('\\n')), g.top)")) return script;
+        const table = btaCasinoDictionary(dictionary,read);
+        if (!table?.plain()) return script;
+        const safe = s => s?.trim() && !/[{}%\r\n|]|\\n|~LINEBREAK~/.test(s);
+        const rows = [];
+        for (const [id,en,es,machine,name] of btaGameTitles) {
+            const field = 'game.'+id;
+            for (const [j,source] of [en,es].entries()) {
+                const lang = table.langs[j];
+                if (table.literal(lang,field) !== source ||
+                    titles?.some(r => r[0] === lang && r[1] === field)) continue;
+                const matches = table.pairs.filter(r => r[0] === source);
+                if (matches.length !== 1) continue;
+                const key = matches[0][1];
+                if (key === 'entity.sando:'+machine+'.name') {
+                    const label = read(key,name);
+                    if (!safe(label) || label !== read('item.spawn_egg.'+key,name) ||
+                        table.pairs.some(([s,k]) => k === key && s !== en && s !== es)) continue;
+                } else {
+                    const r = table.entry(source,lang,field);
+                    if (!r || !/^script\.lang\.str_\d+$/.test(key) || !safe(r.saved) || r.saved === source) continue;
+                }
+                if (j === 0 || en !== es) rows.push([id,source,key]);
+            }
+        }
+        if (!rows.length) return script;
+        const body = btaRankNames.replace('        out.push(...row);', () => `        const last = row[row.length-1]?.text;
+        if (typeof entry?.n === 'string' && Number.isFinite(entry.v) && typeof last === 'string' &&
+            row[0].text?.startsWith('§e'+rank+'. §f'+entry.n+' §a+')) {
+            const names = ${JSON.stringify(rows)};
+            const hit = names.find(r => r[0] === entry.g && last.endsWith('§7('+r[1]+')'));
+            if (hit) row.splice(row.length-1,1,
+                {text:last.slice(0,-hit[1].length-1)},{translate:hit[2]},{text:')'});
+        }
+        out.push(...row);`);
+        return script.replace(btaRankNames,() => body);
     };
 
     NS.patchBtaCasinoStats = (script, fields) => {
