@@ -4,10 +4,11 @@ Grouped by date; each day shows the last version of that day (the current versio
 
 [简体中文](CHANGELOG.md)
 
-## 2026.12.31-279 (2026-12-31)
+## 2026.12.31-280 (2026-12-31)
 
 ### Fixed
 
+- BTA6 tactical radio and football confirmations now name the player’s choice of English or Español. Correct old FULL language buttons and titles that showed the game rules prompt, preserving verified edits (#495).
 - Keep the selected book language in The Acknowledgment for categories and confirmation messages. Preserve verified manual translations and the layout of the opening prompt on reimport (#503).
 - Preserve separate translations for materials and pages with identical source text in The Acknowledgment. When reimporting several translations, prefer an intact export order and keep translated text out of missing English rows (#501).
 - Preserve guidebook instructions ending in semicolons, blank lines and formatting when splitting text into lines. On reimport, keep the verified layout of an earlier translation and warn when it differs from the selected option (#499).

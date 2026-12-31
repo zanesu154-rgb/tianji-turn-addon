@@ -4492,6 +4492,54 @@
                 pending.set(hud, display);
             }
         };
+        const choiceTitles = new Map();
+        const writeLanguageMenus = async rp => {
+            if (!opt.injectRuntime || opt.splitNewlines || String(opt.scriptLangFields || '').trim()) return;
+            const roots = [...pairOf].filter(([,pack]) => pack.root === rp.root);
+            if (roots.length !== 1) return;
+            const root = roots[0][0], bp = packs.find(p => p.type === 'BP' && p.root === root);
+            if (bp?.manifest?.header?.version?.join?.('.') !== '2.7.0') return;
+            const peers = packs.filter(p => p.type === 'RP');
+            const linked = peers.filter(p => depsOf(bp).includes(uuidOf(p)));
+            if (linked.length ? linked.length !== 1 || linked[0] !== rp :
+                peers.length !== 1 || packs.filter(p => p.type === 'BP').length !== 1) return;
+            const paths = {warfare:'bod/sando/warfare',radio:'bod/sando/lang',
+                ball:'ball/i18n',items:'ball/items',core:'ball/core'};
+            const files = {};
+            for (const [id,name] of Object.entries(paths)) {
+                const file = (root ? root+'/' : '')+'scripts/'+name+'.js';
+                paths[id] = file;
+                if (pending.has(file)) files[id] = pending.get(file);
+                else if (convertedScripts.has(file)) files[id] = await fs.readText(file);
+            }
+            if (!files.warfare && !files.items) return;
+            const input = packLangs.get(rp.root);
+            const table = lang => {
+                const old = input?.get(lang);
+                const path = old?.path || (rp.root ? rp.root+'/' : '')+'texts/'+lang+'.lang';
+                const raw = pending.get(path) ?? old?.raw ?? '';
+                return {raw,map:parseLang(raw),old};
+            };
+            const zh = table('zh_CN'), en = table('en_US');
+            const notes = NS.langNotes(zh.raw,MARK);
+            const read = (key,source) => {
+                if (!key || authorKeys.has(key) || en.map.get(key) !== source || !uniqueBallLine(en,key) ||
+                    [zh,en].some(t => t.old?.map.has(key) && (!uniqueBallLine(t.old,key) ||
+                        t.old.map.get(key) !== t.map.get(key))) ||
+                    [...packLangs].some(([other,langs]) => other !== rp.root &&
+                        [...langs.values()].some(t => t.map.has(key)))) return;
+                if (zh.map.has(key) && !uniqueBallLine(zh,key)) return;
+                return {value:zh.map.get(key),note:notes.get(key)?.tail};
+            };
+            const term = (source,notice = false) => {
+                const hits = [...en.map].filter(([k,v]) => (notice ? /^script\.lang\.str_\d+$/ : /^script\.i18n\.str_\d+$/).test(k) && v === source);
+                if (hits.length === 1) return read(hits[0][0],source)?.value;
+            };
+            const language = term('Language');
+            const patched = NS.patchBtaLanguages(files,read,language === term('Idioma') && language,
+                choiceTitles.get(rp.root), term('Language set to English.',true),term('Idioma cambiado a Español.',true));
+            for (const [id,script] of Object.entries(patched)) pending.set(paths[id],script);
+        };
         const writeBankHistory = (pk, languages) => {
             const sites = bankHistoryByRp.get(pk.root) || [], navigation = navigationByRp.get(pk.root) || [];
             if (!sites.length && !navigation.length) return;
@@ -4545,7 +4593,8 @@
                         (key,title) => tables.every(([locale,map]) =>
                             locale === 'zh_CN' || !map.has(key) || map.get(key) === title));
                     const guideLabels = paired && NS.btaGuideLabels(people,
-                        (k,s,m) => read(k,toLangValue(s),m,true),word,NS.langNotes(zh.raw,MARK));
+                        (k,s,m) => read(k,toLangValue(s),m,true),word,NS.langNotes(zh.raw,MARK),
+                        title => choiceTitles.set(pk.root,title));
                     const cashScripts = (cashLabels || guideLabels) && NS.patchBtaCash(pending.get(path) || script,
                         pending.get(casinoCore) || core,cashLabels,guideLabels);
                     if (cashScripts) {
@@ -4980,6 +5029,7 @@
                 writePaytable(pk, written);
                 writeBankHistory(pk, written);
                 writeZoneEntry(pk, written);
+                await writeLanguageMenus(pk);
                 if (opt.fillMissing) await fillSubpackTexts(fs, pending, pk, packOf, sourceLang, opt.targetLangs, ctx);
             }
             if (written.length) await writeLanguagesJson(fs, pending, pk.root, written);
