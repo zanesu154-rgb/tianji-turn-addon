@@ -2036,15 +2036,19 @@
                     const history = [...knownKeys].some(k => /^script\.data\.str(?:_\d+)?$/.test(k));
                     const code = history && await fs.readText(file);
                     const match = split => NS.gearGuideFits(code, file, scriptInfos.get(file), ctx, authorKeys, source, split, guide.bodies);
-                    let split = ctx.splitNewlines, slots = history && match(split);
-                    if (history && !slots) {
-                        slots = match(!split);
-                        if (slots) {
+                    let split = ctx.splitNewlines, fit = history && match(split);
+                    if (history && (!fit || fit.weakParagraphs)) {
+                        const other = match(!split);
+                        // 译者可以给单行手动换行。整段稿有缺口且分段证据不足时，
+                        // 仅当拆行版也通过全表校验、能解释同一份旧稿且缺口更少，才改用拆行。
+                        if (other && (!fit || other.slots.size < fit.slots.size)) {
+                            fit = other;
                             split = !split;
                             ctx.warn(file + ' 沿用指南书旧稿的多行拆分设置，避免书页错位。');
                         }
                     }
-                    if (slots) {
+                    if (fit) {
+                        const {slots} = fit;
                         (ctx.bookTables ||= new Map()).set(file, 'script.' + fileBaseOf(file) + '.');
                         // 仅实体有译文时，保留原有的同名显示，不占用相邻的书页。
                         const names = new Map();

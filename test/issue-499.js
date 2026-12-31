@@ -41,9 +41,9 @@ module.exports = async function guideLines(NS, MemFS, check) {
         body(v) { this.value=v; }
         button(v,icon) { this.option=v; this.icon=icon; }
     }
-    async function run(history={}, opts={}, js=reader) {
+    async function run(history={}, opts={}, js=reader, inputBook=book) {
         const fs = new MemFS([['BP/manifest.json',manifest('data',1)],['RP/manifest.json',manifest('resources',2)],
-            [data, 'export default '+JSON.stringify(book)+';'],[main,js],...Object.entries(history)]);
+            [data, 'export default '+JSON.stringify(inputBook)+';'],[main,js],...Object.entries(history)]);
         const result = await NS.runPipeline(fs,{processScripts:true,injectRuntime:true,targetLangs:['en_US','zh_CN'],splitNewlines:true,...opts});
         const input = await fs.readText(data), code = await fs.readText(main);
         for (const s of [input,code]) acorn.parse(s,{ecmaVersion:'latest',sourceType:'module'});
@@ -114,4 +114,40 @@ module.exports = async function guideLines(NS, MemFS, check) {
     const other = await run({},{},reader.replace('form.body(processText(page.body.content))','form.body(page.body.content)'));
     const added = r=>[...r.original.values()].some(v=>v===coast || v===reef);
     test('关闭拆行、关闭注入或缺少对应调用时，沿用原提取逻辑', !added(full) && !added(off) && !added(other));
+    // 同一本书的说明行会在不同段落重复出现，拆行版可能比整段版短。
+    const lines = ['Follow the wind','Stay near the rocks','Watch the tide','Follow the coast','Keep sailing north',
+        'Slow down near the inlet','Head for the lighthouse','Return to shelter'];
+    const pairs = [[0,1],[2,3],[4],[5],[6],[7],[1],[2],[3],[7]];
+    const ids = ['home','tide','list','port','wind','coast','sail','lake','sand','sea'];
+    const journal = {...book,pages:Object.fromEntries(ids.map((id,i) => [id,page(id,pairs[i].map(j=>lines[j]).join('\n'))]))};
+    const issue = (history,splitNewlines) => run(history,{splitNewlines},reader,journal);
+    const split = await issue({},true), paragraphs = await issue({},false);
+    const slots = m => [...m].filter(([k])=>k.startsWith('script.data.str'));
+    const old = slots(split.original), whole = slots(paragraphs.original);
+    const label = new Map(old.map(([k,s],i)=>[s,'航海笔记'+i+(s===lines[0]?'\\n补充说明':'')]));
+    const paper = old.reduce((s,[k,v])=>edit(s,k,label.get(v)),split.b);
+    const wanted = pairs[0].map(i=>label.get(lines[i])).join('\n');
+    const expectedSlots = r=>old.every(([k,s])=>r.original.get(k)===s && r.target.get(k)===label.get(s));
+    test('短表与长表部分重合，手动换行的说明和整段键位置相同',
+        old.length<whole.length && old.length>=whole.length*.8 && old.some(([k,s])=>s===lines[0]&&paragraphs.original.get(k)?.includes('\\n')));
+    let manuscript=paper;
+    for(const [i,split] of [false,true,false].entries()) {
+        const r=await issue({[zh]:manuscript},split);
+        test('仅中文拆行译文手动换行后仍按行回填第'+(i+1)+'轮',expectedSlots(r) && read(r.home.value,r.target)===wanted &&
+            slots(r.original).length===old.length && !!warn(r)===!split);
+        manuscript=r.b;
+    }
+    const preserved=await issue({[zh]:paper,[en]:split.a},false);
+    test('双语稿里手动换行仍正确保留',expectedSlots(preserved) && read(preserved.home.value,preserved.target)===wanted);
+    const gap = old[old.length-1][0];
+    const missing = await issue({[zh]:edit(paper,gap,null)},false);
+    test('手动换行的拆行稿缺末行，保留其余译文并单独补齐', read(missing.home.value,missing.target)===wanted &&
+        old.every(([k,s])=>missing.original.get(k)===s && missing.target.get(k)===(k===gap?s:label.get(s))));
+    const fullNotes = whole.map(([k,s],i)=>[k,'整段笔记'+i+(s.includes('\\n')?'\\n附言':'')]);
+    const sheet = fullNotes.reduce((s,[k,v])=>edit(s,k,v),paragraphs.b);
+    const trimmed = fullNotes.slice(-2).reduce((s,[k])=>edit(s,k,null),sheet);
+    const valid = await issue({[zh]:trimmed},false);
+    test('原本按段翻译的稿件缺两行，分段证据充分时保留整段键',!warn(valid) &&
+        slots(valid.original).length===whole.length && fullNotes.slice(0,-2).every(([k,v])=>valid.target.get(k)===v) &&
+        read(valid.home.value,valid.target)===fullNotes[1][1]);
 };

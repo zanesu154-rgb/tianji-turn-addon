@@ -9847,9 +9847,10 @@ const ${RT}_wantedUp = (p, level, reason) => {
         }
         // 散缺的整段稿还须能验证整本书的分段特征。没有此证据时沿用原覆盖率门槛。
         if (previous.length < slots.size * 0.8 && (paragraphs < 3 || matching < paragraphs * 0.8 || splitNewlines)) return;
-        if (!multiline || kept) return slots;
+        const weakParagraphs = !splitNewlines && previous.length < slots.size && matching < paragraphs * 0.8;
+        if (!multiline || kept) return {slots, weakParagraphs};
         // 完整手稿可以把每段压成一句。仍须有足够的键来排除拆行版本。
-        if (!splitNewlines && previous.length === slots.size && collect(true).size < previous.length) return slots;
+        if (!splitNewlines && previous.length === slots.size && collect(true).size < previous.length) return {slots};
     };
 
     // #227: recognize paired dialogue translators first. An unimported filename
