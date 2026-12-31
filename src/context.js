@@ -253,9 +253,12 @@
     // 再保留各页的位置。缺行补回自己的空号，不把下一页挪上来。
     function planBookTable(ctx, file, prefix, plan) {
         const base = prefix + 'str', rows = ctx.seriesLog.get(base), old = ctx._seriesIdx.get(base);
-        if (!rows?.length || !old?.length || old.length < rows.length * 0.8 ||
+        const guide = ctx.gearGuide?.file === file && ctx.gearGuide.slots;
+        if (!rows?.length || !old?.length || (!guide && old.length < rows.length * 0.8) ||
             rows.some(r => r.file !== file)) return;
         const source = rows.map(r => NS.toLangValue(r.text));
+        // #498 只有整张表与独立提取的指南一致时，才能使用其分段证据。
+        if (guide && (source.length !== guide.size || source.some((s,i) => guide.get(i ? base + '_' + i : base) !== s))) return;
         for (const [i,key] of old) {
             if (i >= rows.length || !ctx.prevKeys.has(key) || ctx.authorKeys.has(key) || ctx.referenced.has(key) ||
                 ctx.oreSources.some(m => m.has(key) && m.get(key) !== source[i])) return;

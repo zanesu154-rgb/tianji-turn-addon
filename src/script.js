@@ -9456,7 +9456,8 @@ ${feedbackAdapter}        read(text,rules) {
             if (hasRegistrations) {
                 const ex = [];
                 const seen = new Set();
-                const collection = ctx.indexedTables?.collections?.get(file);
+                const collection = ctx.indexedTables?.collections?.get(file)
+                    || (ctx.gearGuide?.file === file ? ctx.gearGuide : null);
                 for (const [s, k] of exact) {
                     if (seen.has(s)) continue;
                     seen.add(s);
@@ -9748,6 +9749,85 @@ const ${RT}_wantedUp = (p, level, reason) => {
     }
     NS.upgradeRuntime = upgradeRuntime;
     NS.collectScriptInfo = collectScriptInfo;
+
+    // #498：生成的指南书页通过配套脚本读取。单凭 data.js 的文件名或同文实体不能认领这些行。
+    NS.gearGuideTable = (file, scripts) => {
+        const data = scripts.get(file)?.ast, main = scripts.get(file.replace(/data\.js$/, 'main.js'))?.ast;
+        if (!main || data?.body.length !== 1 || data.body[0].type !== 'ExportDefaultDeclaration' ||
+            [...scripts.keys()].some(p => p !== file && fileBaseOf(p) === fileBaseOf(file))) return;
+        const imports = main.body.filter(n => n.type === 'ImportDeclaration');
+        const from = imports.find(n => n.source.value === './data.js' && n.specifiers[0]?.type === 'ImportNamespaceSpecifier');
+        if (!from || !imports.some(n => n.source.value === '@minecraft/server-ui' &&
+            n.specifiers.some(p => p.imported?.name === 'ActionFormData' && p.local.name === 'ActionFormData'))) return;
+        const vars = main.body.filter(n => n.type === 'VariableDeclaration').flatMap(n => n.declarations);
+        const init = k => vars.find(d => d.id.name === k)?.init;
+        if (propName(init('content')) !== 'default' || init('content').object.name !== from.specifiers[0].local.name ||
+            propName(init('pages')) !== 'pages' || init('pages').object.name !== 'content' || !init('processText')) return;
+        const show = main.body.find(n => n.type === 'FunctionDeclaration' && n.id.name === 'showGuidebookPage');
+        if (!show) return;
+        let form = false;
+        const fields = new Set();
+        walk(show, n => {
+            if (n.type === 'VariableDeclarator' && n.id.name === 'form' && n.init?.type === 'NewExpression' &&
+                n.init.callee.name === 'ActionFormData') form = true;
+            if (n.type !== 'CallExpression' || n.callee.object?.name !== 'form') return;
+            const key = propName(n.callee), arg = n.arguments[0];
+            if (arg?.callee?.name !== 'processText' || arg.arguments.length !== 1) return;
+            const value = arg.arguments[0];
+            if (key === 'button' ? propName(value) === 'text' && value.object.name === 'button' :
+                propName(value) === 'content' && propName(value.object) === key && value.object.object?.name === 'page') fields.add(key);
+        });
+        if (!form || !['title','body','button'].every(k => fields.has(k))) return;
+        const field = (o,k) => o?.properties?.find(p => propKey(p) === k)?.value;
+        const book = data.body[0].declaration, pages = field(book,'pages');
+        const home = field(book,'home_page'), pack = field(book,'pack_id');
+        if (pages?.type !== 'ObjectExpression' || !isStr(home) || !isStr(pack) || !/^[a-z0-9_.-]+$/.test(pack.value)) return;
+        const ids = new Set(pages.properties.map(propKey)), names = new Set();
+        if (!ids.has(home.value) || ids.size !== pages.properties.length) return;
+        for (const p of pages.properties) {
+            const page = p.value, id = field(page,'id'), buttons = field(page,'buttons'), title = field(field(page,'title'),'content');
+            if (!isStr(id) || id.value !== propKey(p) || !isStr(title) || !isStr(field(field(page,'body'),'content')) ||
+                buttons?.type !== 'ArrayExpression' || !buttons.elements.every(b => isStr(field(b,'text')) &&
+                    isStr(field(b,'destination')) && ids.has(field(b,'destination').value))) return;
+            names.add(title.value);
+        }
+        return {pack:pack.value, names};
+    };
+
+    // 只重放本表，不改动本次转换的分配。两种导出都可能包含相同的标题和单行说明。
+    NS.gearGuideFits = (source, file, info, ctx, author, original, splitNewlines) => {
+        const series = /^script\.data\.str(?:_\d+)?$/;
+        const previous = [...ctx.knownKeys].filter(k => series.test(k));
+        if (!previous.length || previous.some(k => !ctx.prevKeys.has(k) || author.has(k) || ctx.referenced.has(k))) return;
+        const collect = split => {
+            const probe = new NS.ExtractContext({splitNewlines:split});
+            processScript(source, file, probe, {info, injectRuntime:true});
+            const slots = new Map();
+            for (const [k, row] of probe.entries) if (series.test(k)) slots.set(k, NS.toLangValue(row.value));
+            return slots;
+        };
+        const slots = collect(splitNewlines);
+        if (previous.length * 2 < slots.size) return;
+        const entries = new Set(slots.values());
+        let multiline = 0, kept = 0, matching = 0;
+        const paragraphs = [...slots.values()].filter(v => v.includes('\\n')).length;
+        for (const key of previous) {
+            const text = slots.get(key);
+            if (!text || original?.has(key) && original.get(key) !== text) return false;
+            const values = [...(ctx.existingValues.get(key) || [])];
+            if (values.some(v => v !== text && entries.has(v))) return false;
+            if (text.includes('\\n')) {
+                multiline++;
+                if (values.some(v => v.includes('\\n'))) kept++;
+                if (values.some(v => v.split('\\n').length === text.split('\\n').length)) matching++;
+            }
+        }
+        // 散缺的整段稿还须能验证整本书的分段特征。没有此证据时沿用原覆盖率门槛。
+        if (previous.length < slots.size * 0.8 && (paragraphs < 3 || matching < paragraphs * 0.8 || splitNewlines)) return;
+        if (!multiline || kept) return slots;
+        // 完整手稿可以把每段压成一句。仍须有足够的键来排除拆行版本。
+        if (!splitNewlines && previous.length === slots.size && collect(true).size < previous.length) return slots;
+    };
 
     // #227: recognize paired dialogue translators first. An unimported filename
     // (or a "locales" directory) alone is not evidence of a private dictionary.
