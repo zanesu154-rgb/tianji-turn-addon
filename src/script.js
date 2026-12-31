@@ -4264,13 +4264,19 @@ function ${tag}Bar(lines, entries, sep) {
     }
     return hit ? els : null;
   };
+  const resolved = new WeakSet();
+  const translated = (rawtext) => {
+    const v = { rawtext };
+    resolved.add(v);
+    return v;
+  };
   const lookup = (s) => {
     if (cache.has(s)) return cache.get(s);
     if (kept.size && kept.has(s.replace(/^(?:\u00a7.|\\s)+|(?:\u00a7.|\\s)+$/g, ""))) { cache.set(s, null); return null; }
     for (const p of prefixes) {
       if (s.length > p.length && s.startsWith(p)) {
         const tail = lookup(s.slice(p.length));
-        const r = tail ? { rawtext: [{ text: p }, ...tail.rawtext] } : null;
+        const r = tail ? translated([{ text: p }, ...tail.rawtext]) : null;
         cache.set(s, r);
         return r;
       }
@@ -4373,26 +4379,37 @@ function ${tag}Bar(lines, entries, sep) {
       }
     }
     if (!r && tab < 0 && s.indexOf("\\n") < 0) r = pieces(s);
-    r = r ? { rawtext: r } : null;
+    r = r ? translated(r) : null;
     // 满了只丢最早的一批，不整个清空（每帧都变的字符串不会把常用文本挤掉）
     if (cache.size >= 2000) { let n = 0; for (const x of cache.keys()) { cache.delete(x); if (++n >= 500) break; } }
     cache.set(s, r);
     return r;
   };
   // 作者自己拼的 RawMessage（{translate:"eb.bar.mode", with:["Wall"]}）：with 里的文字参数也按登记表换成译文
-  const R = (v, d) => {
+  const R = (v, d, args = false) => {
     if (d > 6 || v === null || typeof v !== "object") return v;
     if (Array.isArray(v.rawtext)) {
       let ch = false;
-      const a = v.rawtext.map((e) => {
-        if (e && typeof e.text === "string" && Object.keys(e).length === 1) { const r = lookup(e.text); if (r) { ch = true; return r; } return e; }
-        const x = R(e, d + 1); if (x !== e) ch = true; return x;
-      });
+      const a = [];
+      for (const e of v.rawtext) {
+        const plain = e && typeof e.text === "string" && Object.keys(e).length === 1;
+        // Lookup may have run already for an inline {text: expression}. Never
+        // splice an authored group or split a single with.rawtext argument.
+        const hit = plain ? lookup(e.text) : resolved.has(e) ? e : null;
+        if (hit && !args && Array.isArray(hit.rawtext) && Object.keys(hit).length === 1) {
+          ch = true;
+          for (const part of hit.rawtext) a.push(part);
+        } else {
+          const x = hit || (plain ? e : R(e, d + 1));
+          if (x !== e) ch = true;
+          a.push(x);
+        }
+      }
       return ch ? Object.assign({}, v, { rawtext: a }) : v;
     }
     if (typeof v.translate === "string" && v.with) {
       if (Array.isArray(v.with)) return v.with.some((x) => typeof x === "string" && lookup(x)) ? Object.assign({}, v, { with: { rawtext: v.with.map(T) } }) : v;
-      const w = R(v.with, d + 1);
+      const w = R(v.with, d + 1, true);
       return w !== v.with ? Object.assign({}, v, { with: w }) : v;
     }
     return v;
