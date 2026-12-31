@@ -1569,6 +1569,29 @@
                     reserve(sandoLang, names.itemControls);
                     reserve(casinoDictionary, names.controls);
                 }
+                if (opt.injectRuntime && !String(opt.scriptLangFields || '').trim() &&
+                    NS.btaCasinoHasLanguage(scriptInfos.get(folder+'casino/core.js')?.ast)) {
+                    const en = languages.get('en_US'), notes = NS.langNotes(zh.raw,MARK);
+                    const english = en?.raw.includes(MARK) ? parseLang(en.raw.slice(en.raw.indexOf(MARK))) : null;
+                    const receipt = NS.btaTitleNotes(scriptInfos.get(casinoDictionary)?.ast,english,historical,notes,zh.map);
+                    const fields = (receipt?.fields || [])
+                        .filter(([k,v]) => !authorKeys.has(k) && !ctx.referenced.has(k) &&
+                            !ctx.btaPinnedScriptKeys?.has(k) && uniqueBallLine(zh,k) &&
+                            [...languages.values()].every(t => t === zh || !t.map.has(k) ||
+                                uniqueBallLine(t,k) && t.map.get(k) === v));
+                    if (receipt) {
+                        ctx.btaTitleHistory ??= new Map();
+                        ctx.btaTitleHistory.set(rp.root,{mode:receipt.mode,fields:new Map(fields),
+                            notices:!english && new Map(receipt.notices)});
+                    }
+                    if (fields.length) {
+                        ctx.btaMenuNames ??= new Map();
+                        const map = ctx.btaMenuNames.get(casinoDictionary) || new Map();
+                        for (const [,v] of fields) map.set(v,null);
+                        ctx.btaMenuNames.set(casinoDictionary,map);
+                        reserve(casinoDictionary,fields);
+                    }
+                }
             }
             if (bta && opt.injectRuntime && !opt.splitNewlines && !String(opt.scriptLangFields || '').trim() &&
                 NS.btaCasinoHasLanguage(scriptInfos.get(folder+'casino/core.js')?.ast)) {
@@ -3395,8 +3418,16 @@
                             }
                         }
                         if (!navigationByRp.has(resource.root)) navigationByRp.set(resource.root,[]);
+                        const games = [];
+                        const titlePack = guidePair || !linked.length && packs.filter(p => p.type === 'BP').length === 1 &&
+                            peers.every(p => p === resource || !packLangs.get(p.root)?.get('zh_CN')?.raw.includes(MARK));
+                        for (const file of titlePack ? ['cards.js','dice.js','poker.js','shared.js','slots.js'] : []) {
+                            const path = casino+'games/'+file;
+                            const before = pending.get(path) || (convertedScripts.has(path) && await fs.readText(path));
+                            if (before) games.push({file,path,before});
+                        }
                         navigationByRp.get(resource.root).push({
-                            path, script:code, people,pointFile,aliases,casinoCore,core,ui,menu,
+                            path, script:code, people,pointFile,aliases,casinoCore,core,games,ui,menu,
                             paired:guidePair,stats:casino+'stats.js',board:convertedScripts.has(casino+'stats.js') && await fs.readText(casino+'stats.js')
                         });
                     }
@@ -4550,19 +4581,21 @@
                 return [locale, parseLang(pending.get(path) ?? entry?.raw ?? '')];
             });
             const output = navigation.length && tables.map(([locale,table]) => ({locale,table}));
-            for (const {path,kind,actions,script,help,people,pointFile,aliases,casinoCore,core,paired,stats,board,ui,menu} of navigation) {
+            for (const {path,kind,actions,script,help,people,games,pointFile,aliases,casinoCore,core,paired,stats,board,ui,menu} of navigation) {
                 if (people) {
                     const zh = input.get('zh_CN'), en = input.get('en_US');
                     const out = tables.find(([l]) => l === 'zh_CN')?.[1];
                     const sources = tables.find(([l]) => l === 'en_US')?.[1] || en?.map;
                     if (!zh || !out || !sources) continue;
-                    const read = (key,source,missing,guide) => {
+                    const read = (key,source,missing,guide,heading) => {
                         const value = zh.map.get(key);
                         if (sources.get(key) !== source ||
                             key.startsWith('script.') && authorKeys.has(key) ||
                             en?.map.has(key) && (!uniqueBallLine(en,key) || en.map.get(key) !== source) ||
                             [...packLangs].some(([root,langs]) => root !== pk.root &&
                                 [...langs.values()].some(t => t.map.has(key)))) return;
+                        if (heading && missing && en?.map.get(key) === source && zh.map.has(key) &&
+                            !value && uniqueBallLine(zh,key)) return source;
                         if (missing && !zh.map.has(key) && (guide || en?.map.has(key)) && out.get(key) === source) return source;
                         if (guide && value === '' && uniqueBallLine(zh,key) &&
                             out.get(key) === '') return value;
@@ -4570,7 +4603,7 @@
                         if (uniqueBallLine(zh,key)) return value;
                         // A duplicated, byte-identical old label still reverses
                         // the setting. Never choose among conflicting edits.
-                        if (source === 'Block survival pickup' || source === 'Bloquear recoger en supervivencia' ||
+                        if (heading && missing || source === 'Block survival pickup' || source === 'Bloquear recoger en supervivencia' ||
                             guide || source === 'Buy chips' || source === 'Comprar fichas' ||
                             source === '1 sandollar = 1 chip value.' || source === '1 sandollar = 1 de valor en fichas.') {
                             const copies = zh.raw.split(/\r?\n/).filter(s => s.includes('=') &&
@@ -4622,6 +4655,23 @@
                                 at > marker && k === key && v === source ? k+'='+saved : line);
                             if (next !== raw) pending.set(zh.path,next);
                         }
+                    }
+                    const restore = (key,value,source) => {
+                        const raw = pending.get(zh.path);
+                        const marker = raw?.indexOf(MARK);
+                        if (!(marker >= 0) || out.get(key) !== value) return;
+                        const next = raw.replace(/^(script\.lang\.str_\d+)=([^\r\n]*)$/gm, (line,k,v,at) =>
+                            at > marker && k === key && v === value ? k+'='+source : line);
+                        if (next !== raw) pending.set(zh.path,next);
+                    };
+                    const titles = games.length && NS.btaGameTitles(people,
+                        (k,s,missing) => read(k,s,missing,false,true),NS.langNotes(zh.raw,MARK),ctx.btaTitleHistory?.get(pk.root),restore);
+                    if (titles) for (const {path:target,file,before} of [
+                        ...games,{path,file:'npcs.js',before:script},{path:stats,file:'stats.js',before:board}
+                    ]) {
+                        const current = pending.get(target) || before;
+                        const next = NS.patchBtaGameTitles(current,file,titles);
+                        if (next !== current) pending.set(target,next);
                     }
                     const roles = NS.btaCasinoPeople(people,read,word,aliases);
                     if (roles) {
