@@ -53,7 +53,7 @@ module.exports = async function guideHistory(NS, MemFS, check) {
         const show = evalModule(b.replace(/^import .+$/gm,'') + '\nreturn showGuidebookPage;');
         const forms = Object.keys(book.pages).map(id=>show(player,id));
         const languages = fs.list().includes('RP/texts/languages.json') ? JSON.parse(await fs.readText('RP/texts/languages.json')) : [];
-        return {source, raw, languages, table:NS.parseLang(raw), original:NS.parseLang(source), player, forms,
+        return {fs, source, raw, languages, table:NS.parseLang(raw), original:NS.parseLang(source), player, forms,
             code:a, reader:b, warnings:result.ctx.warnings, verified:result.ctx.bookTables?.has(data)};
     }
     const first = await run();
@@ -158,4 +158,22 @@ module.exports = async function guideHistory(NS, MemFS, check) {
         {fillMissing:false},guide,main,[[indexPath,'["en_US"]']]);
     test('缺译的书页回退脚本本身，未指定的作者键不从英语复制',
         same(absent,translated.map((t,i)=>i===gap?texts[i]:t)) && !absent.table.has('custom.author'));
+    // 两种语言只翻了各自负责的行，未翻译处仍保留原文。先读到哪一份都不应污染英文列。
+    const fr = 'RP/texts/fr_FR.lang';
+    const drafts = keys.map((k,i)=>i%2?'稿件'+i:'Note '+i);
+    const work = odd=>keys.reduce((s,k,i)=>!!(i%2)===odd?line(s,k,drafts[i]+'\t#keep '+i):s,first.raw);
+    const partials = [false,true].map(odd=>texts.map((s,i)=>!!(i%2)===odd?drafts[i]:s));
+    for (const french of [true,false]) {
+        const opt = {targetLangs:['zh_CN','en_US','fr_FR']}, label = french?'法文先读':'中文先读';
+        const pair = [[fr,work(false)],[zh,work(true)]];
+        let previous = french?pair:pair.slice().reverse();
+        for (let i=0;i<3;i++) {
+            const result = await run(undefined,undefined,{...opt,fillMissing:i!==1},guide,main,previous);
+            const other = await result.fs.readText(fr), table = NS.parseLang(other);
+            test(label+'第'+(i+1)+'轮保留各自手译、行尾注释及脚本英文',same(result,partials[1]) &&
+                keys.every((k,n)=>table.get(k)===partials[0][n] &&
+                    (n%2?result.raw:other).includes(k+'='+drafts[n]+'\t#keep '+n)));
+            previous = [[zh,result.raw],[en,result.source],[fr,other]];
+        }
+    }
 };

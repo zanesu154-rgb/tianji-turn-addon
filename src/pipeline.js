@@ -4773,7 +4773,10 @@
                         const authored = soldierKeys?.has(k) || ctx.trackerKeys?.has(k) ||
                             ctx.enchantLocales.some(g => ctx.keyFiles.get(k)?.has(g.en))
                             ? ctx.translations.get(k)?.get(lang) : undefined;
-                        const v = authored == null ? fillFrom(k) : toLangValue(authored);
+                        // #498：仅有多份译稿时，不能用先读到的译文补写本书的英文。
+                        const source = ctx.gearGuide?.root === pk.root && ctx.claimed.has(k) &&
+                            (lang === 'en_US' || sourceLang === 'en_US') ? ctx.gearGuide.slots.get(k) : undefined;
+                        const v = authored == null ? (source ?? fillFrom(k)) : toLangValue(authored);
                         if (authored == null && lang !== 'en_US' && stock?.get(k) === v) continue;
                         if (v != null) {
                             const value = numberedKeys?.has(k) ? numberedLangValue(k, v) : v;
