@@ -11734,6 +11734,188 @@ function __lfmcBtaCurrentMission(p, id) {
         if (pairs) return {ast,pairs};
     }
 
+    // #495: these confirmations name the selected add-on language. The
+    // client language alone cannot select the right half of a shared key.
+    NS.patchBtaLanguages = (files, read, language, heading, enNotice, esNotice) => {
+        const out = {};
+        const source = ['§aLanguage: English','§aIdioma: Español'];
+        const names = ['English','Español'];
+        const roles = ['radio','ball'];
+        const scripts = {};
+        for (const [id,s] of Object.entries(files)) {
+            if (typeof s !== 'string' || s.includes('__lfmcLanguage')) continue;
+            const meta = btaActionRegistrations(s);
+            if (meta) scripts[id] = {...meta,s};
+        }
+        const field = (obj,key) => {
+            if (obj?.type !== 'ObjectExpression' || obj.properties.some(p => p.kind !== 'init' || p.computed)) return;
+            const list = obj.properties.filter(p => propKey(p) === key);
+            if (list.length === 1) return list[0].value;
+        };
+        const registered = (script,words) => {
+            const hits = script.pairs.filter(([s]) => words.includes(s));
+            const key = hits[0]?.[1];
+            if (!/^script\.(lang|i18n)\.str(?:_\d+)?$/.test(key) ||
+                !words.every(w => hits.some(([s]) => s === w)) || hits.length !== words.length || hits.some(([,k]) => k !== key) ||
+                script.pairs.filter(r => r[1] === key).length !== words.length) return;
+            return key;
+        };
+        const pair = (id,ball) => {
+            const dict = scripts[id];
+            if (!dict) return;
+            const entry = dict.ast.body.flatMap(n => n.declaration?.declarations || [])
+                .find(d => d.id.name === (ball ? 'L' : 'STR'))?.init;
+            const values = key => ['en','es'].map(l => field(field(entry,l),key));
+            const notices = values(ball ? 'lang_set' : 'lang.set');
+            const labels = values(ball ? 'lang_title' : 'radio.lang');
+            if (![...notices,...labels].every(isStr)) return;
+            const words = ball ? source.map(s => s.replace('§a','§a[Blockball] ')) : source;
+            const key = registered(dict,words);
+            if (!key) return;
+            const saved = read(key,words[0]);
+            const raw = notices.every((n,i) => n.value === words[i]);
+            if (!raw && (!notices[0].value || notices[0].value !== notices[1].value)) return;
+            return {dict,key,saved,words,notices,labels,raw,id};
+        };
+        const radio = pair('radio',false), ball = pair('ball',true);
+        const message = site => site?.raw ? site.saved?.value : site?.notices[0].value;
+        // Both sources use one translated name for the client language. Do not
+        // assume a hand edit in one dictionary also applies to the other one.
+        const trusted = site => {
+            if (!site || !language || !site.saved) return;
+            const value = message(site), ballSite = site === ball;
+            const prefix = ballSite ? value?.match(/^§a\[[^§\[\]{}%\n\r]+\] /)?.[0] : '§a';
+            if (!prefix || !value?.startsWith(prefix+language)) return;
+            const suffix = value.slice(prefix.length+language.length);
+            const m = /^([：:]\s*)([^§{}%\r\n]+)$/u.exec(suffix);
+            if (!m) return;
+            const other = message(ballSite ? radio : ball);
+            const tail = language+suffix;
+            const pair = ballSite ? other === '§a'+tail : /^§a\[[^§\[\]{}%\n\r]+\] /.test(other) &&
+                other.slice(other.indexOf('] ')+2) === tail;
+            // Independent entries can corroborate an old, shared client-language
+            // name. Identical wording alone is not enough if they contradict it.
+            const known = enNotice && enNotice === esNotice && enNotice.startsWith(language);
+            const documented = known && enNotice.replace(/[.。]$/,'').endsWith(m[2]) && enNotice.length > tail.length;
+            if ((known ? documented : pair) && (!site.raw || !site.saved.note)) return prefix+language+m[1];
+        };
+        const safe = s => !!s && !/[{}%\r\n|]|\\n|~LINEBREAK~/.test(s);
+        const named = (script,id) => {
+            const node = script.ast.body.map(n => n.declaration || n)
+                .find(n => n.type === 'FunctionDeclaration' && n.id?.name === id);
+            return node && script.s.slice(node.start,node.end);
+        };
+        for (const role of roles) {
+            const soccer = role === 'ball';
+            const site = soccer ? ball : radio;
+            const caller = soccer ? 'items' : 'warfare', sender = soccer ? 'core' : 'warfare';
+            const menu = scripts[caller], emit = scripts[sender];
+            if (!site || !menu || !emit) continue;
+            const fn = named(menu,'languageMenu') || '';
+            const notify = named(emit,soccer ? 'msgT' : 'say') || '';
+            const msg = soccer ? 'msgT(player, "lang_set");' : 'say(p, tr("lang.set"));';
+            if (soccer ? !btaBetImport(menu.ast,'msgT','./core.js') ||
+                !['setLang','t'].every(k => btaBetImport(menu.ast,k,'./i18n.js')) ||
+                !btaBetImport(emit.ast,'t','./i18n.js') ||
+                !fn.includes('setLang(player, r.selection === 1 ? "en" : "es");') ||
+                !named(site.dict,'setLang')?.includes('player.setDynamicProperty("sando:lang", l)') :
+                !btaBetImport(menu.ast,'STR','./lang.js') ||
+                !fn.includes('p.setDynamicProperty("sando:lang", r.selection === 1 ? "en" : "es");') ||
+                !named(menu,'getLang')?.includes('p.getDynamicProperty("sando:lang")') ||
+                !named(menu,'radioMenu')?.includes('btn("radio.lang", "rename", () => languageMenu(player).catch(')) continue;
+            if (!btaBetImport(menu.ast,'ActionFormData','@minecraft/server-ui') ||
+                !fn.includes(msg) || fn.indexOf(msg) !== fn.lastIndexOf(msg)) continue;
+            const translated = trusted(site);
+            const changes = [];
+            if (site.raw && site.saved) {
+                const flag = soccer ? 'key === "lang_set" && params === undefined' : 'm?.__t === "lang.set" && m.a?.length === 0';
+                const value = soccer ? 't(p, key, params)' : 'R(p, m)';
+                const result = notify.includes('const message = '+value+';') ? 'message' : '('+value+')';
+                const old = '__i18n_playerChat(p, '+result+')';
+                const call = 'p.sendMessage('+old+');';
+                const native = site.words.includes(site.saved.value) || !site.saved.value;
+                if (notify.includes(call) && emit.s.split(call).length === 2 &&
+                    emit.s.includes('import { Player as __i18n_ChatPlayer } from "@minecraft/server";')) {
+                    const zh = translated ? JSON.stringify(translated)+'+('+JSON.stringify(names)+')[i]' :
+                        native ? 's' : 'null';
+                    const next = `__i18n_playerChat(p, ((s) => {
+        if (!(${flag}) || !(p instanceof __i18n_ChatPlayer)) return s;
+        const i = ${JSON.stringify(site.words)}.indexOf(s);
+        if (i < 0) return s;
+${btaReadLocale}
+        const __lfmcLanguage = locale && locale !== "zh_cn" ? s : ${zh};
+        return __lfmcLanguage ? {rawtext:[{text:__lfmcLanguage}]} : s;
+    })(${result}))`;
+                    out[sender] = emit.s.replace(call,() => 'p.sendMessage('+next+');');
+                }
+            } else if (translated && site.saved &&
+                notify.includes(soccer ? 'p.sendMessage(__i18n.M(t(p, key, params)))' : 'p.sendMessage(__i18n.M(R(p, m)))')) {
+                const value = site.saved.value;
+                const custom = safe(value) && !site.words.includes(value) && (site.saved.note || value !== site.notices[0].value);
+                site.notices.forEach((n,i) => changes.push([n,custom ? value : translated+names[i]]));
+            }
+
+            const title = 'Idioma / Language';
+            const valid = registered(soccer ? site.dict : menu,[title]);
+            const kept = valid && read(valid,title);
+            if (heading && valid && kept) {
+                const {old,value} = heading;
+                const saved = kept.value;
+                const show = saved === old && !kept.note ? value : safe(saved) ? saved : title;
+                const plain = site.labels.every(n => n.value === title);
+                const baked = soccer && site.labels.every(n => n.value === old);
+                const orig = soccer ? '__i18n.M(t(player, "lang_title"))' :
+                    JSON.stringify({rawtext:[{text:'§l'},{translate:valid}]});
+                const path = '.title('+orig+')';
+                if ((!soccer || plain || baked) && fn.includes(path) && menu.s.split(path).length === 2 &&
+                    (baked || (saved === old || saved === '') && !kept.note)) {
+                    const literal = '{text:'+JSON.stringify((soccer ? '' : '§l')+show)+'}';
+                    const next = baked ? '.title('+literal+')' : `.title(((p) => {
+${btaReadLocale}
+        return !locale || locale === "zh_cn" ? ${literal} : ${orig};
+    })(${soccer ? 'player' : 'p'}))`;
+                    out[caller] = (out[caller] || menu.s).replace(path,() => next);
+                }
+            }
+            if (!soccer) {
+                const caption = 'Language / Idioma';
+                const owner = registered(site.dict,[caption,title]);
+                const stored = owner && read(owner,caption);
+                const label = stored?.value;
+                const slot = 'f.button(__i18n.M(tr(k)), UI(i));';
+                const canBind = named(menu,'radioMenu')?.includes(slot) && menu.s.split(slot).length === 2;
+                if (heading && stored && site.labels.every(n => n.value === heading.old)) {
+                    const text = safe(label) && label !== heading.old ? label : heading.value;
+                    if (label !== heading.old || !stored.note) {
+                        for (const n of site.labels) changes.push([n,text]);
+                        // The old LF proxy looks up the finished label a second time.
+                        // The casino registers the same caption before the radio.
+                        if (canBind && named(menu,'LF')?.includes('__i18n.M(R(p, a))')) {
+                            const next = 'f.button(k === "radio.lang" ? {text:' + JSON.stringify(text) +
+                                '} : __i18n.M(tr(k)), UI(i));';
+                            out[caller] = (out[caller] || menu.s).replace(slot,() => next);
+                        }
+                    }
+                } else if (safe(label) && site.labels[0].value === caption && site.labels[1].value === title &&
+                    label !== caption && label !== title && label !== language+' / Idioma' && label !== heading?.old &&
+                    (heading || stored.note || !/[.。]$/.test(label))) {
+                    if (canBind) {
+                        const next = `f.button(k === "radio.lang" ? ((p) => {
+${btaReadLocale}
+        return !locale || locale === "zh_cn" ? {text:${JSON.stringify(label)}} : __i18n.M(tr(k));
+    })(player) : __i18n.M(tr(k)), UI(i));`;
+                        out[caller] = (out[caller] || menu.s).replace(slot,() => next);
+                    }
+                }
+            }
+            let code = site.dict.s;
+            for (const [node,v] of changes.sort((a,b) => b[0].start-a[0].start))
+                code = code.slice(0,node.start)+JSON.stringify(v)+code.slice(node.end);
+            if (code !== site.dict.s) out[site.id] = code;
+        }
+        return out;
+    };
+
     NS.btaNavigationActions = script => {
         const {ast,pairs} = btaActionRegistrations(script) || {};
         if (!navigationOwner(ast)) return [];
@@ -12943,7 +13125,7 @@ ${btaReadLocale}
         return fields;
     };
 
-    NS.btaGuideLabels = (script,read,word,notes) => {
+    NS.btaGuideLabels = (script,read,word,notes,reportCaption) => {
         const table = btaCasinoDictionary(script,read);
         if (!table?.plain()) return;
         const rows = new Map();
@@ -13047,6 +13229,14 @@ ${btaReadLocale}
         const other = value('guide.games_body',1);
         const caption = lang && lang+' / Idioma';
         const prompt = value('guide.lang',1);
+        // #495. The Spanish caption shares a key with the radio and the
+        // football menu. Only the other caption and the rules provide
+        // independent evidence for which text has moved.
+        if (caption && reportCaption) {
+            const old = shifted && swap && period(select) ? select :
+                select === caption && (other === caption || other === explain) && period(explain) ? explain : null;
+            if (old && usable(old)) reportCaption({old,value:caption});
+        }
         if (caption && (other === caption || select === caption && explain === prompt ||
             explain === prompt && (select == null || select === rows.get('guide.lang')[0]?.source))) {
             if (period(prompt)) offer('guide.lang',prompt,caption);
