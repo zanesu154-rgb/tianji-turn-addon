@@ -6438,6 +6438,7 @@ function ${tag}Bar(lines, entries, sep) {
     }
 
     function processScript(source, file, ctx, opts = {}) {
+        const bookStart = opts.injectRuntime && ctx.bookTables?.has(file) && ctx.prevKeys.size ? new Map(ctx.dedupe) : null;
         // 动作栏先按技能名切掉消息开头。第二条正则没有词边界，"Blink" 会切进 "Blinked"，玩家看到 "ed 5 blocks!"。
         let hudBoundary = false;
         if (source.includes('withoutRepeatedAbility')) {
@@ -7903,12 +7904,33 @@ function ${tag}Bar(lines, entries, sep) {
             const label = field(field(field(data?.declaration.declarations[0].init,'en'),'ui'),'lang_body');
             if (isStr(label) && label.value.includes('\n')) {
                 const full = NS.toLangValue(label.value), first = label.value.split(/\r?\n/)[0].trim();
+                const token = file.slice(0,file.lastIndexOf('/') + 1) + full;
+                const known = ctx.bookLines?.get(token);
+                let whole = false, marked = false;
                 for (const k of ctx.prevKeys) {
                     if (!/^script\.(ack|guide)_data\.str(?:_\d+)?$/.test(k)) continue;
+                    marked = true;
                     const values = ctx.existingValues.get(k);
-                    if (values?.has(full)) { splitLiterals = false; break; }
+                    if (values?.has(full)) { whole = true; splitLiterals = false; break; }
                     if (values?.has(first)) splitLiterals = true;
                 }
+                // #503：整段提示被手译后，另存的第一行仍会命中。核对两种导出布局。
+                if (known != null) splitLiterals = known;
+                else if (bookStart && !whole && marked) {
+                    const base = ctx.bookTables.get(file) + 'str';
+                    const score = splitNewlines => {
+                        const probe = new NS.ExtractContext({splitNewlines});
+                        probe.dedupe = new Map(bookStart);
+                        processScript(source,file,probe,opts);
+                        let hits = 0;
+                        for (const [k,{value}] of probe.entries) if ((k === base || k.startsWith(base + '_')) &&
+                            ctx.prevKeys.has(k) && ctx.existingValues.get(k)?.has(NS.toLangValue(value))) hits++;
+                        return hits;
+                    };
+                    const delta = score(true) - score(false);
+                    if (delta) splitLiterals = delta > 0;
+                }
+                if (bookStart) (ctx.bookLines ||= new Map()).set(token,splitLiterals);
             }
         }
         const registerExact = (text, fromSplit = false, sourceNode) => {
@@ -16016,8 +16038,7 @@ ${btaReadLocale.replace(/^/gm, '    ')}
             saved.set(rows,copy);
             return copy;
         }
-        const plain = { M: s => s };
-        return { view, active: select, output: (p,rt) => select(p) ? plain : rt };
+        return { view };
     }
 
     // 多语表用字段路径区分相同的原文。单语尾页和各语完全相同的名字仍用原文字面量。
@@ -16039,7 +16060,7 @@ ${btaReadLocale.replace(/^/gm, '    ')}
             } else if (isStr(node) && node.value.trim() && !rows.has(id)) {
                 if (name === 'ACK'
                     ? !/^(?:ui\.(?:menu_title|menu_body|crafts)|cats\[\d+\]\.(?:title|intro|entries\[\d+\]\.(?:title|pages\[\d+\](?:\.t)?)))$/.test(id)
-                    : !/^(?:ui\.(?:crafts|crafts_body|list_body)|rcats\[\d+\]\.title|names\.[\w:-]+)$/.test(id)) return;
+                    : !/^(?:ui\.(?:crafts|crafts_body|list_body|lang_body|confirm_title|confirm_body|yes|no|saved_lang)|rcats\[\d+\]\.title|names\.[\w:-]+)$/.test(id)) return;
                 const text = NS.dedentCode(node.value);
                 const [key,source] = grouped.get(id) || [ctx.dedupe.get('script\0' + text),text];
                 if (key && ctx.keyFiles.get(key)?.has(path)) rows.set(id,[keys,[[key,source]]]);
@@ -16059,9 +16080,12 @@ ${btaReadLocale.replace(/^/gm, '    ')}
     NS.bindAckBook = function ({file,ack,guide}, ctx, pending, langs, bakeOf) {
         const code = pending.get(file), marker = '// ---- end i18n runtime ----';
         if (!code?.includes(marker) || code.includes('__lfmcBook')) return;
+        if (ctx.seriesLog && langs.has('en_US')) {
+            (ctx.bookDrafts ||= new Map()).set(ack.path,langs).set(guide.path,langs);
+        }
         const tables = new Map();
         // en/pt/es 是原包自带的选项，不能仅因资源包中的默认译名而覆盖玩家的选择。
-        const targets = bakeOf ? ['zh_CN'] : [...langs.keys()].filter(l => !/^(?:en|pt|es)(?:_|$)/i.test(l));
+        const targets = bakeOf ? ['zh_CN'] : [...langs.keys()];
         for (const [i,table] of [ack,guide].entries()) for (const [keys,parts] of bookFields(table,ctx)) {
             for (const locale of targets) {
                 let translated = false;
@@ -16069,6 +16093,8 @@ ${btaReadLocale.replace(/^/gm, '    ')}
                     if (!key) return source;
                     const v = bakeOf ? bakeOf(key) : langs.get(locale).map.get(key)?.replace(/\\n/g,'\n');
                     if (typeof v !== 'string' || !v.trim() || v.trim() === source.trim() || /enigp[QK]|¦[BLR][01]/.test(v)) return source;
+                    if (!bakeOf && /^(?:en|pt|es)(?:_|$)/i.test(locale) && (!ctx.prevKeys.has(key) ||
+                        [...(ctx.translations.get(key)?.values() || [])].some(s => s.trim() === v.trim()))) return source;
                     translated = true;
                     return v;
                 }).join('\n');
@@ -16078,7 +16104,6 @@ ${btaReadLocale.replace(/^/gm, '    ')}
                 tables.get(id)[i].push([keys,text]);
             }
         }
-        if (!tables.size) return;
         const end = code.indexOf(marker), body = code.slice(end + marker.length);
         let ast;
         try { ast = parse(body); } catch { return; }
@@ -16086,7 +16111,7 @@ ${btaReadLocale.replace(/^/gm, '    ')}
         for (const [i,id] of ['A','G'].entries()) {
             const value = ast.body.flatMap(n => n.declarations || []).find(d => d.id.name === id)?.init?.body;
             if (value?.object?.name !== (i ? 'GUIDE' : 'ACK')) return;
-            changes.push([value.start,value.end,'__lfmcBook.view(player,' + slice(value) + ',' + i + ')']);
+            if (tables.size) changes.push([value.start,value.end,'__lfmcBook.view(player,' + slice(value) + ',' + i + ')']);
         }
         // flags 和标题前缀由 JSON UI 读取。改色后的正文与按钮也不能再按成品查一次词典。
         for (const [id,title] of [['listScreen','"enigpK" + left'],['readPages','"enigpQ" + flags + left']]) {
@@ -16095,18 +16120,58 @@ ${btaReadLocale.replace(/^/gm, '    ')}
             walk(fn, node => {
                 if (node.type !== 'CallExpression') return;
                 const target = node.callee.object, arg = node.arguments[0], method = propName(node.callee);
-                if (method === 'title' && target.callee?.name === 'ActionFormData' && arg && arg.type === 'ObjectExpression') {
-                    changes.push([arg.start,arg.end,'__lfmcBook.active(player) ? ' + title + ' : ' + slice(arg)]);
-                } else if (method === 'M' && /^__i18n_*$/.test(target.name)) {
-                    changes.push([target.start,target.end,'__lfmcBook.output(player,' + target.name + ')']);
+                if (method === 'title' && target.callee?.name === 'ActionFormData' && arg?.type === 'ObjectExpression') {
+                    let left = false;
+                    walk(arg,n => {
+                        if (propName(n.callee) === 'T' && /^__i18n_*$/.test(n.callee.object.name) && n.arguments[0]?.name === 'left') left = true;
+                    });
+                    if (left) changes.push([arg.start,arg.end,title]);
+                } else if (method === 'M' && /^__i18n_*$/.test(target.name) && arg && node.arguments.length === 1) {
+                    const value = node.parent?.type === 'ConditionalExpression' ? node.parent : node;
+                    const call = value.parent;
+                    if (call?.arguments?.[0] === value && ['body','button'].includes(propName(call.callee))) {
+                        changes.push([node.start,node.end,slice(arg)]);
+                    }
                 }
             });
         }
+        // #503：语言确认出现在保存选择之前，按即将保存的表读取。
+        const choose = ast.body.find(n => n.type === 'FunctionDeclaration' && n.id?.name === 'chooseLanguage');
+        if (choose?.params[0]?.name === 'player') {
+            const selected = n => n?.computed && n.object?.name === 'codes' && n.property?.name === 'sel';
+            let lookup, commit = false, message = false;
+            walk(choose, n => {
+                if (n.type === 'CallExpression' && n.callee.name === 'setLang' && n.arguments[0]?.name === 'player' &&
+                    selected(n.arguments[1])) commit = true;
+                if (n.type === 'NewExpression' && n.callee.name === 'MessageFormData') message = true;
+                const first = n.init?.object;
+                if (n.type === 'VariableDeclarator' && n.id.name === 'u' && propName(n.init) === 'ui' &&
+                    first?.computed && first.object.name === 'GUIDE' && selected(first.property)) lookup = first;
+            });
+            if (lookup && commit && message) {
+                if (tables.size) changes.push([lookup.start,lookup.end,'__lfmcBook.view(player,' + slice(lookup) + ',1)']);
+                walk(choose, n => {
+                    if (n.type === 'CallExpression' && n.callee.name === 'listScreen' && n.arguments[0]?.name === 'player') {
+                        const label = n.arguments[2], value = label?.object?.object;
+                        if (tables.size && propName(label) === 'lang_body' && propName(label.object) === 'ui' &&
+                            value?.object?.name === 'GUIDE' && propName(value) === 'pt') {
+                            changes.push([value.start,value.end,'__lfmcBook.view(player,' + slice(value) + ',1)']);
+                        }
+                    }
+                    const arg = n.arguments?.[0];
+                    if (n.type === 'CallExpression' && propName(n.callee) === 'M' && /^__i18n_*$/.test(n.callee.object.name) &&
+                        n.arguments.length === 1 && arg?.object?.name === 'u' && /^(confirm_title|confirm_body|yes|no|saved_lang)$/.test(propName(arg))) {
+                        changes.push([n.start,n.end,slice(arg)]);
+                    }
+                });
+            }
+        }
+        if (!changes.length) return;
         let updated = body;
         for (const [from,to,value] of changes.sort((a,b) => b[0]-a[0])) {
             updated = updated.slice(0,from) + value + updated.slice(to);
         }
-        const init = 'const __lfmcBook = (' + bookReader + ')(' + JSON.stringify([...tables]) + ',' + !!bakeOf + ');\n';
+        const init = !tables.size ? '' : 'const __lfmcBook = (' + bookReader + ')(' + JSON.stringify([...tables]) + ',' + !!bakeOf + ');\n';
         pending.set(file,code.slice(0,end) + marker + '\n' + init + updated);
     };
     // #434：先核对同一包中两张原始语言表、按玩家选表的函数和附魔菜单的导入。

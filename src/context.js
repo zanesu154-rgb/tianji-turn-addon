@@ -259,9 +259,24 @@
         const source = rows.map(r => NS.toLangValue(r.text));
         // #498 只有整张表与独立提取的指南一致时，才能使用其分段证据。
         if (guide && (source.length !== guide.size || source.some((s,i) => guide.get(i ? base + '_' + i : base) !== s))) return;
+        const changed = new Set();
         for (const [i,key] of old) {
-            if (i >= rows.length || !ctx.prevKeys.has(key) || ctx.authorKeys.has(key) || ctx.referenced.has(key) ||
-                ctx.oreSources.some(m => m.has(key) && m.get(key) !== source[i])) return;
+            if (i >= rows.length || !ctx.prevKeys.has(key) || ctx.authorKeys.has(key) || ctx.referenced.has(key)) return;
+            if (ctx.oreSources.some(m => m.has(key) && m.get(key) !== source[i])) changed.add(key);
+        }
+        // #503：英文也被翻译时只认整张仍在原位的导出表，不越过原文冲突。
+        if (changed.size) {
+            const langs = ctx.bookDrafts?.get(file), draft = langs?.get('en_US')?.map;
+            if (guide || !draft || old.length !== rows.length || old.length - changed.size < rows.length * 0.8 ||
+                ctx.oreSources.some(m => m !== draft && old.some(([,key]) => m.has(key)))) return;
+            const keys = [...draft.keys()].filter(k => k === base || k.startsWith(base + '_'));
+            if (keys.length !== rows.length || keys.some((k,i) => k !== (i ? base + '_' + i : base))) return;
+            const texts = new Set(source);
+            for (const key of changed) {
+                const value = draft.get(key);
+                const variants = new Set([...langs.values()].map(e => e.map.get(key)?.trim()).filter(Boolean));
+                if (!value?.trim() || texts.has(value) || variants.size < 2) return;
+            }
         }
         // #501：两张书表按字段路径区分同名材料。仅剩的未译原文不能占用别的材料的位置。
         const seen = new Set(), repeated = new Set();
@@ -275,7 +290,7 @@
             // 避免先读到的另一份译文被当成英文，导致下轮整张编号表失配。
             const mixed = !guide && !ctx.keyLangs.get(key)?.has('en_US') &&
                 existingList(ctx.existingValues.get(key)).length > 1;
-            return [j,repeated.has(source[i]) || mixed ? {book:key, mixed} : key];
+            return [j,repeated.has(source[i]) || changed.has(key) || mixed ? {book:key, mixed} : key];
         })));
     }
 
