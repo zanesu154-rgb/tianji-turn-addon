@@ -4,10 +4,11 @@ Grouped by date; each day shows the last version of that day (the current versio
 
 [简体中文](CHANGELOG.md)
 
-## 2026.12.31-275 (2026-12-31)
+## 2026.12.31-276 (2026-12-31)
 
 ### Fixed
 
+- Keep guidebook titles and buttons from picking up a different page or a same-named entity on reimport. Check marked history against the scripts, preserve separate translations and fallbacks, and warn if the layout is uncertain (#498).
 - Fix an extra rawtext layer in prebuilt messages such as guidebook titles, body text and buttons. Preserve authored groups, formatting and translation arguments (#497).
 
 ## 2026.12.30-274 (2026-12-30)

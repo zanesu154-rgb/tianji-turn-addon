@@ -2025,6 +2025,28 @@
         const deferredScriptTopics = [];
         const total = allFiles.length;
         const books = String(opt.scriptLangFields || '').trim() ? [] : NS.ackBooks(scriptInfos);
+        if (opt.injectRuntime && knownKeys.size) {
+            const bps = packs.filter(b => b.type === 'BP'), rps = packs.filter(r => r.type === 'RP');
+            if (bps.length === 1 && rps.length === 1) {
+                const file = (bps[0].root ? bps[0].root + '/' : '') + 'scripts/GearGuideBook/data.js';
+                const guide = NS.gearGuideTable(file, scriptInfos);
+                if (guide && [...knownKeys].some(k => /^script\.data\.str(?:_\d+)?$/.test(k))) {
+                    const langs = packLangs.get(rps[0].root), source = langs.get('en_US')?.map;
+                    const slots = NS.gearGuideFits(await fs.readText(file), file, scriptInfos.get(file), ctx, authorKeys, source, ctx.splitNewlines);
+                    if (slots) {
+                        (ctx.bookTables ||= new Map()).set(file, 'script.' + fileBaseOf(file) + '.');
+                        // 仅实体有译文时，保留原有的同名显示，不占用相邻的书页。
+                        const names = new Map();
+                        for (const [key, text] of source || []) {
+                            if (!key.startsWith('entity.' + guide.pack + ':') || !key.endsWith('.name') || !guide.names.has(text)) continue;
+                            names.set(text, names.has(text) ? null : key);
+                        }
+                        ctx.gearGuide = {file, root:rps[0].root, slots, names, source,
+                            targets:opt.targetLangs.map(l => langs.get(l)?.map).filter(Boolean)};
+                    } else ctx.warn(file + ' 指南书旧稿的分隔标记、原文或书页结构无法确认。请保留原稿并核对回填结果。');
+                }
+            }
+        }
         const bookOrder = new Map();
         for (const {ack, guide} of books) {
             const files = new Set([...scriptInfos.keys()].filter(p => p === ack.path || p === guide.path));
@@ -4723,6 +4745,14 @@
                     const tr = ctx.translations.get(k);
                     added.push(`${k}=${numberedLangValue(k, toLangValue(tr && tr.has(lang) ? tr.get(lang) : v))}`);
                 }
+                // #498：复用整张指南后，关闭补全也要保留从该脚本提取的原文。
+                if (!opt.fillMissing && isRP && ctx.gearGuide?.root === pk.root &&
+                    (lang === 'en_US' || lang === sourceLang || opt.targetLangs.includes(lang))) {
+                    for (const [key, value] of ctx.gearGuide.slots) {
+                        if (ctx.claimed.has(key) && !map.has(key) && !entries.has(key) && !junk.has(key))
+                            added.push(key + '=' + value);
+                    }
+                }
                 const filled = [];
                 if (opt.fillMissing && isRP) {
                     for (const k of allExistingKeys) {
@@ -4881,7 +4911,8 @@
             let entries;
             if (pk.type === 'RP') entries = new Map([...(entriesByRp.get(pk.root) || []), ...own]);
             else entries = own;
-            if (!entries.size && !(pk.type === 'RP' && opt.fillMissing) && !junkByPack.has(pk.root) && !numberedByRp.has(pk.root)) continue;
+            // 完整旧稿可没有新增条目，仍须登记原包清单中缺少的语言。
+            if (!entries.size && pk.root !== ctx.gearGuide?.root && !(pk.type === 'RP' && opt.fillMissing) && !junkByPack.has(pk.root) && !numberedByRp.has(pk.root)) continue;
             // lang 里已有 pack.name / pack.description，但 manifest 写的是文字（游戏显示的是 manifest）：
             // 以 manifest 为准，删掉各语言里原来的这一行，按 manifest 原文重新写入（其他语言列为待翻译）
             const langs = packLangs.get(pk.root);
