@@ -12473,6 +12473,217 @@ ${btaReadLocale}
         return script;
     };
 
+    // #489. Game title, author names and the corresponding machine.
+    const btaGameTitles = [
+        ["slot_classic","Classic Slots","Tragamonedas Clásica","slot_classic","Classic Slot Machine"],
+        ["slot_video","5-Reel Slots","Tragamonedas 5 Rodillos","slot_video","5-Reel Video Slot"],
+        ["slot_fruit","Fruit Slots","Tragamonedas de Frutas","slot_fruit","Fruit Slot Machine"],
+        ["slot_jackpot","Mega Jackpot Slots","Tragamonedas Mega Jackpot","slot_jackpot","Mega Jackpot Slot"],
+        ["slot_mob","Mob Slots","Tragamonedas de Mobs","slot_mob","Mob Slot Machine"],
+        ["blackjack","Blackjack","Blackjack","table_blackjack","Blackjack Table"],
+        ["roulette","American Roulette","Ruleta Americana","table_roulette","American Roulette"],
+        ["poker","Texas Hold'em","Texas Hold'em","table_poker","Texas Hold'em Table"],
+        ["baccarat","Baccarat","Baccarat","table_baccarat","Baccarat Table"],
+        ["craps","Craps","Craps","table_craps","Craps Table"],
+        ["war","Casino War","Casino War","table_war","Casino War Table"],
+        ["bingo","Bingo","Bingo","bingo_machine","Bingo Machine"],
+        ["fortune_wheel","Wheel of Fortune","Rueda de la Fortuna","fortune_wheel","Wheel of Fortune"],
+        ["horse_race","Horse Races","Carreras de Caballos","horse_race","Horse Races"],
+        ["lucky_wheel","Lucky Wheel","Rueda de la Suerte","lucky_wheel","Lucky Wheel"],
+        ["coin_flip","Coin Flip","Cara o Cruz","coin_flip","Coin Flip"],
+        ["lucky_dice","Lucky Dice","Dados de la Suerte","lucky_dice","Lucky Dice"],
+    ];
+
+    // An edited title can otherwise lose its slot to a matching entity.
+    // A Chinese-only export has no source column. Verify both old blocks
+    // against the source dictionary, switches, game names and end markers.
+    NS.btaTitleNotes = (ast,source,history,notes,names) => {
+        if (!ast) return;
+        const props = ast.body.flatMap(n => n.type === 'VariableDeclaration' ? n.declarations : []);
+        const bindings = ['en','es'].map(l => props.find(d => d.id.name === l)?.init);
+        const table = ast.body.flatMap(n => n.declaration?.declarations || []).find(d => d.id.name === 'L')?.init;
+        const notices = [];
+        if (table?.properties?.length !== 2 || !['en','es'].every((l,i) => {
+            const rows = bindings[i]?.properties;
+            const at = rows?.findIndex(p => propKey(p) === 'game.slot_classic');
+            if (!(at >= 2) || !rows.every(p => p.kind === 'init' && !p.computed) ||
+                !table.properties.some(p => !p.computed && propKey(p) === l && p.value?.name === l)) return false;
+            const match = (key,offset,value) => {
+                const p = rows[at+offset];
+                return p && propKey(p) === key && p.value?.value === value &&
+                    rows.filter(q => propKey(q) === key).length === 1;
+            };
+            const notice = i ? 'Música del casino: ENCENDIDA' : 'Casino music: ON';
+            if (!match('music_off',-2,i ? 'Música del casino: APAGADA' : 'Casino music: OFF') ||
+                !match('music_on',-1,notice)) return false;
+            notices.push([btaGameTitles[0][i+1],notice]);
+            return btaGameTitles.every(([id,en,es],j) => match('game.'+id,j,i ? es : en));
+        })) return;
+        const list = [...history].filter(([k]) => /^script\.lang\.str_\d+$/.test(k));
+        const marks = list.filter(([,v]) => v.includes('§e$50') && v.includes('§r') &&
+            !v.startsWith('-') && !/\\n|[\r\n]/.test(v));
+        if (marks.length !== 2) return;
+        const namesById = btaGameTitles.map(([id,,,machine]) => {
+            const key = 'entity.sando:'+machine+'.name';
+            const label = names.get(key);
+            return label && label === names.get('item.spawn_egg.'+key) ? label : null;
+        });
+        const same = (s,label) => s?.length >= 2 && label?.startsWith(s) && label.length <= s.length+1;
+        // The old exporter omitted resource aliases on subsequent passes.
+        // Both receipts, the switches, game labels and the two end markers
+        // must agree. Never interpret later rows reusing a vacant suffix.
+        const sections = marks.map((item,i) => {
+            const fields = i ? btaGameTitles.filter(g => g[1] !== g[2]) : btaGameTitles;
+            const start = list.indexOf(item), seq = list.slice(start+1);
+            const end = seq.findIndex(([,v]) => /§e(?:\{0\}|%1\$s)/.test(v));
+            const n = k => +k.split('_').pop() - +item[0].split('_').pop();
+            if (end < 1 || n(seq[end][0]) !== fields.length+2 || n(seq[0][0]) !== 1 ||
+                seq.slice(1,end+1).some(([k],j) => n(k) <= n(seq[j][0]))) return;
+            const rows = seq.slice(1,end).map(([k,s]) => ({k,s,index:n(k)-2,word:fields[n(k)-2][i+1]}));
+            return {toggle:seq[0][1],rows};
+        });
+        if (!sections.every(x => x?.toggle) || sections[0].toggle !== sections[1].toggle ||
+            sections[0].rows.filter(({index,s}) => same(s,namesById[index-1])).length < 5) return;
+        const mode = sections[0].toggle;
+        const edited = ({k,s,word}) => s.trim() && !notices.some(([,on]) => on === s) && (!source || source.get(k) === word) &&
+            (notes.get(k)?.tail || s !== word && !/[{}%§|\r\n]|\\n/.test(s) &&
+                !namesById.some(label => same(s,label)) &&
+                !(mode.length >= 5 && s.length === mode.length && s.slice(0,-1) === mode.slice(0,-1)));
+        const fields = sections.flatMap(p => p.rows).filter(edited).map(({k,word}) => [k,word]);
+        return {fields,mode,notices};
+    };
+
+    NS.btaGameTitles = (script,read,notes,history,restore) => {
+        const table = btaCasinoDictionary(script,read);
+        if (!table?.plain()) return;
+        const safe = s => s && !/[{}%\r\n|§]|\\n|~LINEBREAK~/.test(s);
+        const games = btaGameTitles.map(([id,en,es,machine,name]) => {
+            const key = 'entity.sando:'+machine+'.name';
+            const value = read(key,name);
+            const label = safe(value) && value !== name && value === read('item.spawn_egg.'+key,name) ? value : null;
+            const field = 'game.'+id;
+            const rows = [table.entry(en,'en',field),table.entry(es,'es',field)];
+            return {id,field,label,rows,machine};
+        });
+        const identifies = (g,s) => !!(g?.label && safe(s) && (g.label === s ||
+            (g.machine.startsWith('table_') || g.id === 'horse_race' || g.id === 'bingo') &&
+            s.length >= 2 && g.label.length === s.length+1 && g.label.startsWith(s)));
+        const music = [table.entry('Casino music: ON','en','music_on'),
+            table.entry('Música del casino: ENCENDIDA','es','music_on')];
+        // The old Chinese-only series can assign the next machine's
+        // duplicate label to the ON switch after the first title is claimed.
+        // Only detach that known alias, leaving every other key in place.
+        if (history?.notices && restore) music.forEach((r,j) => {
+            const first = games[0].rows[j];
+            if (!first || !r || first.baked || r.baked || notes.get(r.key)?.tail ||
+                history.fields.get(first.key) !== first.source ||
+                history.notices.get(first.source) !== r.source ||
+                r.value !== games[0].label) return;
+            restore(r.key,r.value,r.source);
+        });
+        const stale = (i,j,s) => {
+            if (!safe(s)) return false;
+            if (identifies(games[i],s)) return false;
+            if (games.some((other,k) => i !== k && identifies(other,s))) return true;
+            if (history && s === history.mode) return true;
+            // A missing machine can expose a music notice in a later
+            // title. Confirm both switches via the old blocks and the
+            // other dictionary entry before using the one-letter ending.
+            if (history?.mode.length >= 5 && s.length === history.mode.length &&
+                s.slice(0,-1) === history.mode.slice(0,-1) &&
+                (music[1-j]?.value === s || games[0].rows[j]?.value === history.mode)) return true;
+            if (i) return false;
+            const v = music[j]?.value, next = games[1].rows[j]?.value;
+            return safe(v) && v.length >= 5 && s !== v && s.length === v.length &&
+                s.slice(0,-1) === v.slice(0,-1) && identifies(games[0],next);
+        };
+        // A displaced run is corroborated by several separate names.
+        // Neither numeric key offsets nor a language-wide substitution
+        // can distinguish this old dictionary from a new translation.
+        const misplaced = games.filter((g,i) => g.rows.some((r,j) => r && stale(i,j,r.value)));
+        const shifted = music.some(r => identifies(games[0],r?.value));
+        if (!history?.fields.size && misplaced.length + Number(shifted) < 3) return;
+        const titles = [];
+        games.forEach(({field,label,rows},i) => rows.forEach((r,j) => {
+            if (!r || !label) return;
+            const saved = r.saved;
+            // Embedded leaderboard labels may not undergo a second lookup.
+            // Carry the verified edit on this language's game field only.
+            if (!r.baked && history?.fields.get(r.key) === r.source && safe(saved) && !stale(i,j,saved)) {
+                titles.push([table.langs[j],field,r.text,saved,false]);
+                return;
+            }
+            if (!stale(i,j,r.value) || !r.baked && notes.get(r.key)?.tail) return;
+            const custom = r.baked && safe(saved) && saved !== r.source && saved !== r.value &&
+                !stale(i,j,saved) && !games.some((g,k) => i !== k && identifies(g,saved));
+            titles.push([table.langs[j],field,r.text,custom ? saved : label,r.baked]);
+        }));
+        if (titles.length) return titles;
+    };
+
+    NS.patchBtaGameTitles = (script,file,titles) => {
+        if (!titles || !script || script.includes('__lfmcHeading')) return script;
+        let ast;
+        try { ast = parse(script); } catch { return script; }
+        const list = file === 'npcs.js', inline = file === 'stats.js';
+        const core = list || inline ? './core.js' : '../core.js';
+        if (!btaBetImport(ast,'t',core) || !list && !inline && !btaBetImport(ast,'menu','../ui.js')) return script;
+        const games = {
+            'slots.js': ['slot_classic','slot_video','slot_fruit','slot_mob','slot_jackpot'],
+            'dice.js': ['lucky_wheel','craps','lucky_dice','coin_flip'],
+            'cards.js': ['baccarat','war','blackjack'],
+            'shared.js': ['horse_race','bingo','roulette','fortune_wheel'],
+            'poker.js': ['poker']
+        }[file];
+        if (!games && !list && !inline) return script;
+        const rows = !games ? titles : titles.filter(r => games.some(g => 'game.'+g === r[1]));
+        if (!rows.length) return script;
+        const edits = [];
+        if (!games) {
+            const visible = list ? ['gamesInfo'] : ['showStats','showTop'];
+            for (const name of visible) {
+                const fn = ast.body.map(n => n.declaration || n).find(n =>
+                    n.type === 'FunctionDeclaration' && n.id?.name === name && n.params[0]?.name === 'p');
+                if (!fn) continue;
+                walk(fn,n => {
+                    if (n.type !== 'CallExpression' || n.callee.name !== 't') return;
+                    const call = script.slice(n.start,n.end);
+                    if (call === (name === 'showTop' ? "t(p, 'game.' + e.g)" : "t(p, 'game.' + g)"))
+                        edits.push(n.callee);
+                });
+            }
+        } else walk(ast,n => {
+            if (n.type !== 'CallExpression') return;
+            let title;
+            if (n.callee.name === 'menu' && n.arguments[0]?.name === 'p') title = n.arguments[1];
+            else if (file === 'dice.js' && n.callee.name === 'amountsForm') title = n.arguments[2];
+            else if (propName(n.callee) === 'title' && propName(n.arguments[0]?.callee) === 'M')
+                title = n.arguments[0].arguments[0];
+            if (title?.callee?.name !== 't' || title.arguments.length !== 2 ||
+                !['p','pp'].includes(title.arguments[0]?.name)) return;
+            const key = title.arguments[1];
+            const known = isStr(key) && rows.some(r => r[1] === key.value);
+            const dynamic = key.type === 'BinaryExpression' && key.operator === '+' &&
+                (file === 'slots.js' && key.left.value === 'game.slot_' && key.right.name === 'kind' ||
+                 file === 'shared.js' && key.left.value === 'game.' && key.right.name === 'game');
+            if (known || dynamic) edits.push(title.callee);
+        });
+        if (!edits.length) return script;
+        for (const n of edits.sort((a,b) => b.start-a.start))
+            script = script.slice(0,n.start)+'__lfmcHeading'+script.slice(n.end);
+        return script + `
+import { getLang as __lfmcHeadingLang } from "${core}";
+function __lfmcHeading(p, key) {
+    const value = t(p,key);
+    const rows = ${JSON.stringify(rows)};
+    const row = rows.find(r => r[1] === key && r[2] === value && r[0] === __lfmcHeadingLang(p));
+    if (!row) return value;
+${btaReadLocale}
+    return row[4] || !locale || locale === 'zh_cn' ? ${inline ? 'row[3]' : '{text:row[3]}'} : value;
+}
+`;
+    };
+
     // Match the role in the casino dictionary to the author's
     // resource name and spawn egg. Do not move npcpoints or item keys.
     NS.btaCasinoPeople = (script, read, word, aliases = new Map()) => {
