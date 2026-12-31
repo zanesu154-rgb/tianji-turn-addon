@@ -2025,14 +2025,25 @@
         const deferredScriptTopics = [];
         const total = allFiles.length;
         const books = String(opt.scriptLangFields || '').trim() ? [] : NS.ackBooks(scriptInfos);
-        if (opt.injectRuntime && knownKeys.size) {
+        const splitGuide = new Map();
+        if (opt.injectRuntime && (knownKeys.size || opt.splitNewlines)) {
             const bps = packs.filter(b => b.type === 'BP'), rps = packs.filter(r => r.type === 'RP');
             if (bps.length === 1 && rps.length === 1) {
                 const file = (bps[0].root ? bps[0].root + '/' : '') + 'scripts/GearGuideBook/data.js';
                 const guide = NS.gearGuideTable(file, scriptInfos);
-                if (guide && [...knownKeys].some(k => /^script\.data\.str(?:_\d+)?$/.test(k))) {
+                if (guide) {
                     const langs = packLangs.get(rps[0].root), source = langs.get('en_US')?.map;
-                    const slots = NS.gearGuideFits(await fs.readText(file), file, scriptInfos.get(file), ctx, authorKeys, source, ctx.splitNewlines);
+                    const history = [...knownKeys].some(k => /^script\.data\.str(?:_\d+)?$/.test(k));
+                    const code = history && await fs.readText(file);
+                    const match = split => NS.gearGuideFits(code, file, scriptInfos.get(file), ctx, authorKeys, source, split, guide.bodies);
+                    let split = ctx.splitNewlines, slots = history && match(split);
+                    if (history && !slots) {
+                        slots = match(!split);
+                        if (slots) {
+                            split = !split;
+                            ctx.warn(file + ' 沿用指南书旧稿的多行拆分设置，避免书页错位。');
+                        }
+                    }
                     if (slots) {
                         (ctx.bookTables ||= new Map()).set(file, 'script.' + fileBaseOf(file) + '.');
                         // 仅实体有译文时，保留原有的同名显示，不占用相邻的书页。
@@ -2041,9 +2052,13 @@
                             if (!key.startsWith('entity.' + guide.pack + ':') || !key.endsWith('.name') || !guide.names.has(text)) continue;
                             names.set(text, names.has(text) ? null : key);
                         }
-                        ctx.gearGuide = {file, root:rps[0].root, slots, names, source,
+                        ctx.gearGuide = {split, file, root:rps[0].root, slots, names, source,
                             targets:opt.targetLangs.map(l => langs.get(l)?.map).filter(Boolean)};
-                    } else ctx.warn(file + ' 指南书旧稿的分隔标记、原文或书页结构无法确认。请保留原稿并核对回填结果。');
+                    } else if (history) ctx.warn(file + ' 指南书旧稿的分隔标记、原文或书页结构无法确认。请保留原稿并核对回填结果。');
+                    if (split) {
+                        splitGuide.set(file, {guideLines:guide.bodies});
+                        splitGuide.set(file.replace(/data\.js$/, 'main.js'), {guideBody:guide.bodyCall});
+                    }
                 }
             }
         }
@@ -2116,6 +2131,7 @@
                     if (rp) placement = NS.ebPlacement(p, scriptInfos, packLangs.get(rp.root), opt.fillMissing);
                 }
                 const r = NS.processScript(content, p, ctx, {
+                    ...splitGuide.get(p),
                     info: scriptInfos.get(p), formSinksEnabled: usesServerUi, collidingMethods, placement,
                     cameraForms: rel === 'scripts/cinematic_camera/studio.js'
                         ? scriptInfos.get(p.replace(/cinematic_camera\/studio\.js$/, 'smartphone/forms.js'))?.ast : null,
