@@ -2073,6 +2073,20 @@
             if (books.length !== 1) continue;
             // 先读到的语言可能只翻了配方或目录中的一项。以同时覆盖两表、
             // 已标记键最多的一份稿为准，避免多种语言的并集颠倒共享文字的归属。
+            // #501：两份稿件包含完全相同的键，优先采用仍保持两张完整导出表顺序的稿。
+            // 不把手动排序后最先出现的表当作共享原文的归属依据。
+            const intact = keys => {
+                const counts = new Map();
+                let last;
+                for (const k of keys) {
+                    const base = k.startsWith(ack.base) ? ack.base : guide.base;
+                    const i = counts.get(base) || 0;
+                    if (i && last !== base || k !== base + 'str' + (i ? '_' + i : '')) return false;
+                    counts.set(base, i + 1);
+                    last = base;
+                }
+                return true;
+            };
             let best;
             for (const langs of packLangs.values()) for (const {map} of langs.values()) {
                 const keys = new Set();
@@ -2083,7 +2097,9 @@
                     if (k.startsWith(ack.base)) a = true;
                     if (k.startsWith(guide.base)) g = true;
                 }
-                if (a && g && (!best || keys.size > best.size)) best = keys;
+                if (!a || !g) continue;
+                if (!best || keys.size > best.size || keys.size === best.size &&
+                    [...keys].every(k => best.has(k)) && !intact(best) && intact(keys)) best = keys;
             }
             for (const [from,to] of dialogueOrder(files,best || prevKeys,authorKeys) || []) bookOrder.set(from,to);
         }

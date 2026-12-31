@@ -263,7 +263,20 @@
             if (i >= rows.length || !ctx.prevKeys.has(key) || ctx.authorKeys.has(key) || ctx.referenced.has(key) ||
                 ctx.oreSources.some(m => m.has(key) && m.get(key) !== source[i])) return;
         }
-        plan.set(base,new Map(rows.map(({j},i) => [j,i ? base + '_' + i : base])));
+        // #501：两张书表按字段路径区分同名材料。仅剩的未译原文不能占用别的材料的位置。
+        const seen = new Set(), repeated = new Set();
+        if (!guide) for (const s of source) {
+            if (seen.has(s)) repeated.add(s);
+            seen.add(s);
+        }
+        plan.set(base,new Map(rows.map(({j},i) => {
+            const key = i ? base + '_' + i : base;
+            // 多份译稿没有英文时，一个保留原文的条目也会命中。用脚本原文补空位，
+            // 避免先读到的另一份译文被当成英文，导致下轮整张编号表失配。
+            const mixed = !guide && !ctx.keyLangs.get(key)?.has('en_US') &&
+                existingList(ctx.existingValues.get(key)).length > 1;
+            return [j,repeated.has(source[i]) || mixed ? {book:key, mixed} : key];
+        })));
     }
 
     // #434：命名模板的键由作者的完整路径决定，无需按译文的换行或颜色猜测。
@@ -1037,9 +1050,11 @@
                 const planned = this.alignPlan && this.alignPlan.get(base);
                 // A stale fallback in a shared entity slot is not an exact script match.
                 if (hit && planned?.get(pos.get(hit))?.entity) hit = null;
+                const current = planned?.get(j), book = current?.book;
+                if (hit && book && (hit !== book || current.mixed)) hit = null;
                 if (!hit && planned && !camera) {
                     // 预演后整体对齐得到的认领方案（见 alignSeries）
-                    const slot = planned.get(j), k = slot?.paragraph ?? slot;
+                    const slot = current, k = book ?? slot?.paragraph ?? slot;
                     if (k?.entity) {
                         if (scope) this.dedupe.set(scope + '\u0000' + text, k.entity);
                         return k.entity;
